@@ -1,9 +1,12 @@
 /*!
  * 12-folia/00-folia-host-shims.js — Folia 桥接的宿主符号适配层（SPEC §8，28 个符号唯一声明处）。
  * 参照库 2.5.1 public/folia-host.js 经 global[name] 动态调用宿主函数；本仓缺 28 个，
- * 全部在此补齐。别家模块的既有裸读缺陷（localLibrarySongs / setPersistentLocalStorageItem）
- * 不得在这里重复：曲池一律走 getLocalLibraryTracks()。
- * 依赖（模块拼接后同全局作用域）：localPlaylistStore、getLocalLibraryTracks、
+ * 全部在此补齐。修复轮 1/5（评审裁定 C3）追加 5 个「参照库原名原形状」直读导出：
+ * uiLanguage / localLibraryPlaybackSelection（按值，getter）、localPlaybackPlaylistSourceName(id)
+ * （函数，收一个 id 形参）、shuffledPlayQueueArrays（真 WeakSet）、wallpaperBoardEffect（null）。
+ * 别家模块的既有裸读缺陷（localLibrarySongs / setPersistentLocalStorageItem）
+ * 不得在这里重复：曲池一律走 getFoliaLocalLibrarySongs()。
+ * 依赖（模块拼接后同全局作用域）：localPlaylistStore、getLocalLibraryTracks、getLocalLibraryStats、
  * readSpecialLikedSongRefs、writeSpecialLikedSongRefs、specialLikedSongKey、shuffleQueue、
  * safeRenderQueuePanel、safeShelfRebuild、playQueue、currentIdx、fx。
  * 上述依赖一律「存在才调」：本文件在 vm 工装与裁剪页里也可能先于别家模块求值。
@@ -115,13 +118,37 @@
   /* ------------------------------------------------------------ 曲池（唯一入口） */
 
   // SPEC §8 隐患段：本仓不得裸读 localLibrarySongs，曲池只走这里。
-  // 13-local-library-engine.js:131 恒返数组，非数组一律当空池，保证 `-> song[]` 契约不破。
+  // 13-local-library-engine.js:131-138 恒返数组但每次都 `var all=[]` 新建；参照库
+  // folia-host.js:106/232/250 却把数组「身份」当哨兵（pending.librarySource !== global.localLibrarySongs）。
+  // 每次新建 → 身份永不相等 → syncRevisions 每轮 libraryRevision++、:251 去重判定恒真、tracksChanged 增量事件全丢。
+  // 裁定修法（不是给 window.localLibrarySongs 建模——SPEC §8 明文禁裸读）：按曲库 revision 做快照缓存，
+  // 同一 revision 内多次调用返回同一数组引用（revision 定义上只在曲库增删时递增，见 13-local-library-engine.js:145-157）。
+  var __foliaLibrarySnapshot = null;
+  var __foliaLibrarySnapshotRevision = null;
+
   function getFoliaLocalLibrarySongs() {
-    if (typeof getLocalLibraryTracks === 'function') {
-      var tracks = getLocalLibraryTracks();
-      return Array.isArray(tracks) ? tracks : [];
+    if (typeof getLocalLibraryTracks !== 'function') return [];
+    var tracks = getLocalLibraryTracks();
+    if (!Array.isArray(tracks)) tracks = [];
+    var revision = null;
+    try {
+      if (typeof getLocalLibraryStats === 'function') {
+        var stats = getLocalLibraryStats();
+        if (stats && typeof stats.revision === 'number' && isFinite(stats.revision)) revision = stats.revision;
+      }
+    } catch (e) {
+      revision = null;
     }
-    return [];
+    if (revision === null) {
+      // revision 取不到（宿主统计缺失/抛错）：退回「每次新建」，宁可信多一次 revision 抖动，
+      // 不吃陈旧快照——裁剪页/测试工装路径才走到这里，浏览器真实路径恒有 getLocalLibraryStats。
+      return tracks;
+    }
+    if (!__foliaLibrarySnapshot || __foliaLibrarySnapshotRevision !== revision) {
+      __foliaLibrarySnapshot = tracks;
+      __foliaLibrarySnapshotRevision = revision;
+    }
+    return __foliaLibrarySnapshot;
   }
 
   /* -------------------------------------------------------------- 歌单七个 shim */
@@ -130,8 +157,11 @@
     var value = String(kind == null ? '' : kind).trim();
     if (!value) return 'library';
     if (value === 'library' || value === 'special-liked') return value;
-    if (value.indexOf(PLAYLIST_PREFIX) === 0) return PLAYLIST_PREFIX + value.slice(PLAYLIST_PREFIX.length);
-    return String(kind || 'library');
+    // 裸 id ↔ `local-playlist:` 前缀形态互认（参照库 folia-host.js:122 靠前缀判定用户歌单，
+    // 本仓 store id 是不带前缀的 `local-pl-…`）。旧实现的「剥离后回填」是恒等死代码，已废。
+    if (value.indexOf(PLAYLIST_PREFIX) === 0) return value;
+    if (localPlaylistById(value)) return PLAYLIST_PREFIX + value;
+    return value;
   }
 
   function readLocalPlaylists() {
@@ -144,20 +174,80 @@
     return Array.isArray(list) ? list : [];
   }
 
+  // I5：参照库 folia-host.js:735-736 的模式是「取出歌单活对象 → 改 songRefs → writeLocalPlaylists(readLocalPlaylists())」，
+  // 整体入参不得丢弃。本仓 store 没有「整体替换」入口（只有 addSong/removeSong/save），读路径认 pl.songs（03b:249），
+  // 故适配层做 diff：source 该歌单的目标 refs vs 当前 refs，缺的 removeSong、多的 addSong，最后 save 落盘。
+  // 已知局限：store.addSong 是 unshift 语义，diff 无法保序（参照库 setPlaylistTracks 的精确顺序待宿主补替换入口，另行拍板）。
+  function entryRefKeys(list) {
+    var keys = [];
+    if (!Array.isArray(list)) return keys;
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (item == null) continue;
+      var key = '';
+      if (typeof item === 'string') key = item;
+      else if (typeof item === 'object') {
+        key = String(item.localKey || item.specialLikedSongKey || item.key || songKey(item) || '');
+        var s = store();
+        if (!key && s && typeof s.songRef === 'function') {
+          try {
+            key = String(s.songRef(item) || '');
+          } catch (e) {
+            key = '';
+          }
+        }
+      }
+      if (key && keys.indexOf(key) < 0) keys.push(key);
+    }
+    return keys;
+  }
+
+  function findLibrarySongByRefKey(key) {
+    var songs = getFoliaLocalLibrarySongs();
+    for (var i = 0; i < songs.length; i++) {
+      var song = songs[i];
+      if (!song) continue;
+      if (String(song.localKey || '') === key || songKey(song) === key) return song;
+    }
+    return null;
+  }
+
   function writeLocalPlaylists(source) {
     var s = store();
     if (!s) return;
-    // 本仓 store 没有「整体替换」入口，桥接层是直接改 localPlaylistById 返回的活对象，
-    // 故落盘只能靠 save() 把内存态序列化回存储键（参照库 folia-host.js:735-736 同形）。
-    if (Array.isArray(source) && typeof s.replaceAll === 'function') {
-      try {
-        s.replaceAll(source);
-      } catch (e) {}
+    if (Array.isArray(source)) {
+      for (var i = 0; i < source.length; i++) {
+        var entry = source[i];
+        if (!entry || typeof entry !== 'object') continue;
+        var playlist = localPlaylistById(entry.id);
+        if (!playlist) continue;
+        var desired = entryRefKeys(Array.isArray(entry.songRefs) ? entry.songRefs : entry.songs);
+        var current = entryRefKeys(playlist.songs);
+        var k;
+        if (typeof s.removeSong === 'function') {
+          for (k = 0; k < current.length; k++) {
+            if (desired.indexOf(current[k]) < 0) {
+              try {
+                s.removeSong(playlist.id, current[k]);
+              } catch (e2) {}
+            }
+          }
+        }
+        if (typeof s.addSong === 'function') {
+          for (k = 0; k < desired.length; k++) {
+            if (current.indexOf(desired[k]) < 0) {
+              try {
+                s.addSong(playlist.id, findLibrarySongByRefKey(desired[k]) || { localKey: desired[k] });
+              } catch (e3) {}
+            }
+          }
+        }
+      }
     }
     if (typeof s.save === 'function') {
       try {
         s.save();
-      } catch (e2) {}
+      } catch (e4) {}
     }
   }
 
@@ -201,7 +291,9 @@
     var s = store();
     if (s && typeof s.resolveSongs === 'function') {
       try {
-        return songsFromResolve(s.resolveSongs(playlist));
+        // C2：真实签名是 resolveSongs(idOrPlaylist, library)（03b-local-playlist-store.js:247）。
+        // 不传 library 时凡带 localKey 的条目走不到 fresh 命中 → missingCount++ 被丢弃 → 用户歌单恒空。
+        return songsFromResolve(s.resolveSongs(playlist, getFoliaLocalLibrarySongs()));
       } catch (e) {
         return songsFromResolve(playlist);
       }
@@ -256,15 +348,18 @@
     return storeResultOk(res);
   }
 
+  // C1：参照库三处消费都是 `lookup.byKey[id]`（folia-host.js:139/226/249），不是 Map.get。
+  // 返回 Map 会让 Folia 墙上点歌整条命令面 findSong 拿不到歌 → TRACK_NOT_FOUND。
   function getLocalPlaylistSongLookup() {
     var songs = localPlaylistSongs(getLocalLibraryPlaybackSelection());
-    var entries = [];
+    var byKey = Object.create(null);
     for (var i = 0; i < songs.length; i++) {
       var song = songs[i];
       if (!song) continue;
-      entries.push([songKey(song), song]);
+      var key = songKey(song);
+      if (key) byKey[key] = song;
     }
-    return new Map(entries);
+    return { byKey: byKey };
   }
 
   /* -------------------------------------------------------- 选择态与面板刷新面 */
@@ -273,9 +368,14 @@
     return normalizeLocalPlaylistKind(__foliaShim.playlistSelection || 'library');
   }
 
+  // C3.3：参照库 folia-host.js:123 是 `typeof === 'function'` 后带一个 id 形参调用，故名不带 get 前缀、签名收 id。
+  // SPEC §8 常量口径：本仓无双曲池源选择 UI —— 'special-liked' → '收藏'、其余 → '本地曲库'。这是裁定，不是漏实现。
+  function localPlaybackPlaylistSourceName(id) {
+    return normalizeLocalPlaylistKind(id) === 'special-liked' ? '收藏' : '本地曲库';
+  }
+
   function getLocalPlaybackPlaylistSourceName() {
-    // 本仓无双曲池源选择 UI，SPEC §8 定的常量口径。
-    return String(__foliaShim.sourceName || '本地曲库');
+    return localPlaybackPlaylistSourceName(getLocalLibraryPlaybackSelection());
   }
 
   function setLocalPlaybackPlaylistSelection(kind) {
@@ -414,7 +514,8 @@
   }
 
   function getShuffledPlayQueueArrays() {
-    // 本仓 shuffleQueue() 是动作函数不是 getter；按 SPEC §8「适配层只读不重排」。
+    // 本仓 shuffleQueue() 是动作函数不是 getter；按 SPEC §8「适配层只读不重排」：
+    // 只读洗牌产物缓存；无缓存时当前队列原样返回，绝不按 currentIdx 自行重排（旧回退分支违令，已修）。
     var cached = window.__stellaflixShuffledQueueCache;
     if (cached && typeof cached === 'object') {
       return {
@@ -423,10 +524,6 @@
       };
     }
     var queue = typeof playQueue !== 'undefined' && Array.isArray(playQueue) ? playQueue : [];
-    var index = typeof currentIdx !== 'undefined' ? Number(currentIdx) : -1;
-    if (isFinite(index) && index >= 0 && index < queue.length) {
-      return { current: [queue[index]], rest: queue.slice(0, index).concat(queue.slice(index + 1)) };
-    }
     return { current: [], rest: queue.slice() };
   }
 
@@ -546,4 +643,34 @@
   window.getFoliaLocalLibrarySongs = getFoliaLocalLibrarySongs;
   window.getLocalPlaybackPlaylistSourceName = getLocalPlaybackPlaylistSourceName;
   window.getLocalLibraryPlaybackSelection = getLocalLibraryPlaybackSelection;
+
+  /* ---------------- 参照库原名/原形状导出（Task2 修复轮 C3 裁定；SPEC §7/§8 禁改引用点，第四类偏离不成立） */
+
+  // folia-host.js:132 按值读 global.uiLanguage —— getter 复用 getFoliaUiLanguage（localStorage 为准，setUiLanguage 后立刻可见）。
+  Object.defineProperty(window, 'uiLanguage', {
+    configurable: true,
+    enumerable: true,
+    get: function () { return getFoliaUiLanguage(); }
+  });
+
+  // folia-host.js:121 按值读并喂给 normalizeLocalPlaylistKind —— setLocalPlaybackPlaylistSelection 写入后外部须读得到。
+  Object.defineProperty(window, 'localLibraryPlaybackSelection', {
+    configurable: true,
+    enumerable: true,
+    get: function () { return String(__foliaShim.playlistSelection || 'library'); }
+  });
+
+  // folia-host.js:123 typeof==='function' 后带一个 id 形参调用（原名，无 get 前缀）。
+  window.localPlaybackPlaylistSourceName = localPlaybackPlaylistSourceName;
+
+  // folia-host.js:636/704 调 .add(...)，参照库 app.js:29108 自身就是 `var shuffledPlayQueueArrays = new WeakSet()`：
+  // 数组身份哨兵集合，不是 {current,rest} getter。
+  window.shuffledPlayQueueArrays = new WeakSet();
+
+  // folia-host.js:353/567 要求对象并调 .setPaused(bool)；两处均有真值/typeof 保护。
+  // 裁定挂 null：参照库 app.js:45490 自身初值即 `var wallpaperBoardEffect = null`，null 安全跳过；
+  // 本仓 grep setPaused 全仓 0 命中，真实开关是 fx.wallpaperMode / fx.coverWallpaper
+  // （07-fx/07-bindings-shelf-immersive.js:360/392/414）——不凭空造没人消费的假适配器。
+  // 「Folia 态与壁纸层互斥」由 Task 6 用上述真实开关承接。
+  window.wallpaperBoardEffect = null;
 })();

@@ -17,6 +17,7 @@ const GUARD_TARGETS = [
   'public/vendor/folia/index.html',
   'public/vendor/folia/assets/main-WF4G2cf5.js',
   'public/vendor/folia/assets/LocalPosterWall-Bo1kDepq.js',
+  'public/js/modules/12-folia/00-folia-host-shims.js',
   'public/js/modules/12-folia/01-folia-host.js',
   'public/js/modules/12-folia/02-folia-space-glue.js',
   'public/css/folia-host.css',
