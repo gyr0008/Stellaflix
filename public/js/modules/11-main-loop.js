@@ -187,13 +187,50 @@ function mainLoopBackgroundDelayMs() {
   if (typeof isBackgroundReleaseMode === 'function' && isBackgroundReleaseMode()) return 1500;
   return 1000;
 }
+// ===== Folia 态渲染环挂起闸 =====
+// Folia 态把渲染环交出去（宿主音频/桥接仍活着，只是不再画 3D）。
+// 形状照抄参照库 2.5.1 app.js:47648-47670：单布尔不计数，reason 仅用于诊断日志。
+// 本仓排帧没有 rAF 句柄（参照库的 mainRenderFrameId 在此对应 mainLoopAnimationRequested
+// + mainLoopBackgroundTimer），所以「取消排帧」落地为：清背景定时器 + 排帧入口拒再排，
+// 不新增第三套排帧机制。
+var mainRenderLoopSuspended = false;
+function __foliaSuspendMainRenderLoop(reason) {
+  mainRenderLoopSuspended = true;
+  if (mainLoopBackgroundTimer) { clearTimeout(mainLoopBackgroundTimer); mainLoopBackgroundTimer = 0; }
+  if (renderPerfState) {
+    renderPerfState.mode = 'suspended';
+    renderPerfState.lastRenderAt = 0;
+  }
+  if (reason && typeof __stellaflixDebugRenderPower !== 'undefined' && __stellaflixDebugRenderPower && console.log) {
+    console.log('[RenderSuspended]', reason);
+  }
+  return true;
+}
+function __foliaResumeMainRenderLoop(reason) {
+  if (typeof isFoliaInterfaceActive === 'function' && isFoliaInterfaceActive()) return false;
+  if (typeof isDeepBackgroundMode === 'function' && isDeepBackgroundMode()) return false;
+  mainRenderLoopSuspended = false;
+  prevTime = performance.now();
+  if (renderPerfState) renderPerfState.lastRenderAt = 0;
+  requestMainLoopAnimationFrame();
+  if (reason && typeof __stellaflixDebugRenderPower !== 'undefined' && __stellaflixDebugRenderPower && console.log) {
+    console.log('[RenderResumed]', reason);
+  }
+  return true;
+}
+window.__foliaSuspendMainRenderLoop = __foliaSuspendMainRenderLoop;
+window.__foliaResumeMainRenderLoop = __foliaResumeMainRenderLoop;
 function requestMainLoopAnimationFrame() {
+  if (mainRenderLoopSuspended) return;
   if (mainLoopAnimationRequested) return;
   mainLoopAnimationRequested = true;
   requestAnimationFrame(animate);
 }
 function scheduleNextMainLoopFrame() {
   var delay = mainLoopBackgroundDelayMs();
+  // 挂起时 delay === 0 的 rAF 直排路径必须关闭；delay > 0 的 setTimeout 路径
+  // 由上方入口清定时器 + requestMainLoopAnimationFrame 闸双保险拦住。
+  if (mainRenderLoopSuspended && delay === 0) return;
   if (delay > 0) {
     if (mainLoopBackgroundTimer) return;
     mainLoopBackgroundTimer = setTimeout(function () {
@@ -296,6 +333,12 @@ function targetMainDesktopOverlayFps(now) {
   return 6;
 }
 function animate() {
+  // 挂起闸：已入队但未执行的 rAF 在挂起期间整帧跳过（不渲染、不再排帧、
+  // 也不让 sampleRenderPerf 覆写 renderPerfState.mode 的 'suspended' 标记）。
+  if (mainRenderLoopSuspended) {
+    mainLoopAnimationRequested = false;
+    return;
+  }
   // ==== Fix: uniforms 未就绪（pointer-cover 初始化失败导致 uniforms 对象从未赋值，仅 hoisted
   // 的 var 声明为空）时立即 return，避免每帧 1000+ TypeError 刷屏把整个界面卡死。
   // uniforms.uTime 是驱动整个 scene shader 时间的核心 uniform；没有它不如直接跳帧。

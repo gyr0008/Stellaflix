@@ -309,3 +309,19 @@ test('releaseIdleGuideCanvasResources 是显式空实现且有注释锚点', () 
   assert.match(src, /function releaseIdleGuideCanvasResources\(\)\s*\{[\s\S]{0,120}\}/);
   assert.match(src, /视觉引导.*10-17.*删除|10-17.*视觉引导/, '空实现必须写明理由（引导整套已删）');
 });
+
+test('11-main-loop 挂起闸：置位后排帧必须走 setTimeout 而不是 rAF', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'modules', '11-main-loop.js'), 'utf8');
+  assert.match(src, /var mainRenderLoopSuspended = false;/, '缺挂起布尔');
+  assert.match(src, /function __foliaSuspendMainRenderLoop\(reason\)/, '缺挂起入口');
+  assert.match(src, /function __foliaResumeMainRenderLoop\(reason\)/, '缺恢复入口');
+  assert.match(src, /mainRenderLoopSuspended\s*&&\s*delay === 0|delay = Math\.max\(delay,\s*0\)[\s\S]{0,240}mainRenderLoopSuspended/,
+    '排帧调度必须在挂起时退化为不跑 rAF');
+  assert.match(src, /renderPerfState\.mode = 'suspended'/, '挂起态要写进渲染性能状态，供功耗面板读');
+});
+
+test('挂起闸不影响非 Folia 路径（深后台判定原语义保持）', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'modules', '11-main-loop.js'), 'utf8');
+  assert.match(src, /function mainLoopDeepBackgroundSleeping\(\)/, '原深后台闸不许删');
+  assert.match(src, /if \(mainLoopBackgroundTimer\) return;/, '原 setTimeout 去重闸不许删');
+});
