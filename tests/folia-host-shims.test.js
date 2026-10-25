@@ -325,3 +325,221 @@ test('挂起闸不影响非 Folia 路径（深后台判定原语义保持）', (
   assert.match(src, /function mainLoopDeepBackgroundSleeping\(\)/, '原深后台闸不许删');
   assert.match(src, /if \(mainLoopBackgroundTimer\) return;/, '原 setTimeout 去重闸不许删');
 });
+
+// ───────────────────────── 修复轮 1/5 · 评审 Imp-1：适配层「转发主路径」 ─────────────────────────
+// 现场事实（务必照实，别写成参照库契约）：参照库消费点 Mineradio-2.5.1 public/folia-host.js:341 / :350
+// 是语句级调用 —— call('suspendMainRenderLoop', 'folia-interface') /
+// call('resumeMainRenderLoop', 'folia-interface-return')，**不读返回值**。
+// 所以下面断言的「返回值透传真闸」是**我方自定契约**（让 SPEC §8 的双拒启在宿主侧可观测），
+// 不是参照库要求。
+// 另：兜底分支（渲染环模块缺席时仍记 __renderLoopState 布尔）按裁定**保留**，
+// 上面 :254 那条用例守的就是它，本用例组不覆盖、不改写它。
+
+test('适配层转发真闸：桩必须被调用并收到 reason，结果取真闸（返回值透传=我方自定契约，参照库 folia-host.js:341/:350 不读返回值）', () => {
+  const calls = [];
+  const deps = baseDeps();
+  deps.__foliaSuspendMainRenderLoop = (reason) => { calls.push(['suspend', reason]); return true; };
+  deps.__foliaResumeMainRenderLoop = (reason) => { calls.push(['resume', reason]); return true; };
+  const ctx = boot(deps);
+  ctx.__renderLoopState = { suspended: false, scheduled: 0 };
+  ctx.__foliaActive = false;
+
+  assert.equal(ctx.suspendMainRenderLoop('folia-enter'), true);
+  assert.deepEqual(calls, [['suspend', 'folia-enter']], '①转发必须真发生，且 reason 原样透传给真闸');
+  assert.equal(ctx.__renderLoopState.suspended, false, '转发成功时不得再写兜底布尔（双写状态会让两边分叉）');
+
+  calls.length = 0;
+  assert.equal(ctx.resumeMainRenderLoop('folia-exit'), true);
+  assert.deepEqual(calls, [['resume', 'folia-exit']], 'resume 同样必须转发（此前全仓零断言）');
+});
+
+test('适配层透传真闸的 false：真闸拒/失败时 shim 必须给 false，且不得偷偷改写兜底状态（我方自定契约，非参照库要求）', () => {
+  const seen = [];
+  const deps = baseDeps();
+  deps.__foliaSuspendMainRenderLoop = (reason) => { seen.push('suspend:' + reason); return false; };
+  deps.__foliaResumeMainRenderLoop = (reason) => { seen.push('resume:' + reason); return false; };
+  const ctx = boot(deps);
+  ctx.__renderLoopState = { suspended: false, scheduled: 0 };
+  ctx.__foliaActive = false;
+
+  assert.equal(ctx.suspendMainRenderLoop('folia-enter'), false, '②兜底分支不得把真闸的 false 谎报成 true');
+  assert.equal(ctx.__renderLoopState.suspended, false, '真闸报失败时兜底挂起位不得被置上');
+
+  // 模拟真闸里确实处于挂起态：真按 SPEC §8 拒恢复时，兜底状态必须原样留着。
+  ctx.__renderLoopState.suspended = true;
+  assert.equal(ctx.resumeMainRenderLoop('folia-exit'), false, '真闸拒恢复必须原值透传 false');
+  assert.equal(ctx.__renderLoopState.suspended, true, '真闸拒恢复时兜底状态不得被偷偷清掉');
+  assert.deepEqual(seen, ['suspend:folia-enter', 'resume:folia-exit'], '两条转发路径都要带上 reason');
+});
+
+// ───────────────────────── 修复轮 1/5 · 评审 Imp-2：真闸的无行为验证补位 ─────────────────────────
+// 上面那两条 brief Step 1 的读源码正则对「顶闸是否覆盖全部排帧路径」「animate 顶闸是否清
+// mainLoopAnimationRequested」保护力为零（后者恰是典型死锁点），故按本文件既有 boot() 的
+// node:vm 工装风格起真实 11-main-loop.js 做端到端泵帧。
+// 实测最小桩面（逃生口未启用 —— vm 起步可行，逐行卡点见报告）：
+//   performance / requestAnimationFrame / cancelAnimationFrame / setTimeout+clearTimeout /
+//   document(addEventListener + body.classList.contains) / window(addEventListener) / console /
+//   createFrameGate（00-state/10-frame-scheduler.js:1 的符号，本文件 :165-173 求值时调用）/
+//   fx（:186 裸读，真实项目由 00-state 提供）/ isDeepBackgroundMode / isFoliaInterfaceActive /
+//   uniforms（:345 守卫，必须备好才有机能跑到 :116）/ playing（:74 裸读）/
+//   RENDER_VISIBLE_VSYNC + RENDER_IDLE_FPS（01-scene/00-renderer-quality.js:9-10 真值）/
+//   maybeTrimRuntimeCaches（00-state/08-desktop-render-power.js:396）。
+// 未桩 DOM/canvas/WebGL 全套：animate 从 :338 顶闸往下跑到 :366 就会撞上未声明的
+// 3D 全局（particles/scene 等）并抛错，那是预期行为 —— 工装只关心「跑进 body 之前
+// 有没有被顶闸拦住」，而 body 的两个可观测副作用（:116 覆写 renderPerfState.mode、
+// :156 frames+1）都在抛错点之前，所以 __pump 吞掉 body 尾部异常并计数。
+// uniforms 特意「备好」：否则 animate 会在 :345 的 uniforms 守卫处提前短路，
+// 那条路径也会清 mainLoopAnimationRequested，顶闸的贡献就被遮蔽、用例失去鉴别力
+// （实测：删掉顶闸后用例仍全绿 —— 见报告「变异验证」段）。
+
+const MAIN_LOOP_SRC = path.join(__dirname, '..', 'public', 'js', 'modules', '11-main-loop.js');
+
+function bootMainLoop(deps) {
+  const timers = makeTimers();
+  let nowMs = 1000;
+  const raf = [];
+  const bodyErrors = [];
+  const store = {
+    console: { log: () => {}, warn: () => {} },
+    performance: { now: () => ++nowMs },
+    requestAnimationFrame: (cb) => { raf.push(cb); return raf.length; },
+    cancelAnimationFrame: () => {},
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    document: {
+      addEventListener: () => {},
+      documentElement: {},
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      // :67 isMainSceneCoveredBySplash() 读 classList.contains
+      body: { classList: { contains: () => false, add: () => {}, remove: () => {}, toggle: () => {} } },
+    },
+    addEventListener: () => {},
+    createFrameGate: (name, fps) => ({ name: String(name || ''), defaultFps: Number(fps) || 0, targetFps: Number(fps) || 0 }),
+    fx: {},
+    isDeepBackgroundMode: () => false,
+    isFoliaInterfaceActive: () => false,
+    // 让 animate 走真实 per-frame 头部（:345 守卫放行）
+    uniforms: { uTime: { value: 0 } },
+    playing: false,
+    // 01-scene/00-renderer-quality.js:9-10 真值；此处按字面量供，避免起整个 WebGL 质量模块
+    RENDER_VISIBLE_VSYNC: true,
+    RENDER_IDLE_FPS: 72,
+    // 00-state/08-desktop-render-power.js:396；本用例不关心缓存修剪
+    maybeTrimRuntimeCaches: () => {},
+  };
+  Object.assign(store, deps || {});
+  store.window = store;
+  const context = vm.createContext(store);
+  vm.runInContext(fs.readFileSync(MAIN_LOOP_SRC, 'utf8'), context, { filename: MAIN_LOOP_SRC });
+  store.__raf = raf;
+  store.__bodyErrors = bodyErrors;
+  // 手动泵帧：执行已入队的 rAF 回调，直到队列空或达到上限。
+  // body 尾部因缺 3D 桩而抛错属预期，记录下来继续抽干队列。
+  store.__pump = (max) => {
+    let n = 0;
+    while (raf.length && n < (max || 32)) {
+      const cb = raf.shift();
+      try { cb(++nowMs); } catch (e) { bodyErrors.push(e); }
+      n++;
+    }
+    return n;
+  };
+  store.__advanceTimers = timers.advance;
+  return store;
+}
+
+test('真闸工装自证：未挂起时泵帧确实会跑进 animate body（覆写 mode 并递增 frames）', () => {
+  const loop = bootMainLoop();
+  assert.equal(loop.renderPerfState.frames, 0, '前置：boot 只排帧、不执行帧');
+  loop.__pump(1);
+  assert.equal(loop.renderPerfState.frames, 1, '本用例是下面所有「挂起期不得跑到 body」断言的鉴别力来源');
+  assert.equal(loop.renderPerfState.mode, 'vsync', ':116 每执行帧都会重写 mode —— 顶闸失效时它必被覆回');
+  assert.ok(loop.__bodyErrors.length >= 1, 'body 尾部撞缺桩 3D 全局属预期（证明确实跑进了 body 而非短路）');
+});
+
+test('真闸行为验证：挂起后泵帧不再排新帧，mode 保持 suspended 且 body 一次都没跑', () => {
+  const loop = bootMainLoop();
+  assert.equal(loop.renderPerfState.mode, 'vsync', '前置：初值来自 11-main-loop.js:4');
+  assert.equal(loop.__raf.length, 1, '前置：文件尾 :753 requestMainLoopAnimationFrame() 已排一帧');
+
+  assert.equal(loop.__foliaSuspendMainRenderLoop('folia-enter'), true);
+  assert.equal(loop.renderPerfState.mode, 'suspended');
+
+  const pumped = loop.__pump(8);
+  assert.ok(pumped >= 1, '挂起前已入队的帧必须确实被执行过，否则本用例是空转');
+  assert.equal(loop.__raf.length, 0, 'animate 顶闸（:338）之后不得再排新帧');
+  assert.equal(loop.renderPerfState.frames, 0, '挂起期间一帧渲染都不许跑（:156 frames 必须原地不动）');
+  assert.equal(loop.renderPerfState.mode, 'suspended', '泵帧不得让 :116 把 mode 覆回 vsync/adaptive-*');
+
+  // 全部排帧入口逐个敲一遍：三条都必须在挂起期拒排。
+  loop.scheduleNextMainLoopFrame();
+  loop.wakeMainLoopFromBackground();
+  loop.requestMainLoopAnimationFrame();
+  assert.equal(loop.__raf.length, 0, 'scheduleNext/wake/直排 三条入口在挂起期必须全部拒排');
+});
+
+test('真闸行为验证：挂起期深后台迟到的 setTimeout 回调也排不出帧（:233 只拦 delay===0，第二重靠排帧入口闸）', () => {
+  const loop = bootMainLoop({ isDeepBackgroundMode: () => true });
+  loop.__foliaSuspendMainRenderLoop('folia-enter');
+  loop.__pump(4);
+  assert.equal(loop.__raf.length, 0, '前置：挂起期泵帧后队列应为空');
+
+  // 现场事实如实登记（本轮按裁定不改生产逻辑）：挂起 + 深后台时 :234 仍会武装一个背景定时器，
+  // 因为 :233 的闸只写 `mainRenderLoopSuspended && delay === 0`。它落地时走带闸的
+  // requestMainLoopAnimationFrame，所以排不出帧 —— 生产里 animate 是唯一调用方且已被顶闸拦住，
+  // 该状态实际不可达；此处直接调 scheduleNextMainLoopFrame 是为了把「第二重保险」钉成断言。
+  loop.scheduleNextMainLoopFrame();
+  assert.equal(loop.__raf.length, 0, '定时器武装期间仍不得出现 rAF 排帧');
+  loop.__advanceTimers();
+  assert.equal(loop.__raf.length, 0, '迟到的背景定时器回调必须被排帧入口闸拦住');
+  assert.equal(loop.renderPerfState.mode, 'suspended', '定时器迟到回调也不得覆写挂起态');
+});
+
+test('真闸行为验证：挂起期泵帧后恢复必须重新排帧（animate 顶闸须清 mainLoopAnimationRequested，否则永久死锁）', () => {
+  const loop = bootMainLoop();
+  assert.equal(loop.mainLoopAnimationRequested, true, '前置：boot 排的那帧仍占着请求位');
+  loop.__foliaSuspendMainRenderLoop('folia-enter');
+  loop.__pump(8);
+  assert.equal(loop.mainLoopAnimationRequested, false,
+    '顶闸必须清请求位：留着 true 的话 resume 里的 requestMainLoopAnimationFrame 会被 :225 去重闸吞掉 → 环永久死锁');
+
+  assert.equal(loop.__foliaResumeMainRenderLoop('folia-exit'), true);
+  assert.equal(loop.__raf.length, 1, '恢复后必须确实重新排帧');
+  assert.equal(loop.mainLoopAnimationRequested, true);
+
+  loop.__pump(1);
+  assert.equal(loop.__raf.length, 1, '恢复后渲染环要能自我续帧，不是一次性帧');
+  assert.equal(loop.renderPerfState.frames, 1, '恢复后 body 必须真的又跑了一帧（配合上面「挂起期 frames 不动」构成双向对照）');
+
+  // 二次挂起/恢复往返：验证不存在「只有首轮能活」的状态残留。
+  loop.__foliaSuspendMainRenderLoop('again');
+  loop.__pump(8);
+  assert.equal(loop.__raf.length, 0, '第二轮挂起同样不得排帧');
+  assert.equal(loop.renderPerfState.frames, 1, '第二轮挂起期 body 依旧一次都不许跑');
+  assert.equal(loop.__foliaResumeMainRenderLoop('again2'), true);
+  assert.equal(loop.__raf.length, 1, '第二轮恢复同样必须重新排帧');
+});
+
+test('SPEC §8 双拒启真闸级形状：isFoliaInterfaceActive/isDeepBackgroundMode 为真时 resume 返回 false 且不清挂起位', () => {
+  const foliaOn = bootMainLoop({ isFoliaInterfaceActive: () => true });
+  assert.equal(foliaOn.__foliaSuspendMainRenderLoop('folia-enter'), true);
+  foliaOn.__pump(4);
+  assert.equal(foliaOn.__raf.length, 0, '前置：挂起期已无排帧');
+  assert.equal(foliaOn.__foliaResumeMainRenderLoop('folia-exit'), false, 'Folia 激活期间不得恢复宿主渲染环');
+  assert.equal(foliaOn.mainRenderLoopSuspended, true, '拒恢复不得清挂起位');
+  assert.equal(foliaOn.__raf.length, 0, '拒恢复不得偷偷排帧');
+
+  // 饿死边界现状登记（评审留给 Task 7，本轮不改生产逻辑）：resume 被拒后，
+  // focus/visibilitychange 走的 wakeMainLoopFromBackground 只会撞排帧入口闸，
+  // 既不清挂起位也不排帧 —— 重投必须由 Task 7 接线在「真 resume 成功」之后保证。
+  foliaOn.wakeMainLoopFromBackground();
+  assert.equal(foliaOn.mainRenderLoopSuspended, true, '本仓现状：唤醒路径不清挂起位（Task 7 需保证重投）');
+  assert.equal(foliaOn.__raf.length, 0, '本仓现状：唤醒路径也排不出帧');
+
+  const deepBg = bootMainLoop({ isDeepBackgroundMode: () => true });
+  deepBg.__foliaSuspendMainRenderLoop('folia-enter');
+  deepBg.__pump(4);
+  assert.equal(deepBg.__foliaResumeMainRenderLoop('folia-exit'), false, '深后台同样拒恢复');
+  assert.equal(deepBg.mainRenderLoopSuspended, true, '深后台拒恢复同样不得清挂起位');
+});
