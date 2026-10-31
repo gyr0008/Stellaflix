@@ -57,14 +57,16 @@ test('② 孤儿扫描跳过 *_1.js 副本', () => {
   assert.deepStrictEqual(orphans, ['js/modules/08-account/00-login-easter-egg.js']);
 });
 
-test('本仓库现场：modulePaths 全部存在且分段为 15 段/125 模块', () => {
+// 12-folia 三个连续同目录模块自成新段，并把原本相邻的两个 misc-root 散文件劈成两段，
+// 所以 Folia 接线（Task 7）的账是 +3 模块 / +2 段（125/15 → 128/17）。
+test('本仓库现场：modulePaths 全部存在且分段为 17 段/128 模块', () => {
   const paths = readModulePathsFromLoader();
   for (const p of paths) {
     assert.ok(fs.existsSync(path.join(APP_ROOT, 'public', p)), 'modulePaths 引用文件缺失: ' + p);
   }
   const runs = bundle.buildRuns(paths);
-  assert.strictEqual(paths.length, 125);
-  assert.strictEqual(runs.length, 15);
+  assert.strictEqual(paths.length, 128);
+  assert.strictEqual(runs.length, 17);
 });
 
 test('③ 原子性：语法坏的一段 → 非零退出且旧产物分毫不动', () => {

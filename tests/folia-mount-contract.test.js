@@ -68,3 +68,18 @@ test('桥接代码不残留旧通道/旧模式值', () => {
   const host = read('public/js/modules/12-folia/01-folia-host.js');
   assert.match(host, /params\.mode !== 'folia' && params\.mode !== 'stellaflix'/, 'switchInterface 合法值必须同步改名');
 });
+
+test('modulePaths：12-folia 三段齐且在 main-loop 之后、expose-globals 之前', () => {
+  const loader = read('public/js/index-loader.js');
+  const arr = loader.match(/const modulePaths = \[([\s\S]*?)\];/)[1];
+  const paths = [...arr.matchAll(/'([^']+\.js)'/g)].map((m) => m[1]);
+  const i = paths.indexOf('js/modules/12-folia/00-folia-host-shims.js');
+  assert.ok(i > 0, 'shims 未入列');
+  assert.equal(paths[i - 1], 'js/modules/11-main-loop.js');
+  assert.deepEqual(paths.slice(i, i + 3), [
+    'js/modules/12-folia/00-folia-host-shims.js',
+    'js/modules/12-folia/01-folia-host.js',
+    'js/modules/12-folia/02-folia-space-glue.js',
+  ], '三段顺序即执行顺序：适配层 → 桥接核心 → 空间联动');
+  assert.equal(paths[paths.length - 1], 'js/modules/12-expose-inline-globals.js', 'expose 必须仍在最后');
+});

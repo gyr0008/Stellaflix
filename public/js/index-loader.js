@@ -159,6 +159,11 @@
     'js/modules/10-shell/05-startup-bindings.js',
     'js/modules/10-shell/06-mini-player.js',
     'js/modules/11-main-loop.js',
+    // Folia 本地播放器桥接三段，顺序不可调：适配层先声明宿主符号，桥接核心消费它们，
+    // 空间联动最后接线（依赖前两段的产品导出 StellaflixFoliaHost）。
+    'js/modules/12-folia/00-folia-host-shims.js',
+    'js/modules/12-folia/01-folia-host.js',
+    'js/modules/12-folia/02-folia-space-glue.js',
     // 必须放在最后：显式把「被 HTML 内联 handler 调用、但因 async 声明不随 Annex B.3.3
     // 泄漏」的函数挂到 window。详见该文件头部注释。
     'js/modules/12-expose-inline-globals.js',
