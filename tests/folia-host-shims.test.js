@@ -372,6 +372,24 @@ test('适配层透传真闸的 false：真闸拒/失败时 shim 必须给 false�
   assert.deepEqual(seen, ['suspend:folia-enter', 'resume:folia-exit'], '两条转发路径都要带上 reason');
 });
 
+// ───────────────────────── Task 3 结转裁定：真闸抛错不得谎报恢复 ─────────────────────────
+// 旧实现 resume 的 catch 是 `catch (e) {}`，吞掉真闸异常后落到兜底分支 return true ——
+// 挂载层据此认为渲染环已恢复，而环其实是死的（11-main-loop.js 的挂起位没人清）。
+// suspend 侧按裁定保持 true：真闸第一条语句就是 mainRenderLoopSuspended = true，抛错也已置位，回 true 诚实。
+
+test('适配层 resume：真闸抛错必须如实回 false，且不得偷偷清挂起位（Task3 结转，旧实现谎报「已恢复」）', () => {
+  const deps = baseDeps();
+  deps.__foliaSuspendMainRenderLoop = () => { throw new Error('boom-suspend'); };
+  deps.__foliaResumeMainRenderLoop = () => { throw new Error('boom-resume'); };
+  const ctx = boot(deps);
+  ctx.__renderLoopState = { suspended: true, scheduled: 0 };
+  ctx.__foliaActive = false;
+
+  assert.equal(ctx.resumeMainRenderLoop('folia-exit'), false, '真闸抛错 → 环状态未知 → 绝不回 true');
+  assert.equal(ctx.__renderLoopState.suspended, true, '真闸抛错后兜底状态不得被偷偷清掉（清了就是谎报已恢复）');
+  assert.equal(ctx.suspendMainRenderLoop('folia-enter'), true, 'suspend 侧按裁定保持 true：真闸首句即置挂起位');
+});
+
 // ───────────────────────── 修复轮 1/5 · 评审 Imp-2：真闸的无行为验证补位 ─────────────────────────
 // 上面那两条 brief Step 1 的读源码正则对「顶闸是否覆盖全部排帧路径」「animate 顶闸是否清
 // mainLoopAnimationRequested」保护力为零（后者恰是典型死锁点），故按本文件既有 boot() 的

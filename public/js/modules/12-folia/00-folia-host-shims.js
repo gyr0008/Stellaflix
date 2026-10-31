@@ -440,7 +440,11 @@
     if (typeof window.__foliaResumeMainRenderLoop === 'function') {
       try {
         return !!window.__foliaResumeMainRenderLoop(reason);
-      } catch (e) {}
+      } catch (e) {
+        // Task3 结转裁定：真闸抛错时渲染环状态未知，回 false（回 true 等于向挂载层谎报「已恢复」，
+        // 而环其实已经死了）。suspend 侧不在此列——真闸第一句就置挂起位，抛错回 true 是诚实的。
+        return false;
+      }
     }
     if (foliaActive()) return false;
     renderLoopState().suspended = false;
