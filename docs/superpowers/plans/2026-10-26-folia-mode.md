@@ -674,12 +674,21 @@ git commit -m "feat: Folia 桥接核心与数据投影（通道改名/秒口径/
 **Files:**
 - Modify: `public/js/modules/12-folia/01-folia-host.js`（追加 `editablePlaylist` / `readTrackIds` / `queueEdited` / `handle()` / `onMessage()`）
 - Test: `tests/folia-bridge-invariants.test.js`
-- Test: `tests/folia-bridge-e2e.test.js`（**本任务负责摘掉 Task 4 留下的 4 条 `skip` 并跑绿**：`onMessage`/`handle` 落地后它们才有被测对象；同时把工装 fixture 里 `folia-interface` 元素补上 `classList`，否则 `updateStatus` 会 TypeError）
-- Test: `tests/folia-host-port-fidelity.test.js`（把保真区间从 `L1-370` 扩到 `L1-370 + L586-768`，白名单只随实际受控偏离增长）
+- Test: `tests/folia-bridge-e2e.test.js`（**本任务负责摘掉 Task 4 留下的 4 条 `skip` 并跑绿**：`onMessage`/`handle` 落地后它们才有被测对象）
+- Test: `tests/folia-bridge-call-surface.test.js`（新建，见 Step 0bis）
+- Test: `tests/folia-host-port-fidelity.test.js`（把保真区间从 `L1-370` 扩到 `L1-370 + L586-768 + L807`，白名单只随实际受控偏离增长）
+
+> **执行期裁定（T4 修复轮取证，勿按原文照做）**
+> 1. **参照库的监听器注册在 `L807`（`global.addEventListener('message', onMessage)`），属 Task 6 区间** —— 若 Task 5 只搬 `L586-768`，摘掉 skip 后仍是「0 个 message 监听器」，4 条 e2e 永远超时。裁定 = **把 `L807` 这一行提前到 Task 5**（同批还有 `L803` 的 `isFoliaInterfaceActive` 覆盖行，若 `L808-882` 里另有依赖则留在 Task 6）；Task 6 区间相应改为 `L371-585 + L769-806 + L808-882`。
+> 2. **`call()` 消费面实测 44 个名称，本仓有两个无处可解析**：`setPlayMode`、`createLocalPlaylist` —— 二者只存在于 `public/js/agent-music-tools.js:711 / :1492`，而该文件整体包在 `installStellaflixAgentMusicTools` IIFE 里（`public/js/agent-music-tools.js:3`），**不是 window 属性**；`public/js/agent-adapter.js` 里 `savePlaybackSession`(:422) / `clearLocalLibraryPassiveQueue`(:368) / `openLocalFolderImport`(:255) 才是显式 `window.*` 赋值。SPEC §8 的「28 个缺失宿主符号」按 `public/js/modules/**` 统计，漏了 `public/js/*.js` 根件这一层，实为 **28 + 2 = 30**。裁定 = 这两个符号补进 `00-folia-host-shims.js`：`window.setPlayMode(mode, opts)` 写全局 `playMode`（声明处 `00-state/01-perf-render-state.js:24`，循环逻辑参照 `05-playback/14-player-controls.js:740`）并刷新播放模式钮；`window.createLocalPlaylist(name)` 走 `window.localPlaylistStore.create(name)` + `save()`，返回本仓歌单对象（参照库 `L711` 期望「拿不到就 `INVALID_NAME`」）。**不得**改 agent-music-tools.js 把它导出成 window（那是另一条链路的私有实现）。
 
 **Interfaces:**
 - Consumes: Task 4 的 `call`/`fail`/`projectTrack`/`getState`；Task 2 的歌单与队列 shim
 - Produces: `window.StellaflixFoliaHost`（先只暴露 `getState`/`noteTrackChanged`/`version`，Task 6 补 `setInterface`）
+
+- [ ] **Step 0bis: 桥接消费面守卫（先把账结清再写命令面）**
+
+新建 `tests/folia-bridge-call-surface.test.js`：从参照库 `public/folia-host.js` 抓出全部 `call('名称'` 消费点（实测 44 个），逐个断言在**本仓运行期可解析为 `window.<名称>`**。判定方式 = 一张写死的「名称 → 声明处 `文件:行`」对照表，行内容必须实测匹配（`fs.readFileSync` + 包含检查），不允许只查名字存在。参照库不在本机时该用例 `skip`（本仓对外分发不带参照库）。这张表是 SPEC §8 的机器化版本，也是「28 个」口径漏掉 `public/js/*.js` 根件层这一教训的固化。
 
 - [ ] **Step 1: 写失败测试**
 
