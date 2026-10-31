@@ -11,12 +11,12 @@
  * 参照产品**不随本仓分发**，所以依赖它的用例（用例 1）在路径不存在时 t.skip() 并打印原因，
  * 绝不在别的机器上变成常红。用例 2（守卫自检）与用例 3（字面量守卫）不读参照文件，任何机器都真跑。
  *
- * ── Task 5 / Task 6 怎么复用（结构已按此设计，本轮按 brief 不实现）───────────────
+ * ── 段表现状（Task 5c 已并入）───────────────────────────────────────────────
  * SEGMENTS 是「段表」：每段 = 参照库的若干行区间 + 该段允许的白名单差异 + 本仓目标文件 + 追加闭合串。
- *   · Task 5 落地参照 L586-768 时：往 SEGMENTS push 一段
- *         { id:'Task 5', refRanges:[[586,768]], allowed: ALLOWED_TASK5, appendClose:'})();' }
- *   · Task 6 落地 L371-585 + L769-882 时：同样 push 一段，refRanges 写两个区间即可
- *         （[[371,585],[769,882]] —— 区间是数组，非连续的参照片段天然可表达）。
+ *   · Task 4 = L1-370（6 处白名单）；Task 5c = L586-769 + L803 + L807（0 处内容站点 + 1 条段账目 append；
+ *     L769 = onMessage 闭合括号，计划口径 L586-768 系 off-by-one，缺它文件不可解析）。
+ *   · Task 6 落地 L371-585 + L770-802 + L804-806 + L808-882 时：同样 push 一段，refRanges 写多个区间
+ *     （区间是数组，非连续的参照片段天然可表达；各区间在本仓体的物理顺序必须与段表一致）。
  * 段表按顺序把本仓体切片：每段应占的行数 = 该段参照行数 + 该段白名单的净增删（expectedOursLength），
  * 所以 Task 5/6 不必填本仓行号；本仓体若有「没有归属」的余行，leftover 检查直接变红。
  * 区间端点、行号偏移、白名单条数都只在段表里各出现一次 —— 不要把 370 再硬编码进任何断言。
@@ -149,16 +149,20 @@ const ALLOWED_TASK4 = [
     ours: [/^if \(!song \|\| pending\.librarySource !== \(typeof window\.getFoliaLocalLibrarySongs === 'function' \? window\.getFoliaLocalLibrarySongs\(\) : \[\]\)$/],
   },
   {
-    id: '#6 ensureFrame() 插入 aria-hidden 两行（本仓要求，非受控偏离）',
-    refLines: [],
-    ref: [],
-    ours: [
-      /^\/\/ 本仓要求的额外一条（非受控偏离）：常驻隐藏的挂载点不得被辅助技术读到，Task 6 的 setInterface 会随态切换。$/,
-      /^frame\.setAttribute\('aria-hidden', 'true'\);$/,
-    ],
+    id: '#6 追加的 IIFE 闭合 })();（参照库 L1-370 截在函数体中段，本仓必须自带闭合）',
+    kind: 'append',
+    oursExact: ['})();'],
   },
+];
+
+/* Task 5c（参照库 L586-769 + L803 + L807）：三条受控偏离（global→window、mineradio→stellaflix）
+ * 全部由 normalizeRefLine 消化，本段内容差异应为 0 处；唯一的条目是段表要求的追加闭合账目
+ *（文件尾部的 `})();` 物理上归属 Task 4 段白名单 #6，本段只是登记同一账目，不新增站点）。
+ * 注：原 Task 4 白名单 #6（ensureFrame 的 aria-hidden 两行）已由控制器撤销（参照库从不给 iframe
+ * 设常驻 aria-hidden，只切挂载点，见 progress.md「Task 5c 前控制器取证 ②」）。 */
+const ALLOWED_TASK5C = [
   {
-    id: '#7 追加的 IIFE 闭合 })();（参照库 L1-370 截在函数体中段，本仓必须自带闭合）',
+    id: '#A Task 5c 段的账目：尾部 })(); 闭合（物理属 Task 4 段，段表要求每段登记一个 append 条目）',
     kind: 'append',
     oursExact: ['})();'],
   },
@@ -172,8 +176,18 @@ const SEGMENTS = [
     allowed: ALLOWED_TASK4,
     appendClose: '})();',
   },
-  // ↓ Task 5 / Task 6 在这里各 push 一段（结构已就绪，本轮不实现）。本仓体按段表顺序自动切片，
+  {
+    id: 'Task 5c',
+    oursLabel: 'public/js/modules/12-folia/01-folia-host.js',
+    // L586-768 是计划口径；onMessage 的闭合括号实测在参照库 L769（缺它文件不可解析），已并入。
+    refRanges: [[586, 769], [803, 803], [807, 807]],
+    allowed: ALLOWED_TASK5C,
+    appendClose: '})();',
+  },
+  // ↓ Task 6 在这里 push 最后一段：refRanges [[371,585],[770,802],[804,806],[808,882]]。本仓体按段表顺序自动切片，
   //   所以新段直接接在上一段之后即可，不必填行号；不登记就加代码会被 leftover 检查拦下。
+  //   ⚠ 段表顺序 = 本仓体切片顺序 = 追加顺序；Task 6 的 L371-585 在本仓体里物理位于
+  //   Task 4 段之后、Task 5c 段之前还是之后，取决于落地时的拼接位置，届时以实际文件形状定表。
 ];
 
 /* ---------------------------------------------------------------- 逐行 diff */
@@ -307,7 +321,7 @@ function checkSegments(segments) {
 
 /* ------------------------------------------------------------------- 用例 1 */
 
-test('移植保真：参照库 L1-370 归一化后与本仓 01-folia-host.js 的差异集恰好等于 7 处白名单', (t) => {
+test('移植保真：参照库 L1-370 归一化后与本仓 01-folia-host.js 的差异集恰好等于 6 处白名单', (t) => {
   if (!fs.existsSync(REF_PATH)) {
     t.skip(`参照库文件不在本机（试过的路径：${REF_PATH}）。参照产品不随本仓分发，这是诚实的缺失而非移植坏了；`
       + `要跑这条请设环境变量 ${REF_ENV_VAR}=<Mineradio-2.5.1>/public/folia-host.js。`
@@ -316,10 +330,15 @@ test('移植保真：参照库 L1-370 归一化后与本仓 01-folia-host.js 的
   }
   const audits = checkSegments(SEGMENTS);
   const t4 = audits.find((a) => a.seg.id === 'Task 4');
-  // 控制器独立复现的同一组：6 个 diff 差异块 + 1 处追加闭合 = 7。
+  // 控制器独立复现的同一组：5 个 diff 差异块 + 1 处追加闭合 = 6（原 #6 aria-hidden 站点已撤销）。
   assert.equal(t4.audit.checkedBlocks, t4.audit.nonAppendAllowedCount, '差异块数必须等于非追加类白名单条目数');
-  assert.equal(t4.audit.allowedCount, 7, 'Task 4 段的白名单必须恰好 7 处（改它要连同 brief 一起裁，不许悄悄加洞）');
-  assert.equal(t4.sliceLines, t4.expected, 'Task 4 段的行数账必须对得上（参照 370 行 + 白名单净增 4 行）');
+  assert.equal(t4.audit.allowedCount, 6, 'Task 4 段的白名单必须恰好 6 处（改它要连同 brief 一起裁，不许悄悄加洞）');
+  assert.equal(t4.sliceLines, t4.expected, 'Task 4 段的行数账必须对得上（参照 370 行 + 白名单净增 2 行）');
+  const t5c = audits.find((a) => a.seg.id === 'Task 5c');
+  // Task 5c（L586-769 + L803 + L807）：三条受控偏离全部由归一化消化，内容差异应为 0 块。
+  assert.equal(t5c.audit.checkedBlocks, t5c.audit.nonAppendAllowedCount, 'Task 5c 段不得有任何白名单外差异');
+  assert.equal(t5c.audit.nonAppendAllowedCount, 0, 'Task 5c 段白名单必须恰好 0 处内容站点（+1 段账目 append）');
+  assert.equal(t5c.sliceLines, t5c.expected, 'Task 5c 段的行数账必须对得上（参照 184+1+1=186 行，净增 0）');
 });
 
 /* ------------------------------------------------------------------- 用例 2 */

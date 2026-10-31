@@ -2,8 +2,8 @@
  * 12-folia/01-folia-host.js — Folia 本地播放器宿主桥接（SPEC §5–§7）。
  * 1:1 移植自参照库 2.5.1 public/folia-host.js L1-882，分四段落地：
  *   Task4 = L1-370（通道/投影/分页/封面 lease/挂载与按钮）
- *   Task5 = L586-768（handle() 30 个 case + onMessage 闸）
- *   Task6 = L371-585 + L769-882（chrome 自动隐藏、tick/audioTick、setInterface、storage 镜像、nav 折叠）
+ *   Task5 = L586-769（handle() 30 个 case + onMessage 闸，含其闭合括号 L769）+ L803 + L807（isFoliaInterfaceActive 覆盖与 message 监听器注册）
+ *   Task6 = L371-585 + L770-806 + L808-882（chrome 自动隐藏、tick/audioTick、setInterface、冻结产品导出 L804-806、storage 镜像、nav 折叠）
  * 三处受控偏离：global.→window.、品牌字面量改名、librarySongs 走 getFoliaLocalLibrarySongs()（本仓无该全局声明）。
  */
 /* The isolated Folia local-player component shares Stellaflix's library and audio output. */
@@ -324,8 +324,6 @@
     frame = document.createElement('iframe');
     frame.id = 'folia-frame'; frame.title = uiText('Folia 本地播放器'); frame.src = '/vendor/folia/index.html?host=stellaflix&surface=local-player-v3';
     frame.setAttribute('allow', 'fullscreen');
-    // 本仓要求的额外一条（非受控偏离）：常驻隐藏的挂载点不得被辅助技术读到，Task 6 的 setInterface 会随态切换。
-    frame.setAttribute('aria-hidden', 'true');
     frame.addEventListener('load', function () {
       event('visibility', { active: active });
       if (!ready) updateStatus('正在连接播放器…', false);
@@ -380,4 +378,190 @@
   // top edge or the bottom band (or touching a control) brings the relevant one back. Dragging or
   // hovering a control holds it open. Torn down when Folia is left. Same-origin iframe is driven
   // via a body class + an injected stylesheet, so React re-renders never fight it.
+  function editablePlaylist(id) {
+    if (typeof id !== 'string' || id.indexOf('local-playlist:') !== 0 || !call('localPlaylistById', id)) fail('PLAYLIST_READ_ONLY', '只能编辑自建歌单');
+    return id;
+  }
+  function readTrackIds(params) {
+    if (!Array.isArray(params.trackIds) || params.trackIds.length > 100000) fail('INVALID_TRACKS', '歌曲列表无效');
+    return params.trackIds.map(findSong);
+  }
+  function queueEdited(saveSession) {
+    call('markQueueContentChanged');
+    if (saveSession !== false) call('savePlaybackSession', true);
+    call('safeRenderQueuePanel', 'folia-queue'); call('safeShelfRebuild', 'folia-queue');
+  }
+  async function handle(method, params) {
+    var song, index, source;
+    switch (method) {
+      case 'getState': return getState();
+      case 'setUiLanguage':
+        if (params.language !== 'en' && params.language !== 'zh-CN') fail('INVALID_LANGUAGE', '不支持的界面语言');
+        call('setUiLanguage', params.language);
+        return getState();
+      case 'listTracks': return pageTracks(playlistSongs(params.playlistId), params);
+      case 'listPlaylists': return listPlaylists();
+      case 'switchPlaylist': {
+        var playlistId = params.playlistId;
+        if (typeof playlistId !== 'string' || !playlistId || playlistId.length > 8192) fail('INVALID_PLAYLIST', '歌单标识无效');
+        if (playlistId !== 'library' && playlistId !== 'special-liked'
+          && (playlistId.indexOf('local-playlist:') !== 0 || !call('localPlaylistById', playlistId))) fail('PLAYLIST_NOT_FOUND', '歌单不存在');
+        // Use live membership: an empty or removed source must not replace the playing queue.
+        source = call('localPlaylistSongs', playlistId);
+        if (!Array.isArray(source) || !source.length) fail('PLAYLIST_EMPTY', '歌单暂无可播放歌曲');
+        if (call('selectLocalPlaybackPlaylistSource', playlistId) === false) fail('PLAYLIST_SWITCH_FAILED', '歌单暂时无法播放');
+        return getState();
+      }
+      case 'getQueue': {
+        syncRevisions();
+        var page = pageTracks(window.playQueue || [], params);
+        page.currentIndex = number(window.currentIdx, -1); page.revision = queueRevision; return page;
+      }
+      case 'getLyrics': return getLyrics();
+      case 'addToQueue': {
+        // Validate before touching the live queue; adding never loads, seeks or replaces audio.
+        song = findSong(params.id);
+        var appendQueue = window.playQueue || [];
+        index = appendQueue.findIndex(function (entry) { return trackId(entry) === params.id; });
+        if (index >= 0) return getState();
+        var appendedSong = call('cloneSong', song);
+        if (!appendedSong) fail('HOST_NOT_READY', '播放器队列尚未准备好');
+        appendQueue.push(appendedSong);
+        window.playQueue = appendQueue;
+        if (window.playMode === 'shuffle' && window.shuffledPlayQueueArrays) window.shuffledPlayQueueArrays.add(appendQueue);
+        call('clearLocalLibraryPassiveQueue'); queueEdited();
+        return getState();
+      }
+      case 'play':
+        song = findSong(params.id);
+        if (params.playlistId) {
+          source = playlistSongs(params.playlistId);
+          index = source.findIndex(function (entry) { return trackId(entry) === params.id; });
+          if (index < 0) fail('TRACK_NOT_IN_PLAYLIST', '歌单中没有这首歌曲');
+          // A previous failed load may have left selection ahead of the loaded audio.
+          if (window.audio && window.audio.src && window.currentLocalSong
+            && trackId(window.currentLocalSong) === trackId(currentSong())) {
+            call('savePlaybackSession', true);
+          }
+          call('clearLocalLibraryPassiveQueue'); call('setLocalPlaybackPlaylistSelection', params.playlistId);
+          window.playQueue = call('cloneSongList', source); window.currentIdx = index; queueEdited(false);
+        } else {
+          index = (window.playQueue || []).findIndex(function (entry) { return trackId(entry) === params.id; });
+          if (index < 0) { window.playQueue.push(call('cloneSong', song)); index = window.playQueue.length - 1; queueEdited(); }
+        }
+        await call('playQueueAt', index, { manual: true });
+        // Loading may fail or be superseded. Never pair the selected song with another deck's time.
+        if (params.playlistId && window.audio && window.audio.src && window.currentLocalSong
+          && trackId(window.currentLocalSong) === params.id && trackId(currentSong()) === params.id) {
+          call('savePlaybackSession', true);
+        }
+        return getState();
+      case 'playQueue':
+        index = number(params.index, -1);
+        if (!Number.isInteger(index) || index < 0 || index >= (window.playQueue || []).length) fail('INVALID_INDEX', '队列位置无效');
+        await call('playQueueAt', index, { manual: true }); return getState();
+      case 'togglePlay': await call('togglePlay'); return getState();
+      case 'pause': if (window.audio && !window.audio.paused) await call('togglePlay'); return getState();
+      case 'resume':
+        if (!window.audio || window.audio.paused || !window.audio.src || window.audio.ended) {
+          if (window.currentIdx < 0 && (window.playQueue || []).length) await call('playQueueAt', 0, { manual: true });
+          else await call('togglePlay');
+        }
+        return getState();
+      case 'next': call('nextTrack'); return getState();
+      case 'previous': call('prevTrack'); return getState();
+      case 'seek': {
+        var duration = number(call('getPlaybackDurationSeconds'), 0), seconds = number(params.seconds, NaN);
+        if (!Number.isFinite(seconds) || !window.audio || !duration) fail('INVALID_SEEK', '当前歌曲还不能跳转');
+        window.audio.currentTime = clamp(seconds, 0, duration);
+        call('syncBeatMapPlaybackCursor', window.audio.currentTime); call('schedulePlaybackProgressUi', 'folia-seek', true);
+        call('savePlaybackSession', true); return getState();
+      }
+      case 'setVolume':
+        if (!Number.isFinite(Number(params.volume))) fail('INVALID_VOLUME', '音量无效');
+        call('setVolume', clamp(Number(params.volume), 0, 1), true); return getState();
+      case 'setMuted':
+        if (typeof params.muted !== 'boolean') fail('INVALID_MUTED', '静音状态无效');
+        call('setVolume', params.muted ? 0 : clamp(number(window.lastNonZeroVolume, 0.7), 0.01, 1), true); return getState();
+      case 'setPlayMode':
+        if (['loop', 'shuffle', 'single'].indexOf(params.mode) < 0) fail('INVALID_PLAY_MODE', '播放模式无效');
+        call('setPlayMode', params.mode, { toast: false }); return getState();
+      case 'setQueue': {
+        source = readTrackIds(params);
+        var current = currentSong(), currentId = trackId(current), mediaLoaded = !!(window.audio && window.audio.src && current);
+        var next = source.map(function (entry) { return mediaLoaded && trackId(entry) === currentId ? current : call('cloneSong', entry); });
+        index = mediaLoaded ? next.findIndex(function (entry) { return entry === current; }) : -1;
+        if (mediaLoaded && index < 0) { next.unshift(current); index = 0; }
+        window.playQueue = next;
+        window.currentIdx = mediaLoaded ? index : (next.length ? clamp(Math.floor(number(params.currentIndex, 0)), 0, next.length - 1) : -1);
+        // The caller supplied an explicit order, including edits to a shuffled queue.
+        // Keep that order on the next playQueueAt instead of treating it as a new list.
+        if (window.playMode === 'shuffle' && window.shuffledPlayQueueArrays) window.shuffledPlayQueueArrays.add(next);
+        call('clearLocalLibraryPassiveQueue'); queueEdited(); return getState();
+      }
+      case 'toggleLike':
+        song = findSong(params.id); await call('toggleLikeSong', song);
+        return { id: params.id, liked: !!call('isSpecialLikedSong', song) };
+      case 'createPlaylist': {
+        var created = call('createLocalPlaylist', String(params.name || '').trim());
+        if (!created) fail('INVALID_NAME', '请输入歌单名称'); return projectPlaylist(created);
+      }
+      case 'renamePlaylist':
+        editablePlaylist(params.id);
+        if (!call('renameLocalPlaylist', params.id, String(params.name || '').trim())) fail('INVALID_NAME', '请输入歌单名称');
+        return { ok: true };
+      case 'deletePlaylist': editablePlaylist(params.id); call('deleteLocalPlaylist', params.id); return { ok: true };
+      case 'addToPlaylist':
+      case 'removeFromPlaylist': {
+        editablePlaylist(params.playlistId); source = readTrackIds(params); var count = 0;
+        source.forEach(function (entry) { if (call(method === 'addToPlaylist' ? 'addSongToLocalPlaylist' : 'removeSongFromLocalPlaylist', params.playlistId, entry)) count++; });
+        return { ok: true, count: count };
+      }
+      case 'setPlaylistTracks': {
+        if (params.playlistId !== 'special-liked') editablePlaylist(params.playlistId);
+        source = readTrackIds(params); var seen = new Set();
+        var refs = source.filter(function (entry) { var id = trackId(entry); if (seen.has(id)) return false; seen.add(id); return true; }).map(function (entry) { return call('specialLikedSongRef', entry); });
+        if (params.playlistId === 'special-liked') {
+          var previous = call('getSpecialLikedSongs');
+          call('writeSpecialLikedSongRefs', refs);
+          previous.concat(source).forEach(function (entry) { call('syncLocalLibraryDbFavorite', entry, seen.has(trackId(entry))); });
+          call('updateLikeButtons');
+        } else {
+          var list = call('localPlaylistById', params.playlistId); list.songRefs = refs; list.updatedAt = Date.now();
+          call('writeLocalPlaylists', call('readLocalPlaylists'));
+        }
+        call('refreshLocalPlaylistSurfaces', 'folia-playlist-order'); return { ok: true, count: refs.length };
+      }
+      case 'importFolder': await call('openLocalFolderImport'); libraryRevision++; return { ok: true };
+      case 'importFiles': {
+        var input = document.getElementById('file-input');
+        if (!input) fail('HOST_NOT_READY', '文件选择器未准备好'); input.click(); return { ok: true };
+      }
+      case 'switchInterface':
+        if (params.mode !== 'folia' && params.mode !== 'stellaflix') fail('INVALID_INTERFACE', '界面名称无效');
+        return setInterface(params.mode);
+      default: fail('METHOD_NOT_FOUND', '不支持的播放器操作');
+    }
+  }
+  async function onMessage(message) {
+    if (!frame || message.source !== frame.contentWindow || message.origin !== window.location.origin) return;
+    var data = message.data;
+    if (!data || data.channel !== CHANNEL || data.version !== VERSION || data.type !== 'request') return;
+    if (typeof data.id !== 'string' || !data.id || data.id.length > 160 || typeof data.method !== 'string') return;
+    if (inFlight.has(data.id) || inFlight.size >= 64) return;
+    if (!ready) {
+      ready = true; loadFailed = false; if (loadTimer) window.clearTimeout(loadTimer); loadTimer = 0;
+      updateStatus('', false); event('visibility', { active: active });
+    }
+    inFlight.add(data.id);
+    try {
+      var params = data.params && typeof data.params === 'object' && !Array.isArray(data.params) ? data.params : {};
+      var result = await handle(data.method, params);
+      post({ type: 'response', id: data.id, ok: true, result: result });
+    } catch (error) {
+      post({ type: 'response', id: data.id, ok: false, error: { code: error.code || 'HOST_ERROR', message: uiText(error.message || '播放器操作失败') } });
+    } finally { inFlight.delete(data.id); }
+  }
+  window.isFoliaInterfaceActive = function () { return active; };
+  window.addEventListener('message', onMessage);
 })();

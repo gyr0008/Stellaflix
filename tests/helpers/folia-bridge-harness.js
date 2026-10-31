@@ -172,6 +172,9 @@ function makeFrame(src, deps) {
           },
           __listeners: {},
           contentWindow: null,
+          // Task 5c 预补（Task 6 交接件）：setInterface('folia') 收尾有 `if (frame) frame.focus()`
+          //（参照库 :545 一带），缺它就在 Task 6 挂载链尾 TypeError 并污染 __mountError 记账。
+          focus: function () {},
           remove: function () { ctx.__frames = ctx.__frames.filter(f => f !== frame); },
         };
         // 观测口：宿主 post() 的每一条报文都进 __messages（真实语义局限见文件头 ①）。
@@ -322,12 +325,15 @@ function baseDeps(opts) {
 // 挂载：桥接核心的 ensureFrame() 只由 setInterface()（参照库 L529，Task 6 段落）调用，
 // 故这里在产品 API 存在时走产品自己的入口挂载 iframe —— 没有就原样返回未挂载的 context，
 // 让「闸/handler/setInterface 尚未移植」如实表现为「无响应」而不是工装偷偷代劳。
+// Task 5c 修正：实参原写 'stellaflix'，但按参照库 :528-529（`var next = mode === 'folia'; if (next) ensureFrame();`）
+// 该值永不触发挂载，与上面注释声明的意图矛盾；改 'folia' 让 Task 6 落地 setInterface 后本钩子真的挂上
+//（e2e 用例 2-4 与冒烟条等的就是这一步）。Task 5c 交付态 StellaflixFoliaHost 尚不存在，本改动无副作用。
 function bootHost(deps) {
   const ctx = makeFrame(sources(), baseDeps(deps));
   const host = ctx.StellaflixFoliaHost;
   if (host && typeof host.setInterface === 'function') {
     try {
-      host.setInterface('stellaflix');
+      host.setInterface('folia');
     } catch (e) {
       ctx.__mountError = e;
     }
