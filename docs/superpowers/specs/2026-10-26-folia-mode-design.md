@@ -74,7 +74,7 @@ Folia 产物只作为被嵌界面通过本地 frame bridge 请求这些能力。
   仅新增 body class `folia-interface-active`（照抄参照库命名，见 `folia-host.css` 全部选择器）。
 - 进入影视空间（`setSpace('video')`）时若 Folia 激活，先 `setInterface('stellaflix')` 收起，iframe 保留挂载。
 - 影视空间不受影响：`video-space-active` 与 `folia-interface-active` 互斥由包装层单点保证，不往 `public/video/**` 加任何分支。
-- 界面态持久化键照抄参照库口径改名：`stellaflix-folia-interface-mode`（参照库经 `setPersistentLocalStorageItem` 写入并镜像到桌面用户档）。
+- 界面态持久化键照抄参照库字面量改名后的实际值：`stellaflix-player-interface-v1`（参照库原文 `mineradio-player-interface-v1`，folia-host.js:5；改名纪律=只对字面量做两条整体替换，不允许顺手重命名键）。产物侧实测不读这个键（`public/vendor/folia/assets/main-WF4G2cf5.js` 内 `player-interface` / `folia-interface-mode` 均 0 命中），故它纯属宿主持久化；宿主经 `setPersistentLocalStorageItem` 写入并镜像到桌面用户档。
   **注意**：该函数在本仓同样「只有调用、没有声明」（唯一命中 [05-playback/21-local-special-liked.js:82](public/js/modules/05-playback/21-local-special-liked.js#L82)，且 [05-playback/22-replay-gain.js:7](public/js/modules/05-playback/22-replay-gain.js#L7) 的注释明文写着「全仓不存在 setPersistentLocalStorageItem，引用它只会得到运行期 ReferenceError」），
   故必须在 `12-folia` 适配层内自带实现，详见 §8 隐患段。
 

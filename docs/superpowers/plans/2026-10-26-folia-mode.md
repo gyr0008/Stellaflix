@@ -614,7 +614,9 @@ test('listTracks 分页：limit 默认 100、钳 1-1000，返回投影而非 liv
 });
 ```
 
-（`bootHost()` / `call()` 两个测试辅助在本文件内实现：`bootHost` = 上面 `makeFrame` + 注入 `getLocalLibraryTracks` / `specialLikedSongKey` / `playQueue` 等桩，`call` = 发 request 并等 `__messages` 里同 id 响应。实现者必须把这 4 条测试先写成 RED，再动 Step 3。）
+（`bootHost()` / `call()` 两个测试辅助在 **`tests/helpers/folia-bridge-harness.js`** 内实现（Task 5 复用同一工装，勿内联到测试文件后二次搬家）：`bootHost` = 上面 `makeFrame` + 注入 `getLocalLibraryTracks` / `specialLikedSongKey` / `playQueue` 等桩，`call` = 发 request 并等 `__messages` 里同 id 响应。）
+
+> **执行期裁定（T4 落地时改判，勿按原文照做）**：上面 4 条断言全部依赖参照库 `L751-768` 的 `onMessage` 监听器与 `L586-750` 的 `handle()` 分发，而本任务只移植 `L1-370` —— 原文「先写成 RED 再 Step 4 转绿」在本任务边界内不可达（实测：监听器 0 个，4 条里 3 条超时失败、第 1 条因 0 监听器空跑通过）。裁定 = 4 条用例以 `{ skip: 'Task 5：onMessage/handle 尚未落地（参照库 L586-768）' }` 落地并提交，**Task 5 负责摘掉 skip 并跑绿**；本任务改用「移植保真守卫」作为真绿验证（见 Step 4bis）。
 
 - [ ] **Step 2: 跑测试确认失败**
 
@@ -647,7 +649,16 @@ Expected: FAIL —— `01-folia-host.js` 不存在
 - [ ] **Step 4: 补投影层断言并跑通**
 
 Run: `node --test tests/folia-bridge-e2e.test.js`
-Expected: PASS 4/4
+Expected: 4 条 skip（裁定见 Step 1 注），套件整体绿。
+
+- [ ] **Step 4bis: 移植保真守卫（本任务的真绿验证）**
+
+新建 `tests/folia-host-port-fidelity.test.js`：把参照库 `public/folia-host.js` 的 `L1-370` 取出来，先做**归一化**（`global.`/`global[`/裸 `global` → `window`，`mineradio`→`stellaflix`，`Mineradio`→`Stellaflix`），再与 `01-folia-host.js`（剥掉头注释块与末尾 `})();`）做行级 diff，断言差异**只允许**出现在白名单里：IIFE 头部形状 1 处、`localLibrarySongs` 5 个站点（`L41-42`/`L106`/`L232`/`L250`，含站点上方的受控偏离注释）、`ensureFrame()` 内新增的 `aria-hidden` 两行。参照库不在本机时 `t.skip` 并打印原因（本仓对外分发不带参照库，守卫不得变成永久红）。另加一条**不依赖参照库**的结构断言：`01-folia-host.js` 内 `global.` 计数为 0、`localLibrarySongs` 裸读计数为 0、通道名为 `stellaflix-folia`。
+
+> 这条守卫是「1:1 照抄」唯一可机器复核的形式，且随 Task 5/6 把区间扩到 `L586-768`、`L371-585`+`L769-882` 时**只改区间数字**即可复用；白名单若被撑大必须逐条出理由。
+
+Run: `node --test tests/folia-host-port-fidelity.test.js`
+Expected: PASS（结构断言恒跑；归一化 diff 在本机跑）
 
 - [ ] **Step 5: Commit**
 
@@ -663,6 +674,8 @@ git commit -m "feat: Folia 桥接核心与数据投影（通道改名/秒口径/
 **Files:**
 - Modify: `public/js/modules/12-folia/01-folia-host.js`（追加 `editablePlaylist` / `readTrackIds` / `queueEdited` / `handle()` / `onMessage()`）
 - Test: `tests/folia-bridge-invariants.test.js`
+- Test: `tests/folia-bridge-e2e.test.js`（**本任务负责摘掉 Task 4 留下的 4 条 `skip` 并跑绿**：`onMessage`/`handle` 落地后它们才有被测对象；同时把工装 fixture 里 `folia-interface` 元素补上 `classList`，否则 `updateStatus` 会 TypeError）
+- Test: `tests/folia-host-port-fidelity.test.js`（把保真区间从 `L1-370` 扩到 `L1-370 + L586-768`，白名单只随实际受控偏离增长）
 
 **Interfaces:**
 - Consumes: Task 4 的 `call`/`fail`/`projectTrack`/`getState`；Task 2 的歌单与队列 shim
@@ -670,7 +683,7 @@ git commit -m "feat: Folia 桥接核心与数据投影（通道改名/秒口径/
 
 - [ ] **Step 1: 写失败测试**
 
-新建 `tests/folia-bridge-invariants.test.js`（复用 Task 4 的 `makeFrame`/`bootHost` 工装，抽成 `tests/helpers/folia-bridge-harness.js` 供两套测试共用）：
+新建 `tests/folia-bridge-invariants.test.js`（直接 `require` Task 4 已建好的 `tests/helpers/folia-bridge-harness.js`，两套测试共用同一工装）：
 
 ```js
 test('setQueue 保留当前曲与音频位置：传入不含当前曲的 trackIds 也要补回首位', async () => {
