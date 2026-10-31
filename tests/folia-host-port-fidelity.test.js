@@ -1,0 +1,381 @@
+'use strict';
+/*
+ * tests/folia-host-port-fidelity.test.js — 「1:1 移植」的机器守卫（Task 4 缺陷修复轮新增）。
+ *
+ * 存在理由：Task 4 声称 01-folia-host.js 是参照库 public/folia-host.js L1-370 的 1:1 拷贝，
+ * 只有三条受控偏离。口头声明不算证据 —— 本文件把「归一化 + 逐行 diff + 白名单核对」全部脚本化，
+ * 任何「第 8 处差异」或「白名单站点丢失」都会变红。
+ *
+ * 参照文件路径：环境变量 FOLIA_REF_HOST_JS 优先，缺省
+ *   C:/Users/Administrator/Desktop/Mineradio-2.5.1/public/folia-host.js
+ * 参照产品**不随本仓分发**，所以依赖它的用例（用例 1）在路径不存在时 t.skip() 并打印原因，
+ * 绝不在别的机器上变成常红。用例 2（守卫自检）与用例 3（字面量守卫）不读参照文件，任何机器都真跑。
+ *
+ * ── Task 5 / Task 6 怎么复用（结构已按此设计，本轮按 brief 不实现）───────────────
+ * SEGMENTS 是「段表」：每段 = 参照库的若干行区间 + 该段允许的白名单差异 + 本仓目标文件 + 追加闭合串。
+ *   · Task 5 落地参照 L586-768 时：往 SEGMENTS push 一段
+ *         { id:'Task 5', refRanges:[[586,768]], allowed: ALLOWED_TASK5, appendClose:'})();' }
+ *   · Task 6 落地 L371-585 + L769-882 时：同样 push 一段，refRanges 写两个区间即可
+ *         （[[371,585],[769,882]] —— 区间是数组，非连续的参照片段天然可表达）。
+ * 段表按顺序把本仓体切片：每段应占的行数 = 该段参照行数 + 该段白名单的净增删（expectedOursLength），
+ * 所以 Task 5/6 不必填本仓行号；本仓体若有「没有归属」的余行，leftover 检查直接变红。
+ * 区间端点、行号偏移、白名单条数都只在段表里各出现一次 —— 不要把 370 再硬编码进任何断言。
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
+const REPO_FILE = path.join(ROOT, 'public', 'js', 'modules', '12-folia', '01-folia-host.js');
+
+const REF_ENV_VAR = 'FOLIA_REF_HOST_JS';
+const REF_DEFAULT = 'C:/Users/Administrator/Desktop/Mineradio-2.5.1/public/folia-host.js';
+const REF_PATH = process.env[REF_ENV_VAR] || REF_DEFAULT;
+
+/* ------------------------------------------------------------------ 归一化 */
+
+// 三条字面量规则（与控制器复现口径逐字一致）。顺序不可调换：global[ / global. 必须先于裸 global，
+// 否则 \bglobal\b 会先把前两者吃掉。
+function normalizeRefLine(line) {
+  return line
+    .replace(/global\[/g, 'window[')
+    .replace(/global\./g, 'window.')
+    .replace(/\bglobal\b/g, 'window')
+    .replace(/mineradio/g, 'stellaflix')
+    .replace(/Mineradio/g, 'Stellaflix');
+}
+
+function refBodyFor(ranges) {
+  const all = fs.readFileSync(REF_PATH, 'utf8').split(/\r?\n/);
+  const out = [];
+  for (const [start, end] of ranges) {
+    assert.ok(end <= all.length, `参照库只有 ${all.length} 行，段表却要求到 L${end}`);
+    for (let n = start; n <= end; n++) out.push({ n, text: normalizeRefLine(all[n - 1]) });
+  }
+  return out;
+}
+
+/* ----------------------------------------------- 本仓侧的两个剥离步骤（行号基准） */
+
+// 剥离文件顶部的 /*! ... */ 移植说明块。
+function stripHeaderBlock(lines) {
+  if (!lines.length || !/^\s*\/\*!/.test(lines[0])) return { lines, removed: [] };
+  const removed = [];
+  let i = 0;
+  for (; i < lines.length; i++) {
+    removed.push(lines[i]);
+    if (/\*\/\s*$/.test(lines[i])) { i++; break; }
+  }
+  return { lines: lines.slice(i), removed };
+}
+
+// 「剥离尾部 })();」本身就是对第 7 处差异的检测：剥到就把那一行交给白名单条目核对；
+// 剥不到就不剥，让它以「未列入白名单的插入块」形式变红，同时 append 站点报缺失。
+function stripAppendClose(lines, expected) {
+  const out = lines.slice();
+  while (out.length && out[out.length - 1].trim() === '') out.pop();
+  if (!out.length || out[out.length - 1].trim() !== expected) return { lines: out, found: null };
+  out.pop();
+  return { lines: out, found: expected };
+}
+
+function repoBodyFor(seg) {
+  const raw = fs.readFileSync(REPO_FILE, 'utf8').split(/\r?\n/);
+  const headerless = stripHeaderBlock(raw);
+  assert.ok(headerless.removed.length > 0,
+    `${seg.oursLabel} 顶部必须有 /*! ... */ 移植说明块（它是本仓行号偏移的基准）`);
+  const offset = headerless.removed.length;
+  const stripped = stripAppendClose(headerless.lines, seg.appendClose);
+  return {
+    lines: stripped.lines.map((text, k) => ({ n: offset + k + 1, text })),
+    appendFound: stripped.found,
+    headerLines: offset,
+  };
+}
+
+// 一段应当吃掉本仓体的多少行 = 参照区间行数 + 该段白名单的净增删。
+// 有了它，段与段之间按参照顺序自动切片：Task 5/6 追加段落时无需手填行号，
+// 而「本仓文件多出没有归属的行」会直接变红（= 有人往文件里加了没登记进段表的代码）。
+function expectedOursLength(seg) {
+  const refLen = seg.refRanges.reduce((sum, [a, b]) => sum + (b - a + 1), 0);
+  const delta = seg.allowed.reduce((sum, e) =>
+    (e.kind === 'append' ? sum : sum + e.ours.length - e.ref.length), 0);
+  return refLen + delta;
+}
+
+/* ------------------------------------------------------------------------- */
+/* 段表：Task 4 = 参照库 L1-370。Task 5/6 在数组尾部各追加一段，勿改本段。    */
+/* ------------------------------------------------------------------------- */
+
+const ALLOWED_TASK4 = [
+  {
+    id: '#1 IIFE 不再收 global 形参（本仓按 window 直取全局）',
+    refLines: [2],
+    ref: [/^\(function \(window\) \{$/],
+    ours: [/^\(function \(\) \{$/],
+  },
+  {
+    id: '#2 librarySongs() 改走 getFoliaLocalLibrarySongs()（受控偏离 3）',
+    refLines: [41, 42],
+    ref: [
+      /^return Array\.isArray\(window\.localLibrarySongs\) && window\.localLibrarySongs\.length$/,
+      /^\? window\.localLibrarySongs : \(Array\.isArray\(window\.playQueue\) \? window\.playQueue : \[\]\);$/,
+    ],
+    ours: [
+      /^\/\/ 受控偏离 3（SPEC §8 隐患段）：参照库此处裸读一个本仓未声明的曲库全局，一律走适配层快照。$/,
+      /^var library = typeof window\.getFoliaLocalLibrarySongs === 'function' \? window\.getFoliaLocalLibrarySongs\(\) : \[\];$/,
+      /^return Array\.isArray\(library\) && library\.length$/,
+      /^\? library : \(Array\.isArray\(window\.playQueue\) \? window\.playQueue : \[\]\);$/,
+    ],
+  },
+  {
+    id: '#3 syncRevisions() 的曲库快照',
+    refLines: [106],
+    ref: [/^var source = window\.localLibrarySongs \|\| \[\];$/],
+    ours: [/^var source = \(typeof window\.getFoliaLocalLibrarySongs === 'function' \? window\.getFoliaLocalLibrarySongs\(\) : \[\]\) \|\| \[\];$/],
+  },
+  {
+    id: '#4 queueTrackChange() 记录 librarySource',
+    refLines: [232],
+    ref: [/^song: song, queueClone: queueClone, librarySource: window\.localLibrarySongs,$/],
+    ours: [/^song: song, queueClone: queueClone, librarySource: \(typeof window\.getFoliaLocalLibrarySongs === 'function' \? window\.getFoliaLocalLibrarySongs\(\) : \[\]\),$/],
+  },
+  {
+    id: '#5 flushTrackChanges() 比对 librarySource',
+    refLines: [250],
+    ref: [/^if \(!song \|\| pending\.librarySource !== window\.localLibrarySongs$/],
+    ours: [/^if \(!song \|\| pending\.librarySource !== \(typeof window\.getFoliaLocalLibrarySongs === 'function' \? window\.getFoliaLocalLibrarySongs\(\) : \[\]\)$/],
+  },
+  {
+    id: '#6 ensureFrame() 插入 aria-hidden 两行（本仓要求，非受控偏离）',
+    refLines: [],
+    ref: [],
+    ours: [
+      /^\/\/ 本仓要求的额外一条（非受控偏离）：常驻隐藏的挂载点不得被辅助技术读到，Task 6 的 setInterface 会随态切换。$/,
+      /^frame\.setAttribute\('aria-hidden', 'true'\);$/,
+    ],
+  },
+  {
+    id: '#7 追加的 IIFE 闭合 })();（参照库 L1-370 截在函数体中段，本仓必须自带闭合）',
+    kind: 'append',
+    oursExact: ['})();'],
+  },
+];
+
+const SEGMENTS = [
+  {
+    id: 'Task 4',
+    oursLabel: 'public/js/modules/12-folia/01-folia-host.js',
+    refRanges: [[1, 370]],
+    allowed: ALLOWED_TASK4,
+    appendClose: '})();',
+  },
+  // ↓ Task 5 / Task 6 在这里各 push 一段（结构已就绪，本轮不实现）。本仓体按段表顺序自动切片，
+  //   所以新段直接接在上一段之后即可，不必填行号；不登记就加代码会被 leftover 检查拦下。
+];
+
+/* ---------------------------------------------------------------- 逐行 diff */
+
+// 标准 LCS 回溯，产出 '=' / '-'（参照侧独有）/ '+'（本仓侧独有）。
+function lcsOps(a, b) {
+  const n = a.length;
+  const m = b.length;
+  const dp = [];
+  for (let i = 0; i <= n; i++) dp.push(new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = a[i].text === b[j].text
+        ? dp[i + 1][j + 1] + 1
+        : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const ops = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i].text === b[j].text) { ops.push({ op: '=', ref: a[i], ours: b[j] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { ops.push({ op: '-', ref: a[i] }); i++; }
+    else { ops.push({ op: '+', ours: b[j] }); j++; }
+  }
+  while (i < n) { ops.push({ op: '-', ref: a[i] }); i++; }
+  while (j < m) { ops.push({ op: '+', ours: b[j] }); j++; }
+  return ops;
+}
+
+// 连续的非 '=' op 合成一个差异块 = diff 意义上的一个 hunk。
+function diffBlocks(a, b) {
+  const blocks = [];
+  let cur = null;
+  for (const op of lcsOps(a, b)) {
+    if (op.op === '=') { cur = null; continue; }
+    if (!cur) { cur = { ref: [], ours: [] }; blocks.push(cur); }
+    if (op.op === '-') cur.ref.push(op.ref);
+    else cur.ours.push(op.ours);
+  }
+  return blocks;
+}
+
+// 白名单站点按「去掉缩进后的内容」核对：缩进一致性已经由 LCS 的逐行全等在其他 364 行上强制，
+// 这里再要求缩进只会让白名单条目变成不可读的一串空格。
+function matches(preds, lines) {
+  if (preds.length !== lines.length) return false;
+  return preds.every((p, k) => {
+    const text = lines[k].text.trim();
+    return typeof p === 'function' ? !!p(text) : p.test(text);
+  });
+}
+
+function describeBlock(block) {
+  const refDesc = block.ref.length
+    ? block.ref.map((l) => `        参照 L${l.n}: ${JSON.stringify(l.text)}`).join('\n')
+    : '        参照侧：（纯插入，无对应行）';
+  const oursDesc = block.ours.length
+    ? block.ours.map((l) => `        本仓  L${l.n}: ${JSON.stringify(l.text)}`).join('\n')
+    : '        本仓侧：（整块被删）';
+  return `${refDesc}\n${oursDesc}`;
+}
+
+/* ------------------------------- 纯核对器（用例 2 直接喂假数据自检，不读参照文件） */
+
+// 返回 { unmatched: 差异块[], missing: 白名单条目[], checkedBlocks, allowedCount }
+function auditBlocks(blocks, allowed, appendFound) {
+  const used = new Set();
+  const unmatched = [];
+  for (const block of blocks) {
+    const hit = allowed.findIndex((entry, k) =>
+      entry.kind !== 'append' && !used.has(k)
+      && matches(entry.ref, block.ref) && matches(entry.ours, block.ours));
+    if (hit >= 0) used.add(hit);
+    else unmatched.push(block);
+  }
+  const missing = allowed.filter((entry, k) => entry.kind !== 'append' && !used.has(k));
+
+  const appendEntries = allowed.map((e, k) => ({ e, k })).filter(({ e }) => e.kind === 'append');
+  assert.equal(appendEntries.length, 1, '段表每段必须恰好声明一个追加闭合（kind:"append"）差异条目');
+  const foundOk = appendFound !== null
+    && appendEntries[0].e.oursExact.length === 1
+    && appendFound === appendEntries[0].e.oursExact[0];
+  if (!foundOk) missing.push(appendEntries[0].e);
+
+  return {
+    unmatched,
+    missing,
+    checkedBlocks: blocks.length,
+    allowedCount: allowed.length,
+    nonAppendAllowedCount: allowed.filter((e) => e.kind !== 'append').length,
+  };
+}
+
+function formatFailure(seg, audit, appendFound) {
+  const lines = [];
+  lines.push(`${seg.id}（参照库 L${seg.refRanges.map(([s, e]) => s + '-' + e).join(' + ')} ↔ ${seg.oursLabel}）移植保真失败：`);
+  if (audit.unmatched.length) {
+    lines.push(`  ▸ 出现 ${audit.unmatched.length} 处「未列入白名单」的差异 —— 1:1 拷贝已被破坏：`);
+    audit.unmatched.forEach((b, k) => lines.push(`      (${k + 1}) ${describeBlock(b)}`));
+  }
+  if (audit.missing.length) {
+    lines.push(`  ▸ 白名单里有 ${audit.missing.length} 个站点在本次 diff 中没出现 —— 移植位置丢失：`);
+    audit.missing.forEach((e, k) => lines.push(`      (${k + 1}) ${e.id}${e.refLines && e.refLines.length ? '（参照 L' + e.refLines.join(',') + '）' : ''}${e.kind === 'append' ? '（本次剥到的尾部 = ' + JSON.stringify(appendFound) + '）' : ''}`));
+  }
+  lines.push(`  ▸ 本次差异块 ${audit.checkedBlocks} 个 + 追加闭合 1 处，应恰好等于白名单 ${audit.allowedCount} 条。`);
+  return lines.join('\n');
+}
+
+// 按段表顺序把本仓体切片，逐段核对；最后要求本仓体没有「无归属」的余行。
+function checkSegments(segments) {
+  const ours = repoBodyFor(segments[0]);
+  let cursor = 0;
+  const audits = [];
+  for (const seg of segments) {
+    const len = expectedOursLength(seg);
+    const slice = ours.lines.slice(cursor, cursor + len);
+    cursor += len;
+    const audit = auditBlocks(diffBlocks(refBodyFor(seg.refRanges), slice), seg.allowed, ours.appendFound);
+    if (audit.unmatched.length || audit.missing.length) {
+      assert.fail(formatFailure(seg, audit, ours.appendFound));
+    }
+    audits.push({ seg, audit, sliceLines: slice.length, expected: len, firstLine: slice[0] && slice[0].n });
+  }
+  const leftover = ours.lines.length - cursor;
+  assert.equal(leftover, 0,
+    `${segments[0].oursLabel} 有 ${leftover} 行（本仓 L${ours.lines[cursor] ? ours.lines[cursor].n : '?'} 起）`
+    + `不属于段表里任何一段 —— 往这个文件加代码必须同时在 SEGMENTS 登记它来自参照库哪几行。`);
+  return audits;
+}
+
+/* ------------------------------------------------------------------- 用例 1 */
+
+test('移植保真：参照库 L1-370 归一化后与本仓 01-folia-host.js 的差异集恰好等于 7 处白名单', (t) => {
+  if (!fs.existsSync(REF_PATH)) {
+    t.skip(`参照库文件不在本机（试过的路径：${REF_PATH}）。参照产品不随本仓分发，这是诚实的缺失而非移植坏了；`
+      + `要跑这条请设环境变量 ${REF_ENV_VAR}=<Mineradio-2.5.1>/public/folia-host.js。`
+      + `用例 2/3（守卫自检 + 字面量守卫）不依赖参照文件，始终真跑。`);
+    return;
+  }
+  const audits = checkSegments(SEGMENTS);
+  const t4 = audits.find((a) => a.seg.id === 'Task 4');
+  // 控制器独立复现的同一组：6 个 diff 差异块 + 1 处追加闭合 = 7。
+  assert.equal(t4.audit.checkedBlocks, t4.audit.nonAppendAllowedCount, '差异块数必须等于非追加类白名单条目数');
+  assert.equal(t4.audit.allowedCount, 7, 'Task 4 段的白名单必须恰好 7 处（改它要连同 brief 一起裁，不许悄悄加洞）');
+  assert.equal(t4.sliceLines, t4.expected, 'Task 4 段的行数账必须对得上（参照 370 行 + 白名单净增 4 行）');
+});
+
+/* ------------------------------------------------------------------- 用例 2 */
+
+test('守卫自检：白名单站点丢失 / 多出差异时，核对器必须报红（不依赖参照文件）', () => {
+  const ref = [{ n: 1, text: 'A' }, { n: 2, text: 'B' }, { n: 3, text: 'C' }];
+  const ours = [{ n: 1, text: 'A' }, { n: 2, text: 'X' }, { n: 3, text: 'C' }];
+  const blocks = diffBlocks(ref, ours);
+  assert.equal(blocks.length, 1, '前置：合成样本应恰好产出 1 个差异块');
+
+  const hitEntry = { id: '替换 L2', refLines: [2], ref: [/^B$/], ours: [/^X$/] };
+  const appendEntry = { id: '闭合', kind: 'append', oursExact: ['})();'] };
+
+  // (a) 完全匹配 → 无红。
+  const ok = auditBlocks(blocks, [hitEntry, appendEntry], '})();');
+  assert.deepEqual([ok.unmatched.length, ok.missing.length], [0, 0], '白名单齐全时不得误报');
+
+  // (b) 多写一个不存在的站点（brief 要求的 RED 形状）→ 必须报「站点丢失」。
+  const bogus = { id: '不存在的站点', refLines: [99], ref: [/^ZZZ$/], ours: [/^YYY$/] };
+  const red1 = auditBlocks(blocks, [hitEntry, bogus, appendEntry], '})();');
+  assert.equal(red1.unmatched.length, 0, '多余白名单不应产生未匹配差异块');
+  assert.equal(red1.missing.length, 1, '多余白名单站点必须被报成丢失');
+  assert.match(formatFailure(SEGMENTS[0], red1, '})();'), /白名单里有 1 个站点在本次 diff 中没出现/);
+
+  // (c) 第 8 处差异（本仓多改了 L3）→ 必须报「未列入白名单」。
+  const red2 = auditBlocks(diffBlocks(ref, [{ n: 1, text: 'A' }, { n: 2, text: 'X' }, { n: 3, text: 'C' }, { n: 4, text: 'EXTRA' }]),
+    [hitEntry, appendEntry], '})();');
+  assert.equal(red2.unmatched.length, 1, '白名单外的新增差异必须变红');
+  assert.match(formatFailure(SEGMENTS[0], red2, '})();'), /未列入白名单/);
+
+  // (d) 追加闭合丢失 → 必须报红。
+  const red3 = auditBlocks(blocks, [hitEntry, appendEntry], null);
+  assert.equal(red3.missing.length, 1, '文件没有 })(); 收尾时第 7 处必须报丢失');
+});
+
+/* ------------------------------------------------------------------- 用例 3 */
+
+test('字面量守卫（无需参照文件）：global 读点归零、曲库只走快照、通道与 iframe src 字面量精确', () => {
+  const raw = fs.readFileSync(REPO_FILE, 'utf8').split(/\r?\n/);
+  // 头注释里写着「global.→window.」这句话本身，必须排除在字面量扫描之外。
+  const body = stripHeaderBlock(raw).lines.join('\n');
+  const count = (re) => (body.match(re) || []).length;
+
+  assert.equal(count(/\bglobal\./g), 0, '移植后不得残留 global. 读点');
+  assert.equal(count(/\bglobal\[/g), 0, '移植后不得残留 global[ 读点');
+  assert.equal(count(/\bglobal\b/g), 0, '移植后不得残留裸 global 引用');
+
+  assert.equal(count(/\blocalLibrarySongs\b/g), 0, '不得裸读参照库那个本仓未声明的曲库全局');
+  assert.ok(count(/getFoliaLocalLibrarySongs/g) >= 1, '曲库一律走适配层 getFoliaLocalLibrarySongs()');
+
+  assert.match(body, /var CHANNEL = 'stellaflix-folia', VERSION = 1;/, '通道字面量必须是 stellaflix-folia');
+  assert.equal(count(/'mineradio-folia'/g), 0, '旧通道字面量不得出现');
+
+  assert.equal(count(/\/vendor\/folia\/index\.html\?host=stellaflix&surface=local-player-v3/g), 1,
+    'iframe src 字面量必须恰好出现一次');
+  assert.match(body, /frame\.src = '\/vendor\/folia\/index\.html\?host=stellaflix&surface=local-player-v3';/,
+    'iframe src 必须逐字等于该串');
+  assert.equal(count(/mineradio/gi), 0, '品牌改名 pass 不得在本文件留下任何 mineradio 痕迹');
+});

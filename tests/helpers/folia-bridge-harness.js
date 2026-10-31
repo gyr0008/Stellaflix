@@ -8,8 +8,10 @@
  * 已如实登记的工装局限（只有 Task 9 真机浏览器验收能覆盖）：
  *   ① frame.contentWindow.postMessage 桩成「同步 push 进 ctx.__messages」——真实 postMessage 的
  *      origin 校验、结构化克隆、异步派发、MessageEvent 语义都没有复刻。这是桥接侧**唯一**的观测口。
- *   ② document.createElement('iframe') 只给断言用得上的最小面（contentWindow / setAttribute /
- *      style / addEventListener / classList / remove），没有 DOM 语义。
+ *   ② document.createElement('iframe') 只给断言用得上的最小面（contentWindow / contentDocument /
+ *      setAttribute / style / addEventListener / classList / remove），没有 DOM 语义。
+ *      contentWindow.postMessage 是同步入 __messages 的桩；产物侧 document 带 add/removeEventListener
+ *      记账（Task 4 修复轮补的，原先没有 —— Task 6 的 chrome 监听一挂就会 TypeError），但不派发事件。
  *   ③ setTimeout/clearTimeout 是「记录回调、由测试手动推进」的可控假定时器（比 brief 的 () => 0
  *      多一点能力，供 Task 5 驱动 tick / flushTrackChanges 去抖）。
  *   ④ 宿主函数（songCoverSrc / getPlaybackCurrentSeconds / …）与曲库是桩，不是真实模块；桩的语义按
@@ -67,13 +69,36 @@ function makeClassList(state) {
 
 // 宿主 DOM 契约夹具（SPEC §4.2）：四个 id 靶点 + querySelectorAll 空集。
 // 测试可以整体替换 ctx.__elements（brief 的通道闸用例就是这么写的），所以必须按 id 动态查。
+//
+// Task 4 修复轮统一补齐能力面（Task 5/6 的盲 TypeError 预防，不改任何断言语义）：
+//   · 四个夹具一律带 classList —— updateStatus()（参照库 L313-318）对 'folia-load-status' 和
+//     'folia-interface' 都调 classList.toggle，而 setInterface()/chrome（Task 6）会对更多节点调它；
+//     原先 'desktop-window-shell' 与 'file-input' 没有 classList，一被碰到就是 undefined 报错。
+//   · 一律带 children / setAttribute / removeAttribute / style，供 setOriginalVisualsVisible()
+//     的 Array.prototype.forEach.call(shell.children, …) 与安全写法直接跑空集。
+//   注意：整块替换 ctx.__elements 的用例（如 e2e 第 1 条的内联字面量）绕过了这里，自带的那份缺什么
+//   就是什么 —— 现状无害（onMessage 第一道闸 `if (!frame …)` 在 updateStatus 之前就 return），
+//   但 Task 6 若让那条真挂载 iframe，它必须换成 H.makeElements()。
+function makeElementFixture(extra) {
+  return Object.assign({
+    id: '',
+    textContent: '',
+    hidden: false,
+    style: {},
+    children: [],
+    classList: makeClassList(),
+    setAttribute: () => {},
+    removeAttribute: () => {},
+  }, extra || {});
+}
+
 function makeElements() {
   return {
-    'folia-interface': { id: 'folia-interface', hidden: true, children: [], classList: makeClassList(),
-      appendChild: function (el) { this.children.push(el); }, setAttribute: () => {}, removeAttribute: () => {} },
-    'folia-load-status': { textContent: '', classList: makeClassList(), setAttribute: () => {} },
-    'desktop-window-shell': { children: [], querySelectorAll: () => [] },
-    'file-input': { click: () => {}, setAttribute: () => {} },
+    'folia-interface': makeElementFixture({ id: 'folia-interface', hidden: true,
+      appendChild: function (el) { this.children.push(el); } }),
+    'folia-load-status': makeElementFixture({ id: 'folia-load-status' }),
+    'desktop-window-shell': makeElementFixture({ id: 'desktop-window-shell', querySelectorAll: () => [] }),
+    'file-input': makeElementFixture({ id: 'file-input', click: () => {} }),
   };
 }
 
@@ -150,19 +175,30 @@ function makeFrame(src, deps) {
           remove: function () { ctx.__frames = ctx.__frames.filter(f => f !== frame); },
         };
         // 观测口：宿主 post() 的每一条报文都进 __messages（真实语义局限见文件头 ①）。
-        frame.contentWindow = {
-          postMessage: (msg) => { ctx.__messages.push(msg); },
-          // 产物侧 documentElement：Task 6 的 injectChromeStyles / frameActivityDoc 会用到 .body/.head。
-          document: {
-            body: { classList: makeClassList(), style: {} },
-            head: { appendChild: () => {} },
-            querySelector: () => null,
-            querySelectorAll: () => [],
-            getElementById: () => null,
-            createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {} }),
-            documentElement: { classList: makeClassList(), style: {}, setAttribute: () => {} },
+        const frameDoc = {
+          body: { classList: makeClassList(), style: {} },
+          head: { appendChild: () => {} },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          getElementById: () => null,
+          createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {} }),
+          documentElement: { classList: makeClassList(), style: {}, setAttribute: () => {} },
+          // Task 6 补齐：chrome 自动隐藏要在产物侧 document 上挂/摘 pointer 监听
+          //（参照库 L482-484 frameActivityDoc.removeEventListener('pointermove', …)）。
+          // 缺了它就是 Task 6 一挂载立刻 TypeError；这里只记账、不模拟事件派发。
+          __listeners: {},
+          addEventListener: function (t, fn) { (this.__listeners[t] = this.__listeners[t] || []).push(fn); },
+          removeEventListener: function (t, fn) {
+            this.__listeners[t] = (this.__listeners[t] || []).filter((f) => f !== fn);
           },
         };
+        frame.contentWindow = {
+          postMessage: (msg) => { ctx.__messages.push(msg); },
+          document: frameDoc,
+        };
+        // 参照库 L463 先读 frame.contentDocument 再回退 contentWindow.document；真实 iframe 两者同一个 doc，
+        // 夹具也照同一个对象给出，免得 Task 6 拿到 undefined 再走回退分支时误判成「没挂上」。
+        frame.contentDocument = frameDoc;
         ctx.__frames.push(frame);
         ctx.__frameEl = frame;
         // 挂载即把 contentWindow 认成「报文来源」，否则 onMessage 的 source 校验永远不过（Task 5+）。
@@ -346,6 +382,7 @@ module.exports = {
   sources,
   makeFrame,
   makeElements,
+  makeElementFixture,
   makeClassList,
   makeTimers,
   makeSongs,
