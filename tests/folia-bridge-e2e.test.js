@@ -23,10 +23,8 @@
 // 与 L770-881（含 StellaflixFoliaHost 冻结导出 L804-806）已全部按参照行序落地，bootHost 走产品入口
 // setInterface('folia') 真挂载，用例 2-4+冒烟条 5/5 转绿（观测：无需给工装加任何播放符号桩，
 // getQueue 路径未触碰 cloneSong/playQueueAt —— baseDeps 现有面已够）。
-// 用例 1「弱通过」推理的实证（scratch，node -e 走同一 __deliver 口）：
-//   未挂载+正确通道 → 0 响应（skip 时代它和「谁都听不见」不可区分）；
-//   已挂载+正确通道 → 1 响应（正对照，现由用例 2-4 常驻持有）；
-//   已挂载+旧通道/错版本 → 0 响应（通道/版本闸自此有鉴别力）。
+// 通道/版本闸的可鉴别性由用例 1 自己持有（Task 5e m1 起先真挂载再投递 + 正确通道正对照），
+// 不再用 scratch 探针代替断言。
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -34,7 +32,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const H = require('./helpers/folia-bridge-harness.js');
-const { makeFrame, bootHost, call } = H;
+const { bootHost, call } = H;
 
 const ROOT = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
@@ -43,19 +41,36 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 // 与 L804-806（StellaflixFoliaHost 冻结导出），工装 bootHost 走产品入口 setInterface('folia') 真挂载。
 // 原 SKIP_T6_MOUNT（Task 5c 交付态的诚实 skip 登记）已随闸通摘除；四条用例的断言体一字未改。
 
-// Task 5c 摘 skip 后本条通过（已观测），但如实登记：监听器注册（参照 :807）落地后报文确实进入 onMessage，
-// 却在第一道挂载闸（参照 :752 `!frame`）就 return —— 通道/版本三元闸（参照 :754）尚未被「筛掉而非无人应答」
-// 地覆盖，本条的完全鉴别力仍要等 Task 6 挂载。断言体逐字未动；Task 6 后无需再改本条。
-test('通道名与版本闸：旧通道报文一律丢弃', async () => {
-  const host = makeFrame(read('public/js/modules/12-folia/00-folia-host-shims.js') + '\n' + read('public/js/modules/12-folia/01-folia-host.js'));
-  host.__frameWindow = { id: 1 };
-  host.__elements = { 'folia-interface': { appendChild: el => { host.__frameEl = el; }, hidden: true, setAttribute: () => {} },
-    'folia-load-status': { textContent: '', classList: { toggle: () => {}, add: () => {}, remove: () => {} } },
-    'desktop-window-shell': { querySelectorAll: () => [] }, 'file-input': { click: () => { host.__fileClicked = true; } } };
+// Task 5e 整改（m1）：原用例手搭 `__frameWindow = {id:1}`、不 bootHost，在第一道挂载闸
+// （参照 :752 `!frame`）就 return —— 通道/版本三元闸根本没被执行。现改为先真挂载再投递，
+// 并补一条「正确通道能回包」的正对照，让「筛掉」而不是「无人应答」成为可鉴别的结论。
+test('通道名与版本闸：已挂载后旧通道/错版本一律丢弃，正确通道能回包（正对照）', async () => {
+  const host = bootHost();
+  await Promise.resolve();
   host.__deliver({ channel: 'mineradio-folia', version: 1, type: 'request', id: 'x', method: 'getState', params: {} });
-  assert.equal(host.__messages.length, 0, '改名后旧通道必须被丢弃');
   host.__deliver({ channel: 'stellaflix-folia', version: 2, type: 'request', id: 'y', method: 'getState', params: {} });
-  assert.equal(host.__messages.length, 0, '版本不等于 1 必须被丢弃');
+  await new Promise(r => process.nextTick(r));
+  assert.equal(host.__messages.filter((m) => m && m.type === 'response').length, 0, '旧通道/错版本必须被三元闸丢弃');
+  await call(host, 'getState');
+  assert.equal(host.__messages.filter((m) => m && m.type === 'response').length, 1,
+    '正对照：正确通道必须有且只有一条**响应**（另有 ready 过渡的 visibility 事件帧）');
+});
+
+// Task 5e 整改（m2）：来源双闸（参照 :764 message.source === frame.contentWindow && origin === location.origin）
+// 在工装里按构造恒真，此前零负例。__deliver(packet, overrides) 覆写 source/origin 后必须 0 回包、不标 ready。
+test('来源双闸负例：source 非 frame.contentWindow / origin 非 loc.origin 一律丢弃且不标 ready', async () => {
+  const host = bootHost();
+  await Promise.resolve();
+  const packet = { channel: 'stellaflix-folia', version: 1, type: 'request', id: 'bad-source', method: 'getState', params: {} };
+  host.__deliver(packet, { source: {} });
+  host.__deliver(Object.assign({}, packet, { id: 'bad-origin' }), { origin: 'http://evil.example' });
+  await new Promise(r => process.nextTick(r));
+  assert.equal(host.__messages.filter((m) => m && m.type === 'response').length, 0, '来源/来源域不符必须 0 回包');
+  // 未标 ready 的可观测代理：被丢弃的报文不得触发 visibility 帧 / 任何回包，只有随后的合法请求才产生第一条。
+  const res = await call(host, 'getState');
+  assert.equal(res.interface, 'folia');
+  assert.equal(host.__messages.filter((m) => m && m.type === 'response').length, 1,
+    '只有合法来源的那条请求产生响应（被丢弃的两条既不回包也不触发 ready）');
 });
 
 test('握手：首次合法请求把挂载点标 ready 并回 getState', async () => {
@@ -122,4 +137,65 @@ test('switchInterface 契约：只认 folia/stellaflix，其余一律 INVALID_IN
     assert.ok(err, '非法 mode ' + JSON.stringify(bad) + ' 必须被拒');
     assert.equal(err.code, 'INVALID_INTERFACE', '非法 mode ' + JSON.stringify(bad) + ' 的错码必须是 INVALID_INTERFACE（参照 :746）');
   }
+});
+
+/* ------------------------- Task 5e 评审整改：B1 / M1 / M3（真 store 端到端） */
+
+const trackIdOf = (host, song) => String(host.specialLikedSongKey(song));
+
+function seedPlaylist(host, name, songs) {
+  const store = host.localPlaylistStore;
+  const created = store.create(name);
+  const id = created.playlist.id;
+  store.replaceSongs(id, songs);
+  store.save();
+  return id;
+}
+
+// B1：listPlaylists 交裸 store id（local-pl-…）+ count 恒 0 → switch/add/rename/delete 被宿主的
+// `local-playlist:` 前缀闸挡死（01-folia-host.js:596/:619）。修在适配层：交桥接形状（参照 app.js:22045-22085）。
+test('B1 listPlaylists 交桥接 id 与真实 count，可直接喂 switchPlaylist/addToPlaylist/renamePlaylist', async () => {
+  const host = bootHost({ songs: 3, realStore: true });
+  const bareId = seedPlaylist(host, '我的', [host.__songs[0], host.__songs[1]]);
+  const lists = await call(host, 'listPlaylists');
+  const mine = lists.find((p) => p.id === 'local-playlist:' + bareId);
+  assert.ok(mine, 'listPlaylists 的 id 必须带 local-playlist: 前缀，实得 ' + JSON.stringify(lists.map((p) => p.id)));
+  assert.equal(mine.count, 2, 'count 必须等于真实成员数（宿主 projectPlaylist 数 songRefs）');
+  const sw = await call(host, 'switchPlaylist', { playlistId: mine.id });
+  assert.equal(sw.playbackPlaylistId, mine.id, 'switchPlaylist 必须接受 listPlaylists 交出的 id 原样回灌');
+  assert.equal(sw.playbackPlaylistName, '我的', '播放用户歌单时源名是该歌单 name（m5）');
+  const added = await call(host, 'addToPlaylist', { playlistId: mine.id, trackIds: [trackIdOf(host, host.__songs[2])] });
+  assert.equal(added.count, 1, 'addToPlaylist 必须接受同一个 id');
+  assert.equal((await call(host, 'renamePlaylist', { id: mine.id, name: '改名' })).ok, true, 'renamePlaylist 必须接受同一个 id');
+  const after = await call(host, 'listPlaylists');
+  assert.equal(after.find((p) => p.id === mine.id).name, '改名');
+  assert.equal(after.find((p) => p.id === mine.id).count, 3);
+});
+
+// M1：shim 内部写盘走闭包内 writeLocalPlaylists，宿主 :869 包在 window 上的 wrapper 收不到 →
+// libraryRevision 不涨、playlistMembership 不清 → 加歌后同一 playlistId 的 listTracks 仍旧内容。
+test('M1 加歌经 window.writeLocalPlaylists → library 观察器失效，listTracks 立即可见', async () => {
+  const host = bootHost({ songs: 3, realStore: true });
+  const id = 'local-playlist:' + seedPlaylist(host, 'M1', [host.__songs[0]]);
+  assert.equal((await call(host, 'listTracks', { playlistId: id })).total, 1, '前置：先读一次让 playlistMembership 缓存住');
+  await call(host, 'addToPlaylist', { playlistId: id, trackIds: [trackIdOf(host, host.__songs[1])] });
+  assert.equal((await call(host, 'listTracks', { playlistId: id })).total, 2,
+    '加歌后同一 playlistId 的 listTracks 必须看到新成员（当前缓存不失效 → 仍旧内容）');
+});
+
+// M3：ref key 三空间混用 → setPlaylistTracks 反序后 order 反转、remove 静默 false、add 误报。
+test('M3 setPlaylistTracks 反序后：顺序保真 / remove 命中 / 重复 add 回 duplicate', async () => {
+  const host = bootHost({ songs: 3, realStore: true });
+  const id = 'local-playlist:' + seedPlaylist(host, 'M3', [host.__songs[0], host.__songs[1]]);
+  const id0 = trackIdOf(host, host.__songs[0]);
+  const id1 = trackIdOf(host, host.__songs[1]);
+  await call(host, 'setPlaylistTracks', { playlistId: id, trackIds: [id1, id0] });
+  assert.deepEqual(Array.from((await call(host, 'listTracks', { playlistId: id })).items, (i) => i.id), [id1, id0],
+    '① 成员顺序必须等于传入顺序（当前 desired=local-key:… vs current=裸 → 全删全加 → 反转）');
+  const removed = await call(host, 'removeFromPlaylist', { playlistId: id, trackIds: [id0] });
+  assert.equal(removed.count, 1, '② removeFromPlaylist 必须真的移除并计数 1（当前静默 false）');
+  assert.equal((await call(host, 'listTracks', { playlistId: id })).total, 1);
+  const dup = await call(host, 'addToPlaylist', { playlistId: id, trackIds: [id1] });
+  assert.equal(dup.count, 0, '③ 已在单内的歌必须回 count 0（duplicate），不得误报');
+  assert.equal((await call(host, 'listTracks', { playlistId: id })).total, 1);
 });

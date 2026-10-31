@@ -45,7 +45,9 @@ function boot(deps) {
 }
 
 // 曲库桩：getLocalLibraryTracks 每次新建数组（与真实 13-local-library-engine.js:131-138 同形）。
-const libTracks = () => ([{ localKey: 'k1', specialLikedSongKey: 'k1', title: 'A' }, { localKey: 'k2', specialLikedSongKey: 'k2', title: 'B' }]);
+// Task 5e（m3）：key 桩按本仓真实符号 —— specialLikedSongKey 产 `local-key:<localKey>`
+//（05-playback/21-local-special-liked.js:32-38），store 侧 songRef 产 `lk:<localKey>`（03b:43-47）。
+const libTracks = () => ([{ localKey: 'k1', specialLikedSongKey: 'local-key:k1', title: 'A' }, { localKey: 'k2', specialLikedSongKey: 'local-key:k2', title: 'B' }]);
 
 const baseDeps = () => ({
   localPlaylistStore: {
@@ -84,8 +86,10 @@ const baseDeps = () => ({
     save: () => { globalThis.__saved = (globalThis.__saved || 0) + 1; },
   },
   getLocalLibraryTracks: libTracks,
-  readSpecialLikedSongRefs: () => ['k1'],
-  playQueue: [{ localKey: 'k1', specialLikedSongKey: 'k1', title: 'A' }],
+  // 真实实现（21-local-special-liked.js:32-50）：key 带 `local-key:` 前缀、引用是对象。
+  specialLikedSongKey: (song) => (song && song.localKey ? 'local-key:' + song.localKey : ''),
+  readSpecialLikedSongRefs: () => [{ key: 'local-key:k1', path: '', name: 'A', artist: '' }],
+  playQueue: [{ localKey: 'k1', specialLikedSongKey: 'local-key:k1', title: 'A' }],
   currentIdx: 0,
 });
 
@@ -139,7 +143,9 @@ test('C2 用户歌单往返：不传 library 就丢条目的真实行为可被�
 
 test('歌单 shim 走 localPlaylistStore 往返（rename/remove/lookup/save）', () => {
   const ctx = boot(baseDeps());
-  assert.deepEqual(ctx.readLocalPlaylists().map(p => p.name), ['我的']);
+  // Task 5e B1 之后 readLocalPlaylists 在 vm 域内新建桥接形状数组；用宿主域 `[...]` 取快照再比，
+  // 否则跨 realm 的 Array.prototype 会让严格 deepEqual 误报（宿主侧只靠 Array.isArray/length 消费，无真实缺陷）。
+  assert.deepEqual([...ctx.readLocalPlaylists()].map(p => p.name), ['我的']);
   assert.equal(ctx.localPlaylistById('local-playlist:1').name, '我的');
   ctx.renameLocalPlaylist('local-playlist:1', '新名');
   assert.deepEqual(globalThis.__renamed, ['local-playlist:1', '新名']);
@@ -173,7 +179,9 @@ test('C3 参照库原名原形状导出：localPlaybackPlaylistSourceName(id) �
   // SPEC §8 常量口径：本仓无双曲池源选择 UI，special-liked → 收藏、其余 → 本地曲库；不是漏实现。
   assert.equal(ctx.localPlaybackPlaylistSourceName('special-liked'), '收藏');
   assert.equal(ctx.localPlaybackPlaylistSourceName('library'), '本地曲库');
-  assert.equal(ctx.localPlaybackPlaylistSourceName('local-playlist:1'), '本地曲库');
+  // Task 5e（m5）：播放用户歌单时源名必须是该歌单 name（参照 app.js:22268-22276），不再恒回「本地曲库」。
+  assert.equal(ctx.localPlaybackPlaylistSourceName('local-playlist:1'), '我的');
+  assert.equal(ctx.localPlaybackPlaylistSourceName('my-unknown'), '本地曲库');
 });
 
 test('C3 参照库原名原形状导出：shuffledPlayQueueArrays 是真 WeakSet（:636/:704 调 .add；参照库 app.js:29108 同形）', () => {
@@ -828,4 +836,55 @@ test('Task 5b add/removeSongToLocalPlaylist：store 缺席时回 falsy 不抛错
   const ctx = boot(deps);
   assert.doesNotThrow(() => assert.ok(!ctx.addSongToLocalPlaylist('pl-9', { localKey: 'k1', type: 'local' })));
   assert.doesNotThrow(() => assert.ok(!ctx.removeSongFromLocalPlaylist('pl-9', { localKey: 'k1' })));
+});
+
+/* ---------------------------------------- Task 5e 评审整改（B1 / M1 / M3 / m4 / m5） */
+
+// B1：宿主 projectPlaylist 只数 songRefs（01-folia-host.js:272-274），editablePlaylist/switchPlaylist
+// 又要求 id 带 `local-playlist:` 前缀（:596/:619）。裸 store 条目（id local-pl-…、字段 songs/trackCount）
+// 交出去 → count 恒 0、六条命令被前缀闸挡死。参照 app.js:22045-22085 交的是桥接形状。
+test('Task 5e B1：readLocalPlaylists 交桥接形状（前缀 id + songRefs 由 specialLikedSongRef 生产）', () => {
+  const ctx = boot(baseDeps());
+  const list = ctx.readLocalPlaylists();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 'local-playlist:1', 'id 必须补 local-playlist: 前缀（参照 app.js:22081）');
+  assert.equal(list[0].name, '我的');
+  assert.ok(Array.isArray(list[0].songRefs), 'songRefs 是宿主 count 的唯一来源（projectPlaylist）');
+  assert.equal(list[0].songRefs.length, 1, 'count 必须等于真实成员数');
+  assert.deepEqual(Object.keys(list[0].songRefs[0]).sort(), ['artist', 'key', 'name', 'path'],
+    'songRef 是 {key,path,name,artist} 对象（21-local-special-liked.js:43-50）');
+  assert.equal(list[0].songRefs[0].key, 'local-key:k1', '必须与 specialLikedSongKey 同一规范空间（M3）');
+  assert.equal(ctx.localPlaylistById('local-playlist:1').name, '我的', 'localPlaylistById 同时认前缀形');
+  assert.equal(ctx.localPlaylistById('1').name, '我的', '也认裸形（store id）');
+});
+
+// m4：参照 app.js:22163-22170 只在 song && song.type === 'local' 时并入。
+test('Task 5e m4：createLocalPlaylist(name, song) 只并入 type==="local" 的歌', () => {
+  const deps = baseDeps();
+  const added = [];
+  deps.localPlaylistStore.create = (name) => ({ ok: true, playlist: { id: 'local-pl-new', name, songs: [] } });
+  deps.localPlaylistStore.addSong = (id, song) => { added.push(song && song.localKey); return { ok: true, added: 1 }; };
+  const ctx = boot(deps);
+  ctx.createLocalPlaylist('新单', { localKey: 'k9', type: 'online' });
+  assert.deepEqual(added, [], '在线歌不得并入（参照门槛 song.type === "local"）');
+  ctx.createLocalPlaylist('新单', { localKey: 'k9', type: 'local' });
+  assert.deepEqual(added, ['k9'], '本地歌仍并入');
+});
+
+// M3：三个 key 空间（裸 localKey / store `lk:` / 桥 `local-key:`）必须归一。
+test('Task 5e M3：entryRefKeys 统一到 specialLikedSongKey 规范空间，三种入参同 key', () => {
+  // 经 writeLocalPlaylists 观测：对象（活歌）、store 形 `lk:`、桥形 `local-key:` 必须被判为同一成员。
+  const playlists = [{ id: 'pl-1', name: 't', songs: [{ localKey: 'k1' }] }];
+  const calls = [];
+  const deps = baseDeps();
+  deps.localPlaylistStore = {
+    list: () => playlists,
+    get: (id) => playlists.find((pl) => pl.id === String(id)) || null,
+    songRef: (song) => (song && song.localKey ? 'lk:' + song.localKey : ''),
+    replaceSongs: (id, list) => { calls.push(list.map((s) => s && s.localKey)); return { ok: true }; },
+    save: () => true,
+  };
+  const ctx2 = boot(deps);
+  ctx2.writeLocalPlaylists([{ id: 'local-playlist:pl-1', songRefs: [{ key: 'local-key:k1' }] }]);
+  assert.deepEqual(calls, [], '同一成员的不同 key 形态不得被当成「全删全加」（当前裸 key vs 前缀 key 会反转重写）');
 });

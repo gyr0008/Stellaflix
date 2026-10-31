@@ -463,7 +463,14 @@ function baseDeps(opts) {
     getLocalLibraryTracks: () => songs.slice(),
     getLocalLibraryStats: () => ({ ready: true, revision: o.revision === undefined ? 7 : o.revision, rootCount: 1, trackCount: songs.length }),
     specialLikedSongKey: (song) => (song && song.localKey) || '',
-    specialLikedSongRef: (song) => refOf(song),
+    // Task 5e（m3）：真实的 specialLikedSongRef 用 specialLikedSongKey 产 `local-key:<localKey>`（21:43-50）；
+    // 桥接 :745 把这批对象原样塞进 list.songRefs，因此**写回侧**必须按规范 key 交付，否则 M3
+    //（裸 key vs local-key: 三空间混用）在工装里永远不可能现形（旧桩两侧同空间，全删全加也看不出）。
+    // 注：specialLikedSongKey 桩保持裸 localKey（trackId/投影 id 的口径），这是同一「混用」的现场复刻 ——
+    // 生产里两者一致（都 canonical），测试里故意只让 ref 侧带前缀，缺陷才能被断言抓住。
+    specialLikedSongRef: (song) => Object.assign({}, refOf(song), {
+      key: song && song.localKey ? 'local-key:' + song.localKey : refOf(song).key,
+    }),
     readSpecialLikedSongRefs: () => Array.from(liked.values()),
     writeSpecialLikedSongRefs: (refs) => {
       liked.clear();

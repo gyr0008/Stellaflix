@@ -176,10 +176,68 @@
     return value;
   }
 
+  // B1（Task 5e）：宿主 `projectPlaylist`（01-folia-host.js:272-274）只数 `songRefs`，
+  // `editablePlaylist`/`switchPlaylist`（:596/:619）又只认 `local-playlist:` 前缀 id。
+  // 参照 app.js:22045-22085 的 readLocalPlaylists 交的是**桥接形状**：
+  //   { id:'local-playlist:'+raw, name, createdAt, updatedAt, songRefs:[{key,path,name,artist}] }。
+  // 交裸 store 条目 → count 恒 0、切单/加歌/改名/删除全被前缀闸挡死。
+  // 注：活对象上已存在的 songRefs（桥接核心 setPlaylistTracks/本层 add/remove 写入）优先保留，
+  // 否则宿主 :745 的「改 live.songRefs → writeLocalPlaylists(readLocalPlaylists())」会把那次编辑吃掉。
+  function bridgeSongRef(song) {
+    if (!song || typeof song !== 'object') return null;
+    var ref = null;
+    if (typeof specialLikedSongRef === 'function') {
+      try {
+        ref = specialLikedSongRef(song);
+      } catch (e) {
+        ref = null;
+      }
+    }
+    var key = canonicalRefKey(ref && ref.key ? ref.key : songKey(song));
+    if (!key) return null;
+    return {
+      key: key,
+      path: String((ref && ref.path) || song.localFilePathAbsolute || song.localPath || ''),
+      name: String((ref && ref.name) || song.name || song.title || ''),
+      artist: String((ref && ref.artist) || song.artist || song.albumArtist || '')
+    };
+  }
+
+  // 桥接形状（参照 app.js:22045-22058）：id 必带 `local-playlist:` 前缀、成员以 songRefs 呈现。
+  // listPlaylists 与 createPlaylist 两条出口共用它——否则产物拿新建单返回的裸 id 回灌 addToPlaylist，
+  // 必被 host 的前缀闸（editablePlaylist/switchPlaylist）判 READ_ONLY / NOT_FOUND。
+  function bridgePlaylist(entry) {
+    var refs;
+    if (Array.isArray(entry.songRefs)) {
+      refs = entry.songRefs;
+    } else {
+      refs = [];
+      var songs = Array.isArray(entry.songs) ? entry.songs : [];
+      for (var j = 0; j < songs.length; j++) {
+        var ref = bridgeSongRef(songs[j]);
+        if (ref) refs.push(ref);
+      }
+    }
+    return {
+      id: PLAYLIST_PREFIX + stripPlaylistPrefix(entry.id),
+      name: String(entry.name == null ? '' : entry.name),
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+      songRefs: refs
+    };
+  }
+
   function readLocalPlaylists() {
     var s = store();
     if (!s || typeof s.list !== 'function') return [];
-    return songsFromList(s.list());
+    var list = songsFromList(s.list());
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var entry = list[i];
+      if (!entry || typeof entry !== 'object') continue;
+      out.push(bridgePlaylist(entry));
+    }
+    return out;
   }
 
   function songsFromList(list) {
@@ -191,6 +249,30 @@
   //   · 有整体保序入口 replaceSongs（Task 5d 在 03b 补的）→ 按目标 refs 的**顺序**整体替换；
   //   · 没有（裁剪页/别家实现的桩）→ 退回 diff：缺的 removeSong、多的 addSong（addSong 是 unshift 语义，成员能往返、顺序不能），
   //     最后 save 落盘。
+  // M3（Task 5e）：ref key 必须统一到 specialLikedSongKey 规范空间。三套空间实际并存：
+  //   · 桥接协议侧 specialLikedSongKey → `local-key:<localKey>`（21-local-special-liked.js:32-38），
+  //     folia-host.js:745 写进 list.songRefs 的正是它；
+  //   · store 侧 songRef → `lk:<localKey>`（03b-local-playlist-store.js:43-47）；
+  //   · 历史/手写路径给裸 localKey。
+  // 不归一：desired=`local-key:…` vs current=裸 → 逐位全不等 → 全删全加（顺序反转），之后
+  // remove 静默 false、add 误报 1。这里把三者收成同一个 key。
+  function canonicalRefKey(value) {
+    var key = String(value == null ? '' : value);
+    if (!key) return '';
+    if (key.indexOf('local-key:') === 0 || key.indexOf('local-path:') === 0
+      || key.indexOf('local-meta:') === 0 || key.indexOf('online:') === 0) return key;
+    if (key.indexOf('lk:') === 0) key = key.slice(3);
+    return 'local-key:' + key;
+  }
+
+  // 规范 key → store 认的引用形态（removeSong 的 wanted：song.localKey / songRef / 'lk:'+localKey）。
+  function storeRefFromKey(key) {
+    var k = String(key == null ? '' : key);
+    if (k.indexOf('local-key:') === 0) return k.slice('local-key:'.length);
+    if (k.indexOf('lk:') === 0) return k.slice(3);
+    return k;
+  }
+
   function entryRefKeys(list) {
     var keys = [];
     if (!Array.isArray(list)) return keys;
@@ -198,15 +280,19 @@
       var item = list[i];
       if (item == null) continue;
       var key = '';
-      if (typeof item === 'string') key = item;
+      if (typeof item === 'string') key = canonicalRefKey(item);
       else if (typeof item === 'object') {
-        key = String(item.localKey || item.specialLikedSongKey || item.key || songKey(item) || '');
-        var s = store();
-        if (!key && s && typeof s.songRef === 'function') {
-          try {
-            key = String(s.songRef(item) || '');
-          } catch (e) {
-            key = '';
+        // 引用对象（{key,path,name,artist}）按 key；活 song 对象按 specialLikedSongKey（经 songKey 兜底）。
+        var raw = item.localKey || item.specialLikedSongKey || item.key || songKey(item);
+        key = canonicalRefKey(raw);
+        if (!key) {
+          var s = store();
+          if (s && typeof s.songRef === 'function') {
+            try {
+              key = canonicalRefKey(s.songRef(item));
+            } catch (e) {
+              key = '';
+            }
           }
         }
       }
@@ -222,17 +308,51 @@
     return true;
   }
 
+  // M3：规范 key 解析回活 song。三种兜底身份都要认（21-local-special-liked.js:32-38 的三级空间），
+  // 解析不到时交一个能落盘的占位对象（localKey 回 store 空间，path/meta 各自归位）。
   function findLibrarySongByRefKey(key) {
+    var k = String(key == null ? '' : key);
+    if (!k) return null;
+    var bare = k.indexOf('local-key:') === 0 ? k.slice('local-key:'.length)
+      : (k.indexOf('lk:') === 0 ? k.slice(3) : '');
+    var path = k.indexOf('local-path:') === 0 ? k.slice('local-path:'.length) : '';
+    var meta = k.indexOf('local-meta:') === 0 ? k.slice('local-meta:'.length) : '';
     var songs = getFoliaLocalLibrarySongs();
     for (var i = 0; i < songs.length; i++) {
       var song = songs[i];
       if (!song) continue;
-      if (String(song.localKey || '') === key || songKey(song) === key) return song;
+      if (songKey(song) === k) return song;
+      if (bare && String(song.localKey || '') === bare) return song;
+      if (path && String(song.localFilePathAbsolute || song.localPath || '') === path) return song;
+      if (meta) {
+        var pair = String(song.name || song.title || '') + '|' + String(song.artist || song.albumArtist || '');
+        if (pair === meta) return song;
+      }
     }
     return null;
   }
 
-  function writeLocalPlaylists(source) {
+  function placeholderSongForKey(key) {
+    var k = String(key == null ? '' : key);
+    if (k.indexOf('local-path:') === 0) return { localFilePathAbsolute: k.slice('local-path:'.length) };
+    if (k.indexOf('local-meta:') === 0) {
+      var parts = k.slice('local-meta:'.length).split('|');
+      return { name: parts[0] || '', artist: parts[1] || '' };
+    }
+    return { localKey: storeRefFromKey(k) };
+  }
+
+  // 写回成功后清掉活对象上的临时 songRefs：读路径据此从 songs 重新派生（否则 03b 外部增删后这里会拿旧账）。
+  function clearBridgeRefs(playlist) {
+    if (!playlist) return;
+    try {
+      delete playlist.songRefs;
+    } catch (e) {}
+  }
+
+  // M1（Task 5e）：真实写入体。所有落盘路径最终都汇到这里，**绝不再回调 window.writeLocalPlaylists**
+  //（宿主 wrapper :869 以 original.apply 回调本函数，内部再走 window 会自递归）。
+  function applyPlaylists(source) {
     var s = store();
     if (!s) return;
     if (Array.isArray(source)) {
@@ -249,21 +369,25 @@
         // 参照库 folia-host.js:726+ 的 setPlaylistTracks 要的正是精确顺序往返）；成员与顺序都已一致时幂等跳过，
         // 不空盖 updatedAt、不空落盘。store 不带该入口时（裁剪页/别家实现的桩）仍退回 diff，不比原来更坏。
         if (typeof s.replaceSongs === 'function') {
-          if (sameRefOrder(desired, current)) continue;
+          if (sameRefOrder(desired, current)) {
+            clearBridgeRefs(playlist);
+            continue;
+          }
           var ordered = [];
           for (k = 0; k < desired.length; k++) {
-            ordered.push(findLibrarySongByRefKey(desired[k]) || { localKey: desired[k] });
+            ordered.push(findLibrarySongByRefKey(desired[k]) || placeholderSongForKey(desired[k]));
           }
           try {
             s.replaceSongs(playlist.id, ordered);
           } catch (e5) {}
+          clearBridgeRefs(playlist);
           continue;
         }
         if (typeof s.removeSong === 'function') {
           for (k = 0; k < current.length; k++) {
             if (desired.indexOf(current[k]) < 0) {
               try {
-                s.removeSong(playlist.id, current[k]);
+                s.removeSong(playlist.id, storeRefFromKey(current[k]));
               } catch (e2) {}
             }
           }
@@ -272,17 +396,41 @@
           for (k = 0; k < desired.length; k++) {
             if (current.indexOf(desired[k]) < 0) {
               try {
-                s.addSong(playlist.id, findLibrarySongByRefKey(desired[k]) || { localKey: desired[k] });
+                s.addSong(playlist.id, findLibrarySongByRefKey(desired[k]) || placeholderSongForKey(desired[k]));
               } catch (e3) {}
             }
           }
         }
+        clearBridgeRefs(playlist);
       }
     }
     if (typeof s.save === 'function') {
       try {
         s.save();
       } catch (e4) {}
+    }
+  }
+
+  // 对外入口（window.writeLocalPlaylists = 本函数）：宿主可替换它，替换后只影响「外部调用方」那条路。
+  function writeLocalPlaylists(source) {
+    return applyPlaylists(source);
+  }
+
+  // M1：适配层内部（create/rename/delete/add/remove）落盘一律经 window 上的入口，
+  // 否则宿主 :869 包在 window.writeLocalPlaylists 上的 wrapper 收不到 → libraryRevision 不涨、
+  // playlistMembership 不清 → 加歌后 Folia 歌单视图仍旧内容。window 缺席/等于自身时直接写。
+  function commitLocalPlaylists(source) {
+    var fn = null;
+    try {
+      fn = window && typeof window.writeLocalPlaylists === 'function' ? window.writeLocalPlaylists : null;
+    } catch (e) {
+      fn = null;
+    }
+    if (!fn || fn === writeLocalPlaylists) return applyPlaylists(source);
+    try {
+      return fn(source);
+    } catch (e2) {
+      return applyPlaylists(source);
     }
   }
 
@@ -361,7 +509,10 @@
         return false;
       }
     }
-    return storeResultOk(res);
+    if (!storeResultOk(res)) return false;
+    // M1：改名成功后同样走一遍落盘入口（宿主 wrapper 才会 libraryRevision++ / 清成员缓存）。
+    commitLocalPlaylists(readLocalPlaylists());
+    return true;
   }
 
   function deleteLocalPlaylist(id) {
@@ -380,7 +531,10 @@
         return false;
       }
     }
-    return storeResultOk(res);
+    if (!storeResultOk(res)) return false;
+    // M1：删单后同样走一遍落盘入口（宿主 wrapper 才会 libraryRevision++ / 清成员缓存）。
+    commitLocalPlaylists(readLocalPlaylists());
+    return true;
   }
 
   // C1：参照库三处消费都是 `lookup.byKey[id]`（folia-host.js:139/226/249），不是 Map.get。
@@ -393,6 +547,9 @@
       if (!song) continue;
       var key = songKey(song);
       if (key) byKey[key] = song;
+      // M3 兼容档：规范空间是 specialLikedSongKey（`local-key:…`），裸 localKey 作为别名保留 ——
+      // 旧调用方/测试仍按裸 key 点歌（findSong 走 lookup.byKey[id]），别把这条既有入口弄丢。
+      if (song.localKey && String(song.localKey) !== key) byKey[String(song.localKey)] = song;
     }
     return { byKey: byKey };
   }
@@ -404,9 +561,17 @@
   }
 
   // C3.3：参照库 folia-host.js:123 是 `typeof === 'function'` 后带一个 id 形参调用，故名不带 get 前缀、签名收 id。
-  // SPEC §8 常量口径：本仓无双曲池源选择 UI —— 'special-liked' → '收藏'、其余 → '本地曲库'。这是裁定，不是漏实现。
+  // m5（Task 5e）：T2 期「本仓无双曲池源选择 UI」的裁定已过期 —— T4/T5 起 Folia 能 switchPlaylist 到用户歌单，
+  // 播放时源名必须是该歌单 name（参照 app.js:22268-22276），不再恒回「本地曲库」。
   function localPlaybackPlaylistSourceName(id) {
-    return normalizeLocalPlaylistKind(id) === 'special-liked' ? '收藏' : '本地曲库';
+    var normalized = normalizeLocalPlaylistKind(id);
+    if (normalized === 'special-liked') return '收藏';
+    if (normalized.indexOf(PLAYLIST_PREFIX) === 0) {
+      var playlist = localPlaylistById(normalized);
+      if (playlist && playlist.name) return String(playlist.name);
+      return __foliaShim.sourceName;
+    }
+    return __foliaShim.sourceName;
   }
 
   function getLocalPlaybackPlaylistSourceName() {
@@ -734,20 +899,18 @@
     }
     var playlist = res && res.playlist ? res.playlist : null;
     if (!res || res.ok === false || res.error || !playlist) return null;
-    // 参照库建单带 song 时并入；本仓 store.create 只建空单，song 存在再走 addSong。
-    if (song && typeof s.addSong === 'function') {
+    // 参照 app.js:22163-22170：建单带 song 时**只在 song.type === 'local'** 才并入（m4 补齐该门槛）。
+    if (song && song.type === 'local' && typeof s.addSong === 'function') {
       try {
         s.addSong(playlist.id, song);
       } catch (e2) {}
     }
-    if (typeof s.save === 'function') {
-      try {
-        s.save();
-      } catch (e3) {}
-    }
+    // M1：落盘经 window 入口，让宿主 wrapper 的 libraryRevision++/playlistMembership.clear() 生效
+    //（原实现直写 store，连 libraryChanged 事件都没有）。
+    commitLocalPlaylists(readLocalPlaylists());
     refreshLocalPlaylistSurfaces('local-playlist-create');
-    var live = localPlaylistById(playlist.id);
-    return live || playlist;
+    var live = localPlaylistById(playlist.id) || playlist;
+    return bridgePlaylist(live);
   }
 
   /* ------------------------ 加/删单曲到歌单（Task 5b 消费面补洞：三元漏网的两个） */
@@ -786,7 +949,7 @@
     if (!Array.isArray(playlist.songRefs)) playlist.songRefs = entryRefKeys(playlist.songs);
     if (playlist.songRefs.indexOf(target[0]) < 0) playlist.songRefs.push(target[0]);
     playlist.updatedAt = Date.now();
-    writeLocalPlaylists(readLocalPlaylists());
+    commitLocalPlaylists(readLocalPlaylists());
     refreshLocalPlaylistSurfaces('local-playlist-add-song');
     return true;
   }
@@ -802,7 +965,7 @@
     if (at < 0) at = index;
     if (at >= 0) playlist.songRefs.splice(at, 1);
     playlist.updatedAt = Date.now();
-    writeLocalPlaylists(readLocalPlaylists());
+    commitLocalPlaylists(readLocalPlaylists());
     refreshLocalPlaylistSurfaces('local-playlist-remove-song');
     return true;
   }

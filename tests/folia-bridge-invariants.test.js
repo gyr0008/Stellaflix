@@ -311,12 +311,12 @@ const storedOrder = (host, id) => {
 test('歌单 CRUD 走本仓真 store：建单/加曲/改名/去重/删单逐项往返', async () => {
   const host = bootHost({ songs: 5, realStore: true });
   const created = await call(host, 'createPlaylist', { name: '跑步' });
-  // 现状钉：本仓 store 的 id 是不带前缀的 local-pl-…（03b-local-playlist-store.js:39-41），
-  // 而参照的 editablePlaylist（01-folia-host.js:597）只认 'local-playlist:' 前缀 ——
-  // 桥端拿到 createPlaylist/listPlaylists 的裸 id 直接回灌会被判 PLAYLIST_READ_ONLY。
-  // 已在 task-5d-report.md 登记为 plan defect（留给 Task 6b/7 定夺），此处把「要自己补前缀」钉成断言。
-  assert.doesNotMatch(created.id, /^local-playlist:/);
-  const id = 'local-playlist:' + created.id;
+  // Task 5e B1 修复后：createPlaylist 与 listPlaylists 交的是同一个桥接形状（参照 app.js:22045-22058），
+  // id 必带 `local-playlist:` 前缀，产物拿到就能直接回灌 editablePlaylist/switchPlaylist 的前缀闸
+  //（01-folia-host.js:596/:619）。原先这里手工补前缀，钉的正是那条缺陷（评审 B1）。
+  const id = created.id;
+  assert.match(id, /^local-playlist:/, '新建单返回的 id 必须直接可用（不得要调用方补前缀）');
+  assert.ok((await call(host, 'listPlaylists', {})).some((p) => p.id === id), 'createPlaylist 的 id 与列表同形');
 
   assert.deepEqual(Object.assign({}, await call(host, 'addToPlaylist', { playlistId: id, trackIds: ['song-0'] })), { ok: true, count: 1 });
   assert.equal((await call(host, 'listTracks', { playlistId: id })).total, 1);
@@ -336,7 +336,8 @@ test('歌单 CRUD 走本仓真 store：建单/加曲/改名/去重/删单逐项�
 test('五曲目经桥接重排：落盘与读回逐位相等（03b 的整体保序入口 replaceSongs）', async () => {
   const host = bootHost({ songs: 5, realStore: true });
   const created = await call(host, 'createPlaylist', { name: '保序' });
-  const id = 'local-playlist:' + created.id;
+  const id = created.id;
+  const storeId = id.replace(/^local-playlist:/, '');
 
   const passes = [
     ['song-0', 'song-1', 'song-2', 'song-3', 'song-4'],
@@ -346,7 +347,7 @@ test('五曲目经桥接重排：落盘与读回逐位相等（03b 的整体保�
   for (const order of passes) {
     const result = await call(host, 'setPlaylistTracks', { playlistId: id, trackIds: order });
     assert.equal(result.count, order.length);
-    assert.deepEqual(storedOrder(host, created.id), order, '落盘 JSON 逐位相等');
+    assert.deepEqual(storedOrder(host, storeId), order, '落盘 JSON 逐位相等');
     const page = await call(host, 'listTracks', { playlistId: id, limit: 50 });
     assert.deepEqual(itemIds(page), order, '桥端读回逐位相等');
   }
@@ -360,11 +361,11 @@ test('五曲目经桥接重排：落盘与读回逐位相等（03b 的整体保�
 
   await call(host, 'setPlaylistTracks', { playlistId: id, trackIds: passes[2] });
   assert.equal(replaces, 0, 'sameRefOrder 命中 → I5 分支直接跳过保序入口');
-  assert.deepEqual(storedOrder(host, created.id), passes[2], '跳过后盘上顺序仍是原样');
+  assert.deepEqual(storedOrder(host, storeId), passes[2], '跳过后盘上顺序仍是原样');
 
   await call(host, 'setPlaylistTracks', { playlistId: id, trackIds: passes[0] });
   assert.equal(replaces, 1, '顺序一变就走整体保序入口，且只走一次');
-  assert.deepEqual(storedOrder(host, created.id), passes[0]);
+  assert.deepEqual(storedOrder(host, storeId), passes[0]);
   store.replaceSongs = originalReplace;
 });
 
@@ -408,11 +409,12 @@ test('store 不带整体保序入口时退回 diff 写回：成员能往返、�
   assert.equal(typeof store.replaceSongs, 'undefined', '夹具：这一档就是「别家实现/裁剪页」的 store 形状');
 
   const created = await call(host, 'createPlaylist', { name: '降级' });
-  const id = 'local-playlist:' + created.id;
+  const id = created.id;
+  const storeId = id.replace(/^local-playlist:/, '');
   const order = ['song-4', 'song-3', 'song-0', 'song-1', 'song-2'];
   await call(host, 'setPlaylistTracks', { playlistId: id, trackIds: order });
 
-  const stored = store.get(created.id).songs.map((song) => song.localKey);
+  const stored = store.get(storeId).songs.map((song) => song.localKey);
   assert.deepEqual(stored.slice().sort(), order.slice().sort(), '成员一个不差（diff 写回的底线）');
   assert.deepEqual(stored, order.slice().reverse(), '顺序却是反的 —— addSong 的 unshift 所致，所以才要有 replaceSongs');
 });

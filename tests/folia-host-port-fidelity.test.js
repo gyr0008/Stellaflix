@@ -87,6 +87,10 @@ function stripAppendClose(lines, expected) {
   return { lines: out, found: expected };
 }
 
+// n1（Task 5e）：解释性注释行不是代码差异 —— 与顶部 /*! */ 移植说明同属「注释剥离」一类，
+// 白名单只登记代码行（否则白名单里混进一行 `// 受控偏离…`，逐行账目会被注释文本撑大）。
+const CONTROLLED_COMMENT = /^\s*\/\/ 受控偏离 \d/;
+
 function repoBodyFor(seg) {
   const raw = fs.readFileSync(REPO_FILE, 'utf8').split(/\r?\n/);
   const headerless = stripHeaderBlock(raw);
@@ -95,7 +99,8 @@ function repoBodyFor(seg) {
   const offset = headerless.removed.length;
   const stripped = stripAppendClose(headerless.lines, seg.appendClose);
   return {
-    lines: stripped.lines.map((text, k) => ({ n: offset + k + 1, text })),
+    lines: stripped.lines.map((text, k) => ({ n: offset + k + 1, text }))
+      .filter((line) => !CONTROLLED_COMMENT.test(line.text)),
     appendFound: stripped.found,
     headerLines: offset,
   };
@@ -130,7 +135,6 @@ const ALLOWED_TASK4 = [
       /^\? window\.localLibrarySongs : \(Array\.isArray\(window\.playQueue\) \? window\.playQueue : \[\]\);$/,
     ],
     ours: [
-      /^\/\/ 受控偏离 3（SPEC §8 隐患段）：参照库此处裸读一个本仓未声明的曲库全局，一律走适配层快照。$/,
       /^var library = typeof window\.getFoliaLocalLibrarySongs === 'function' \? window\.getFoliaLocalLibrarySongs\(\) : \[\];$/,
       /^return Array\.isArray\(library\) && library\.length$/,
       /^\? library : \(Array\.isArray\(window\.playQueue\) \? window\.playQueue : \[\]\);$/,
@@ -163,29 +167,18 @@ const ALLOWED_TASK4 = [
 
 /* Task 5c（参照库 L586-769；其早先落地的 L803/L807 两行已按物理行序改记在 Task 6b-tail 段）：
  * 三条受控偏离（global→window、mineradio→stellaflix）全部由 normalizeRefLine 消化，
- * 本段内容差异应为 0 处；唯一的条目是段表要求的追加闭合账目
- *（文件尾部的 `})();` 物理上归属 Task 4 段白名单 #6，本段只是登记同一账目，不新增站点）。
+ * 本段内容差异应为 0 处。
+ * n2（Task 5e）：追加闭合 `})();` 是文件尾的唯一物理行，全局只登记一次（首段 ALLOWED_TASK4 #6），
+ * 段表断言只允许首段有 append 条目 —— 每段各列一条「同一物理行的重复登记」不挡任何东西。
  * 注：原 Task 4 白名单 #6（ensureFrame 的 aria-hidden 两行）已由控制器撤销（参照库从不给 iframe
  * 设常驻 aria-hidden，只切挂载点，见 progress.md「Task 5c 前控制器取证 ②」）。 */
-const ALLOWED_TASK5C = [
-  {
-    id: '#A Task 5c 段的账目：尾部 })(); 闭合（物理属 Task 4 段，段表要求每段登记一个 append 条目）',
-    kind: 'append',
-    oursExact: ['})();'],
-  },
-];
+const ALLOWED_TASK5C = [];
 
 /* Task 6a（参照库 L371-585：chrome 自动隐藏、injectBarStyle、attachFrameActivity、tick/audioTick、
  * setInterface、stopTimers）：区间内 0 处 localLibrarySongs 裸读（实测 grep=0），
  * global 读点与 'mineradio' 字面量（setInterface 存 MODE_KEY 的值、bar/topnav 隐藏类名、注入样式
- * id 与选择器、storage 键前缀）全部由归一化五条规则逐字消化 —— 内容站点 0 处，只剩段账目 append。 */
-const ALLOWED_TASK6A = [
-  {
-    id: '#C1 Task 6a 段的账目：尾部 })(); 闭合（物理属 Task 4 段白名单 #6，段表要求每段登记一个 append 条目）',
-    kind: 'append',
-    oursExact: ['})();'],
-  },
-];
+ * id 与选择器、storage 键前缀）全部由归一化五条规则逐字消化 —— 内容站点 0 处。 */
+const ALLOWED_TASK6A = [];
 
 /* Task 6b-tail（参照库 L770-881：observeMutation、L803/L807（Task 5c 已落地、行序归位本段）、
  * 冻结产品导出 L804-806、storage 镜像监听、play 捕获监听、data-folia-switch/import 点击接线、
@@ -194,14 +187,8 @@ const ALLOWED_TASK6A = [
  * 边界调整登记（Task 5c 先例：参照库真实行界优先于计划口径）：
  *   · 计划口径 L769-806 拆为 L770-802+L803+L804-806（L769 括号归 Task 5c 段，已落地）；
  *   · L882 `})(window);` 不入区间 —— 本仓闭合为追加的 `})();`（stripAppendClose 先行剥离），
- *     即 Task 4 白名单 #1 无参 IIFE 的成对形，由本条 append 账目承载。 */
-const ALLOWED_TASK6TAIL = [
-  {
-    id: '#T1 Task 6 尾段的账目：参照 L882 })(window); ↔ 文件尾 })();（无参 IIFE 的成对闭合，同一物理行、与 #1/#6/#A/#C1 同一账）',
-    kind: 'append',
-    oursExact: ['})();'],
-  },
-];
+ *     即 Task 4 白名单 #1 无参 IIFE 的成对形，账目全局只在首段登记一次（n2）。 */
+const ALLOWED_TASK6TAIL = [];
 
 const SEGMENTS = [
   {
@@ -304,7 +291,9 @@ function describeBlock(block) {
 /* ------------------------------- 纯核对器（用例 2 直接喂假数据自检，不读参照文件） */
 
 // 返回 { unmatched: 差异块[], missing: 白名单条目[], checkedBlocks, allowedCount }
-function auditBlocks(blocks, allowed, appendFound) {
+// n2（Task 5e）：append 账目不在本函数里重复核对（它是文件尾的唯一物理行，全局只登记一次），
+// 由 auditAppendAccounting 单独核；这里的 allowed 只含代码行站点。
+function auditBlocks(blocks, allowed) {
   const used = new Set();
   const unmatched = [];
   for (const block of blocks) {
@@ -314,14 +303,7 @@ function auditBlocks(blocks, allowed, appendFound) {
     if (hit >= 0) used.add(hit);
     else unmatched.push(block);
   }
-  const missing = allowed.filter((entry, k) => entry.kind !== 'append' && !used.has(k));
-
-  const appendEntries = allowed.map((e, k) => ({ e, k })).filter(({ e }) => e.kind === 'append');
-  assert.equal(appendEntries.length, 1, '段表每段必须恰好声明一个追加闭合（kind:"append"）差异条目');
-  const foundOk = appendFound !== null
-    && appendEntries[0].e.oursExact.length === 1
-    && appendFound === appendEntries[0].e.oursExact[0];
-  if (!foundOk) missing.push(appendEntries[0].e);
+  const missing = allowed.filter((entry) => entry.kind !== 'append' && !used.has(allowed.indexOf(entry)));
 
   return {
     unmatched,
@@ -330,6 +312,19 @@ function auditBlocks(blocks, allowed, appendFound) {
     allowedCount: allowed.length,
     nonAppendAllowedCount: allowed.filter((e) => e.kind !== 'append').length,
   };
+}
+
+// n2：追加闭合 `})();` 全局只登记一次，且只允许登记在**首段**（段序 = 本仓物理序，闭合只在文件尾）。
+// 返回 null = 账目成立；返回条目 = 缺失（调用方报红）。
+function auditAppendAccounting(segments, appendFound) {
+  const owners = [];
+  segments.forEach((seg, i) => seg.allowed.forEach((e) => { if (e.kind === 'append') owners.push({ i, e }); }));
+  assert.equal(owners.length, 1,
+    '段表全局必须恰好一条 append 账目 —— 每段各登记一条是同一物理行的重复登记，挡不住任何东西');
+  assert.equal(owners[0].i, 0, 'append 账目只允许登记在首段（段表断言只允许首段有 append）');
+  const entry = owners[0].e;
+  const ok = appendFound !== null && entry.oursExact.length === 1 && appendFound === entry.oursExact[0];
+  return ok ? null : entry;
 }
 
 function formatFailure(seg, audit, appendFound) {
@@ -343,24 +338,30 @@ function formatFailure(seg, audit, appendFound) {
     lines.push(`  ▸ 白名单里有 ${audit.missing.length} 个站点在本次 diff 中没出现 —— 移植位置丢失：`);
     audit.missing.forEach((e, k) => lines.push(`      (${k + 1}) ${e.id}${e.refLines && e.refLines.length ? '（参照 L' + e.refLines.join(',') + '）' : ''}${e.kind === 'append' ? '（本次剥到的尾部 = ' + JSON.stringify(appendFound) + '）' : ''}`));
   }
-  lines.push(`  ▸ 本次差异块 ${audit.checkedBlocks} 个 + 追加闭合 1 处，应恰好等于白名单 ${audit.allowedCount} 条。`);
+  lines.push(`  ▸ 本次差异块 ${audit.checkedBlocks} 个，应恰好等于本段代码行白名单 ${audit.nonAppendAllowedCount} 条`
+    + `（追加闭合 })(); 是文件尾唯一物理行，全局只在首段登记一次，由 auditAppendAccounting 单独核）。`);
   return lines.join('\n');
 }
 
 // 按段表顺序把本仓体切片，逐段核对；最后要求本仓体没有「无归属」的余行。
 function checkSegments(segments) {
   const ours = repoBodyFor(segments[0]);
+  const appendMissing = auditAppendAccounting(segments, ours.appendFound);
   let cursor = 0;
   const audits = [];
   for (const seg of segments) {
     const len = expectedOursLength(seg);
     const slice = ours.lines.slice(cursor, cursor + len);
     cursor += len;
-    const audit = auditBlocks(diffBlocks(refBodyFor(seg.refRanges), slice), seg.allowed, ours.appendFound);
+    const audit = auditBlocks(diffBlocks(refBodyFor(seg.refRanges), slice), seg.allowed);
     if (audit.unmatched.length || audit.missing.length) {
       assert.fail(formatFailure(seg, audit, ours.appendFound));
     }
     audits.push({ seg, audit, sliceLines: slice.length, expected: len, firstLine: slice[0] && slice[0].n });
+  }
+  if (appendMissing) {
+    assert.fail(`${segments[0].oursLabel} 的追加闭合账目丢失：${appendMissing.id}`
+      + `（本次剥到的尾部 = ${JSON.stringify(ours.appendFound)}；` + '文件尾必须是 })(); 收尾）');
   }
   const leftover = ours.lines.length - cursor;
   assert.equal(leftover, 0,
@@ -437,26 +438,30 @@ test('守卫自检：白名单站点丢失 / 多出差异时，核对器必须�
   const hitEntry = { id: '替换 L2', refLines: [2], ref: [/^B$/], ours: [/^X$/] };
   const appendEntry = { id: '闭合', kind: 'append', oursExact: ['})();'] };
 
-  // (a) 完全匹配 → 无红。
-  const ok = auditBlocks(blocks, [hitEntry, appendEntry], '})();');
+  // (a) 完全匹配 → 无红（append 账目由 auditAppendAccounting 单独核，不在白名单里重复登记）。
+  const ok = auditBlocks(blocks, [hitEntry]);
   assert.deepEqual([ok.unmatched.length, ok.missing.length], [0, 0], '白名单齐全时不得误报');
+  assert.equal(auditAppendAccounting([{ allowed: [hitEntry, appendEntry] }, { allowed: [] }], '})();'), null,
+    '首段登记一次、尾部剥到 })(); 时账目成立（n2）');
 
   // (b) 多写一个不存在的站点（brief 要求的 RED 形状）→ 必须报「站点丢失」。
   const bogus = { id: '不存在的站点', refLines: [99], ref: [/^ZZZ$/], ours: [/^YYY$/] };
-  const red1 = auditBlocks(blocks, [hitEntry, bogus, appendEntry], '})();');
+  const red1 = auditBlocks(blocks, [hitEntry, bogus]);
   assert.equal(red1.unmatched.length, 0, '多余白名单不应产生未匹配差异块');
   assert.equal(red1.missing.length, 1, '多余白名单站点必须被报成丢失');
   assert.match(formatFailure(SEGMENTS[0], red1, '})();'), /白名单里有 1 个站点在本次 diff 中没出现/);
 
   // (c) 第 8 处差异（本仓多改了 L3）→ 必须报「未列入白名单」。
   const red2 = auditBlocks(diffBlocks(ref, [{ n: 1, text: 'A' }, { n: 2, text: 'X' }, { n: 3, text: 'C' }, { n: 4, text: 'EXTRA' }]),
-    [hitEntry, appendEntry], '})();');
+    [hitEntry]);
   assert.equal(red2.unmatched.length, 1, '白名单外的新增差异必须变红');
   assert.match(formatFailure(SEGMENTS[0], red2, '})();'), /未列入白名单/);
 
-  // (d) 追加闭合丢失 → 必须报红。
-  const red3 = auditBlocks(blocks, [hitEntry, appendEntry], null);
-  assert.equal(red3.missing.length, 1, '文件没有 })(); 收尾时第 7 处必须报丢失');
+  // (d) 追加闭合丢失 → 必须报红；且账目不得在非首段重复登记（n2：段表断言只允许首段有 append）。
+  assert.equal(auditAppendAccounting([{ allowed: [hitEntry, appendEntry] }, { allowed: [] }], null) !== null, true,
+    '文件没有 })(); 收尾时账目必须报丢失');
+  assert.throws(() => auditAppendAccounting([{ allowed: [] }, { allowed: [appendEntry] }], '})();'),
+    /只允许登记在首段|恰好一条 append/, 'append 账目登记在非首段必须报红');
 });
 
 /* ------------------------------------------------------------------- 用例 3 */

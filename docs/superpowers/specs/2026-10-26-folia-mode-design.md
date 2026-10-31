@@ -177,6 +177,31 @@ Folia 产物只作为被嵌界面通过本地 frame bridge 请求这些能力。
 新增守卫测试：断言 `12-folia/*` 与 `public/css/folia-host.css` 内不出现裸 `localLibrarySongs`，且 `setPersistentLocalStorageItem` / `backupPersistentUiState` 在全仓各恰有一处声明。
 （这两处既有缺陷是否顺手修 21 的调用点需主人另行拍板，本 SPEC 不擅自扩大改动面。）
 
+### 8.1 执行期口径更正（Task 5a/5b 取证，有来源）
+
+本节开头的「44 个 `call('name')`」是**按字面量 `call('` 扫描**得到的，实测漏了两类：
+`agent-music-tools.js:1492` 一类 IIFE 私有的同名实现（不是全局声明，不能算「本仓已有」），
+以及 `01-folia-host.js:722` 的三元动态名 `call(method === 'addToPlaylist' ? 'addSongToLocalPlaylist' : 'removeSongFromLocalPlaylist', ...)`。
+改按**全实参扫描**后真名为 **46 个**，其中适配层承接 21 个、其余 25 个由本仓既有模块提供；
+逐名账目与两条陷阱分类规则钉在 `tests/folia-bridge-call-surface.test.js`，上表的 28 个口径仅作历史留痕。
+
+### 8.2 已知缺口：观察器目标 4 个符号本仓无对应物（Task 5e 评审 M2 登记）
+
+`01-folia-host.js` 的 `observeMutation` 照抄参照库，共观察 10 个宿主符号；其中 4 个本仓**不存在**，
+`observeMutation` 在符号非函数时静默 return（参照库原文即如此），故不改 1:1 移植面：
+
+| 符号 | 参照库职责 | 本仓现状 | 实际影响 |
+| --- | --- | --- | --- |
+| `invalidateLocalPlaylistSongLookup` | 歌单曲目查找缓存失效 | 本仓 `03b` 无同类缓存（grep 0 命中） | 无 —— 没有需要失效的缓存 |
+| `refreshLocalMetadataUi` | 元数据改后刷列表 | 对应机制是 `applyLocalMetadataTags`（`04-shelf/11-local-track-map.js:606`）+ `refreshHomeDashboardLocalMusic`，无同名钩子 | `tracksChanged` 的 track-metadata 通路不触发 |
+| `scheduleLocalAssetUiRefresh` | 资产缓存异步刷 UI | 本仓资产层是 key/digest 工具（`04-shelf/12-local-cache-bridge.js`），无调度器 | track-asset 通路不触发 |
+| `applyLocalAssetCacheToSong` | 把缓存资产写回 song 对象 | 同上，无同名实现 | track-cover/asset 通路不触发 |
+
+后果边界（AI推理）：Folia 打开期间在本仓改元数据/封面，不会立刻增量推给被嵌侧；
+但**歌单成员与曲池**这两条实际失效路径已由 Task 5e 的 M1 修复接管（落盘统一经 `window.writeLocalPlaylists`，
+宿主 wrapper 的 `libraryRevision++` / `playlistMembership.clear()` 生效），`listTracks` 立即可见，故不影响主流程。
+不在本 SPEC 范围内为凑观察器伪造空实现；若日后要做到参照库同等实时性，须先在本仓建真实的元数据/资产刷新钩子再挂名。
+
 ## 9. 品牌改名 pass（裁定⑤）
 
 **做法**：产物整目录复制后，只对 `index.html` + `assets/*.js` 做字符串字面量替换，其余字节（含哈希文件名）一律不动，不重构建。
