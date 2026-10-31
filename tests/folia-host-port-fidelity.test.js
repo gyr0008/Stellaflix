@@ -11,14 +11,20 @@
  * 参照产品**不随本仓分发**，所以依赖它的用例（用例 1）在路径不存在时 t.skip() 并打印原因，
  * 绝不在别的机器上变成常红。用例 2（守卫自检）与用例 3（字面量守卫）不读参照文件，任何机器都真跑。
  *
- * ── 段表现状（Task 5c 已并入）───────────────────────────────────────────────
+ * ── 段表现状（Task 5c + Task 6 已全部并入）────────────────────────────────
  * SEGMENTS 是「段表」：每段 = 参照库的若干行区间 + 该段允许的白名单差异 + 本仓目标文件 + 追加闭合串。
- *   · Task 4 = L1-370（6 处白名单）；Task 5c = L586-769 + L803 + L807（0 处内容站点 + 1 条段账目 append；
+ *   · Task 4 = L1-370（6 处白名单）；Task 5c = L586-769（0 处内容站点 + 1 条段账目 append；
  *     L769 = onMessage 闭合括号，计划口径 L586-768 系 off-by-one，缺它文件不可解析）。
- *   · Task 6 落地 L371-585 + L770-802 + L804-806 + L808-882 时：同样 push 一段，refRanges 写多个区间
- *     （区间是数组，非连续的参照片段天然可表达；各区间在本仓体的物理顺序必须与段表一致）。
+ *   · Task 6 = 两段，按本仓体物理顺序插位：Task 6a-chrome = L371-585（chrome 自动隐藏/tick/audioTick/
+ *     setInterface），Task 6b-tail = L770-881（observeMutation/冻结导出/storage 镜像/nav 折叠/MODE_KEY
+ *     恢复/beforeunload）。段表顺序 = 本仓体切片顺序 = 参照行序；Task 5c 早先登记的 L803/L807 两行
+ *     与本仓体物理连续段（770-881）无法拆段切片，故改记在尾段区间内（行序归位账目见 Task 6b 注释），
+ *     Task 5c 段区间收缩为 [[586,769]] —— 参照库真实行界优先于计划口径（先例：L769 括号）。
+ *   · 参照库 L882 是 IIFE 闭合 `})(window);`，本仓闭合是追加的 `})();`（Task 4 白名单 #1 无参 IIFE
+ *     的成对形），由每段的 append 账目承载 —— 所以段表区间铺满 1-881，L882 由「用例：段表铺满」单独
+ *     核对（缺一段必须变红，不许静默缩覆盖）。
  * 段表按顺序把本仓体切片：每段应占的行数 = 该段参照行数 + 该段白名单的净增删（expectedOursLength），
- * 所以 Task 5/6 不必填本仓行号；本仓体若有「没有归属」的余行，leftover 检查直接变红。
+ * 所以各段不必填本仓行号；本仓体若有「没有归属」的余行，leftover 检查直接变红。
  * 区间端点、行号偏移、白名单条数都只在段表里各出现一次 —— 不要把 370 再硬编码进任何断言。
  */
 
@@ -155,14 +161,43 @@ const ALLOWED_TASK4 = [
   },
 ];
 
-/* Task 5c（参照库 L586-769 + L803 + L807）：三条受控偏离（global→window、mineradio→stellaflix）
- * 全部由 normalizeRefLine 消化，本段内容差异应为 0 处；唯一的条目是段表要求的追加闭合账目
+/* Task 5c（参照库 L586-769；其早先落地的 L803/L807 两行已按物理行序改记在 Task 6b-tail 段）：
+ * 三条受控偏离（global→window、mineradio→stellaflix）全部由 normalizeRefLine 消化，
+ * 本段内容差异应为 0 处；唯一的条目是段表要求的追加闭合账目
  *（文件尾部的 `})();` 物理上归属 Task 4 段白名单 #6，本段只是登记同一账目，不新增站点）。
  * 注：原 Task 4 白名单 #6（ensureFrame 的 aria-hidden 两行）已由控制器撤销（参照库从不给 iframe
  * 设常驻 aria-hidden，只切挂载点，见 progress.md「Task 5c 前控制器取证 ②」）。 */
 const ALLOWED_TASK5C = [
   {
     id: '#A Task 5c 段的账目：尾部 })(); 闭合（物理属 Task 4 段，段表要求每段登记一个 append 条目）',
+    kind: 'append',
+    oursExact: ['})();'],
+  },
+];
+
+/* Task 6a（参照库 L371-585：chrome 自动隐藏、injectBarStyle、attachFrameActivity、tick/audioTick、
+ * setInterface、stopTimers）：区间内 0 处 localLibrarySongs 裸读（实测 grep=0），
+ * global 读点与 'mineradio' 字面量（setInterface 存 MODE_KEY 的值、bar/topnav 隐藏类名、注入样式
+ * id 与选择器、storage 键前缀）全部由归一化五条规则逐字消化 —— 内容站点 0 处，只剩段账目 append。 */
+const ALLOWED_TASK6A = [
+  {
+    id: '#C1 Task 6a 段的账目：尾部 })(); 闭合（物理属 Task 4 段白名单 #6，段表要求每段登记一个 append 条目）',
+    kind: 'append',
+    oursExact: ['})();'],
+  },
+];
+
+/* Task 6b-tail（参照库 L770-881：observeMutation、L803/L807（Task 5c 已落地、行序归位本段）、
+ * 冻结产品导出 L804-806、storage 镜像监听、play 捕获监听、data-folia-switch/import 点击接线、
+ * nav 折叠、refreshFoliaUiLanguage、全屏联动 IIFE、observeMutation 注册、SonicWorkshop 挂闸、
+ * MODE_KEY 恢复、beforeunload）：同样内容站点 0 处。
+ * 边界调整登记（Task 5c 先例：参照库真实行界优先于计划口径）：
+ *   · 计划口径 L769-806 拆为 L770-802+L803+L804-806（L769 括号归 Task 5c 段，已落地）；
+ *   · L882 `})(window);` 不入区间 —— 本仓闭合为追加的 `})();`（stripAppendClose 先行剥离），
+ *     即 Task 4 白名单 #1 无参 IIFE 的成对形，由本条 append 账目承载。 */
+const ALLOWED_TASK6TAIL = [
+  {
+    id: '#T1 Task 6 尾段的账目：参照 L882 })(window); ↔ 文件尾 })();（无参 IIFE 的成对闭合，同一物理行、与 #1/#6/#A/#C1 同一账）',
     kind: 'append',
     oursExact: ['})();'],
   },
@@ -177,17 +212,32 @@ const SEGMENTS = [
     appendClose: '})();',
   },
   {
+    id: 'Task 6a-chrome',
+    oursLabel: 'public/js/modules/12-folia/01-folia-host.js',
+    // 物理上位于 Task 4 段之后、Task 5c 段之前（参照行序即本仓行序），段表顺序必须与本仓体切片顺序一致。
+    refRanges: [[371, 585]],
+    allowed: ALLOWED_TASK6A,
+    appendClose: '})();',
+  },
+  {
     id: 'Task 5c',
     oursLabel: 'public/js/modules/12-folia/01-folia-host.js',
     // L586-768 是计划口径；onMessage 的闭合括号实测在参照库 L769（缺它文件不可解析），已并入。
-    refRanges: [[586, 769], [803, 803], [807, 807]],
+    // Task 6 行序归位后，原登记的 L803/L807 与本仓体连续段 770-881 无法拆开切片，改记 Task 6b-tail。
+    refRanges: [[586, 769]],
     allowed: ALLOWED_TASK5C,
     appendClose: '})();',
   },
-  // ↓ Task 6 在这里 push 最后一段：refRanges [[371,585],[770,802],[804,806],[808,882]]。本仓体按段表顺序自动切片，
-  //   所以新段直接接在上一段之后即可，不必填行号；不登记就加代码会被 leftover 检查拦下。
-  //   ⚠ 段表顺序 = 本仓体切片顺序 = 追加顺序；Task 6 的 L371-585 在本仓体里物理位于
-  //   Task 4 段之后、Task 5c 段之前还是之后，取决于落地时的拼接位置，届时以实际文件形状定表。
+  {
+    id: 'Task 6b-tail',
+    oursLabel: 'public/js/modules/12-folia/01-folia-host.js',
+    // 区间止于 881：L882 `})(window);` 是本文件尾部追加 `})();` 的参照原形（见 ALLOWED_TASK6TAIL 注）。
+    refRanges: [[770, 881]],
+    allowed: ALLOWED_TASK6TAIL,
+    appendClose: '})();',
+  },
+  // ↓ 后续如再有追加段：refRanges 必须接在 L881 之后（或按参照行序插入对应物理位置），
+  //   并登记一个 append 账目条目；「段表铺满」用例会核对 L1-881 无洞，缺区间必须变红。
 ];
 
 /* ---------------------------------------------------------------- 逐行 diff */
@@ -321,7 +371,7 @@ function checkSegments(segments) {
 
 /* ------------------------------------------------------------------- 用例 1 */
 
-test('移植保真：参照库 L1-370 归一化后与本仓 01-folia-host.js 的差异集恰好等于 6 处白名单', (t) => {
+test('移植保真：参照库全量 L1-882 按段表切片，每段差异集恰好等于该段白名单', (t) => {
   if (!fs.existsSync(REF_PATH)) {
     t.skip(`参照库文件不在本机（试过的路径：${REF_PATH}）。参照产品不随本仓分发，这是诚实的缺失而非移植坏了；`
       + `要跑这条请设环境变量 ${REF_ENV_VAR}=<Mineradio-2.5.1>/public/folia-host.js。`
@@ -334,11 +384,46 @@ test('移植保真：参照库 L1-370 归一化后与本仓 01-folia-host.js 的
   assert.equal(t4.audit.checkedBlocks, t4.audit.nonAppendAllowedCount, '差异块数必须等于非追加类白名单条目数');
   assert.equal(t4.audit.allowedCount, 6, 'Task 4 段的白名单必须恰好 6 处（改它要连同 brief 一起裁，不许悄悄加洞）');
   assert.equal(t4.sliceLines, t4.expected, 'Task 4 段的行数账必须对得上（参照 370 行 + 白名单净增 2 行）');
+  const t6a = audits.find((a) => a.seg.id === 'Task 6a-chrome');
+  // Task 6a（L371-585）：区间内 localLibrarySongs 裸读实测 0 处，其余差异全部由归一化消化。
+  assert.equal(t6a.audit.checkedBlocks, t6a.audit.nonAppendAllowedCount, 'Task 6a 段不得有任何白名单外差异');
+  assert.equal(t6a.audit.nonAppendAllowedCount, 0, 'Task 6a 段白名单必须恰好 0 处内容站点（+1 段账目 append）');
+  assert.equal(t6a.sliceLines, t6a.expected, 'Task 6a 段的行数账必须对得上（参照 215 行，净增 0）');
   const t5c = audits.find((a) => a.seg.id === 'Task 5c');
-  // Task 5c（L586-769 + L803 + L807）：三条受控偏离全部由归一化消化，内容差异应为 0 块。
+  // Task 5c（L586-769；803/807 行序归位 Task 6b-tail）：内容差异应为 0 块。
   assert.equal(t5c.audit.checkedBlocks, t5c.audit.nonAppendAllowedCount, 'Task 5c 段不得有任何白名单外差异');
   assert.equal(t5c.audit.nonAppendAllowedCount, 0, 'Task 5c 段白名单必须恰好 0 处内容站点（+1 段账目 append）');
-  assert.equal(t5c.sliceLines, t5c.expected, 'Task 5c 段的行数账必须对得上（参照 184+1+1=186 行，净增 0）');
+  assert.equal(t5c.sliceLines, t5c.expected, 'Task 5c 段的行数账必须对得上（参照 184 行，净增 0）');
+  const t6t = audits.find((a) => a.seg.id === 'Task 6b-tail');
+  assert.equal(t6t.audit.checkedBlocks, t6t.audit.nonAppendAllowedCount, 'Task 6 尾段不得有任何白名单外差异');
+  assert.equal(t6t.audit.nonAppendAllowedCount, 0, 'Task 6 尾段白名单必须恰好 0 处内容站点（+1 段账目 append）');
+  assert.equal(t6t.sliceLines, t6t.expected, 'Task 6 尾段的行数账必须对得上（参照 112 行 L770-881，净增 0；L882 由追加闭合承载）');
+  // 参照文件在场时顺带核对 L882 的账目：它必须恰好是 IIFE 闭合原形，尾段止于 881 才不是漏登记。
+  const refAll = fs.readFileSync(REF_PATH, 'utf8').split(/\r?\n/);
+  while (refAll.length && refAll[refAll.length - 1] === '') refAll.pop();
+  assert.equal(refAll.length, 882, '参照库必须恰好 882 行（行数变了段表就要重排）');
+  assert.equal(refAll[881], '})(window);', '参照库 L882 必须是 IIFE 闭合 })(window);（对应本仓追加的 })();）');
+});
+
+/* --------------------------------------------------------- 用例 1.5（段表铺满） */
+
+test('段表铺满：区间必须无洞无叠地 tile 参照库 L1-881（L882 由追加闭合承载）——不依赖参照文件', () => {
+  const pairs = [];
+  for (const seg of SEGMENTS) for (const r of seg.refRanges) pairs.push(r);
+  pairs.sort((a, b) => a[0] - b[0]);
+  let cursor = 1;
+  for (const [s, e] of pairs) {
+    assert.ok(e >= s, `区间 [${s},${e}] 端点倒置`);
+    assert.equal(s, cursor, `段表铺满断裂：下一个区间必须从 L${cursor} 起，实为 L${s} —— `
+      + `丢掉一段/漏登记区间只会让覆盖静默缩水，这条断言就是来堵这个的`);
+    cursor = e + 1;
+  }
+  assert.equal(cursor, 882, `段表区间必须恰好铺到 L881（实到 L${cursor - 1}）：参照库共 882 行，`
+    + 'L882 `})(window);` 是本仓追加 `})();` 的参照原形，不入区间而由每段 append 账目承载');
+  // 本仓文件尾的账目实形（不读参照文件）：最后一行非空物理行必须恰是 }();
+  const raw = fs.readFileSync(REPO_FILE, 'utf8').split(/\r?\n/);
+  const lastPhysical = raw.filter((l) => l.trim() !== '').pop();
+  assert.equal(lastPhysical, '})();', '文件尾必须以追加的 })(); 闭合（对应参照库 L882 })(window);）');
 });
 
 /* ------------------------------------------------------------------- 用例 2 */

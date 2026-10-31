@@ -18,6 +18,15 @@
 // 摘除 SKIP_T6_MOUNT 归 Task 6（setInterface 落地即通）；工装侧钩子已备好（bootHost 现走
 // setInterface('folia') —— 原 'stellaflix' 实参按参照 :528-529 永不挂载，是工装自身的缺陷，已修）。
 // 另：Task 5d 全部 call() 驱动的不变量用例同样受这道闸约束，派发时须带上本段取证。
+//
+// Task 6a 交付态登记（2026-10-31 摘 skip，四条断言体逐字未动）：L371-585（setInterface/ensureFrame 调用链）
+// 与 L770-881（含 StellaflixFoliaHost 冻结导出 L804-806）已全部按参照行序落地，bootHost 走产品入口
+// setInterface('folia') 真挂载，用例 2-4+冒烟条 5/5 转绿（观测：无需给工装加任何播放符号桩，
+// getQueue 路径未触碰 cloneSong/playQueueAt —— baseDeps 现有面已够）。
+// 用例 1「弱通过」推理的实证（scratch，node -e 走同一 __deliver 口）：
+//   未挂载+正确通道 → 0 响应（skip 时代它和「谁都听不见」不可区分）；
+//   已挂载+正确通道 → 1 响应（正对照，现由用例 2-4 常驻持有）；
+//   已挂载+旧通道/错版本 → 0 响应（通道/版本闸自此有鉴别力）。
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -30,10 +39,9 @@ const { makeFrame, bootHost, call } = H;
 const ROOT = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 
-// 挂载闸（参照 :752 → :317 → 唯一调用点 :529 setInterface ∈ Task 6）：Task 5c 交付态开不了任何通道回合。
-// 详见文件头「计划缺陷取证」段。断言体与 skip 前逐字一致，未做任何弱化。
-const SKIP_T6_MOUNT = { skip: 'Task 6 交接：onMessage 的挂载闸（参照库 :752）要求 setInterface（参照 :527-546，'
-  + 'Task 6 区间）先落地；Task 5c 只带来 L586-769+L803+L807，通道回合在 frame 未挂载时必为无响应（已观测）。' };
+// 挂载闸（参照 :752 → ensureFrame :317 ← setInterface :527-546）：Task 6a 已落地 L371-585（setInterface）
+// 与 L804-806（StellaflixFoliaHost 冻结导出），工装 bootHost 走产品入口 setInterface('folia') 真挂载。
+// 原 SKIP_T6_MOUNT（Task 5c 交付态的诚实 skip 登记）已随闸通摘除；四条用例的断言体一字未改。
 
 // Task 5c 摘 skip 后本条通过（已观测），但如实登记：监听器注册（参照 :807）落地后报文确实进入 onMessage，
 // 却在第一道挂载闸（参照 :752 `!frame`）就 return —— 通道/版本三元闸（参照 :754）尚未被「筛掉而非无人应答」
@@ -50,7 +58,7 @@ test('通道名与版本闸：旧通道报文一律丢弃', async () => {
   assert.equal(host.__messages.length, 0, '版本不等于 1 必须被丢弃');
 });
 
-test('握手：首次合法请求把挂载点标 ready 并回 getState', SKIP_T6_MOUNT, async () => {
+test('握手：首次合法请求把挂载点标 ready 并回 getState', async () => {
   const host = bootHost();
   await Promise.resolve();
   host.__deliver({ channel: 'stellaflix-folia', version: 1, type: 'request', id: 'r1', method: 'getState', params: {} });
@@ -64,13 +72,13 @@ test('握手：首次合法请求把挂载点标 ready 并回 getState', SKIP_T6
   assert.equal(host.__elements['folia-interface'].hidden, false, '首次请求前 iframe 必须先挂载');
 });
 
-test('时间单位一律秒：position/duration 不得是毫秒量级', SKIP_T6_MOUNT, async () => {
+test('时间单位一律秒：position/duration 不得是毫秒量级', async () => {
   const host = bootHost({ audio: { currentTime: 42.5, duration: 180.25 } });
   const res = await call(host, 'getState');
   assert.ok(res.position < 1000 && res.duration < 1000, '秒口径：' + JSON.stringify([res.position, res.duration]));
 });
 
-test('listTracks 分页：limit 默认 100、钳 1-1000，返回投影而非 live 对象', SKIP_T6_MOUNT, async () => {
+test('listTracks 分页：limit 默认 100、钳 1-1000，返回投影而非 live 对象', async () => {
   const host = bootHost({ songs: 1500 });
   const page = await call(host, 'listTracks', {});
   assert.equal(page.items.length, 100);
@@ -85,11 +93,33 @@ test('listTracks 分页：limit 默认 100、钳 1-1000，返回投影而非 liv
 
 // D4 冒烟（Task 5c 只加这一条，真不变量套件归 Task 5d）：getQueue 与 listTracks 两条 case（参照 :622 / :605）
 // 共用 pageTracks（参照 :202）投影，投影键集必须逐一致。与用例 2-4 同一道挂载闸，先 skip。
-test('冒烟：getQueue 投影键集与 listTracks 一致', SKIP_T6_MOUNT, async () => {
+test('冒烟：getQueue 投影键集与 listTracks 一致', async () => {
   const host = bootHost({ songs: 5 });
   const queue = await call(host, 'getQueue', {});
   const tracks = await call(host, 'listTracks', {});
   assert.ok(queue.items.length > 0 && tracks.items.length > 0, '前置：两侧都得有投影项');
   assert.deepEqual(Object.keys(queue.items[0]).sort(), Object.keys(tracks.items[0]).sort(),
     'getQueue 与 listTracks 的投影键集必须一致（同一 pageTracks/projectTrack）');
+});
+
+// D4（Task 5c 移交，参照库 L745-747 + setInterface L527-546）：switchInterface 的两态契约。
+// 改名后只有 'folia'/'stellaflix' 两个合法值（参照原形 'mineradio' 必须被拒），
+// 且切到 'folia' 必须走真挂载：document.body 挂上 folia-interface-active、挂载点摘掉 hidden。
+test('switchInterface 契约：只认 folia/stellaflix，其余一律 INVALID_INTERFACE，切 folia 必须真挂载', async () => {
+  const host = bootHost();
+  await Promise.resolve();
+  assert.ok(!host.__mountError, '前置：bootHost 挂载不得报错：' + (host.__mountError && host.__mountError.message));
+  const off = await call(host, 'switchInterface', { mode: 'stellaflix' });
+  assert.equal(off.interface, 'stellaflix', 'getState.interface 必须跟随切换（参照 :145 三目）');
+  assert.equal(host.__elements['folia-interface'].hidden, true, '切走必须把挂载点藏回');
+  const on = await call(host, 'switchInterface', { mode: 'folia' });
+  assert.equal(on.interface, 'folia');
+  assert.equal(host.__elements['folia-interface'].hidden, false, '挂载点必须停止 hidden（参照 :535 mount.hidden=!active）');
+  assert.ok(host.document.body.classList.contains('folia-interface-active'),
+    'document.body 必须挂上 folia-interface-active（参照 :532 classList.toggle）');
+  for (const bad of ['mineradio', 'Folia', '', 'folia ', 'stellaflix ', null, undefined, 1]) {
+    const err = await call(host, 'switchInterface', { mode: bad }).then(() => null, (e) => e);
+    assert.ok(err, '非法 mode ' + JSON.stringify(bad) + ' 必须被拒');
+    assert.equal(err.code, 'INVALID_INTERFACE', '非法 mode ' + JSON.stringify(bad) + ' 的错码必须是 INVALID_INTERFACE（参照 :746）');
+  }
 });

@@ -2,8 +2,8 @@
  * 12-folia/01-folia-host.js — Folia 本地播放器宿主桥接（SPEC §5–§7）。
  * 1:1 移植自参照库 2.5.1 public/folia-host.js L1-882，分四段落地：
  *   Task4 = L1-370（通道/投影/分页/封面 lease/挂载与按钮）
- *   Task5 = L586-769（handle() 30 个 case + onMessage 闸，含其闭合括号 L769）+ L803 + L807（isFoliaInterfaceActive 覆盖与 message 监听器注册）
- *   Task6 = L371-585 + L770-806 + L808-882（chrome 自动隐藏、tick/audioTick、setInterface、冻结产品导出 L804-806、storage 镜像、nav 折叠）
+ *   Task5 = L586-769（handle() 30 个 case + onMessage 闸，含其闭合括号 L769）+ L803 + L807（isFoliaInterfaceActive 覆盖与 message 监听器注册；段表中这两行按物理连续归入尾段）
+ *   Task6 = L371-585 + L770-881（chrome 自动隐藏、injectBarStyle、attachFrameActivity、tick/audioTick、setInterface、stopTimers、observeMutation、冻结产品导出 L804-806、storage 镜像、play/pause 监听、nav 折叠、语言刷新、全屏联动、MODE_KEY 恢复、beforeunload；参照库 L882 `})(window);` 即本文件尾部追加的 `})();`）
  * 三处受控偏离：global.→window.、品牌字面量改名、librarySongs 走 getFoliaLocalLibrarySongs()（本仓无该全局声明）。
  */
 /* The isolated Folia local-player component shares Stellaflix's library and audio output. */
@@ -378,6 +378,221 @@
   // top edge or the bottom band (or touching a control) brings the relevant one back. Dragging or
   // hovering a control holds it open. Torn down when Folia is left. Same-origin iframe is driven
   // via a body class + an injected stylesheet, so React re-renders never fight it.
+  var CHROME_HIDE_DELAY = 2500, BAR_HIDE_DELAY = 2500, TOP_BAND = 96, BOTTOM_BAND = 170;
+  var chromeHideTimer = 0, barHideTimer = 0, topHideTimer = 0;
+  var chromeHoverLock = false, barLock = false, barDragging = false, barFocused = false, barZone = false, topLock = false, topZone = false, chromeZone = false;
+  var chromeListening = false, frameActivityDoc = null;
+  function setChromeHidden(h) { document.body.classList.toggle('folia-chrome-hidden', !!h); }
+  function setBarHidden(h) { if (frameActivityDoc && frameActivityDoc.body) frameActivityDoc.body.classList.toggle('stellaflix-bar-hidden', !!h); }
+  function scheduleChromeHide() {
+    if (chromeHideTimer) { window.clearTimeout(chromeHideTimer); chromeHideTimer = 0; }
+    if (!isImmersive() || chromeHoverLock) return;
+    chromeHideTimer = window.setTimeout(function () { chromeHideTimer = 0; if (isImmersive() && !chromeHoverLock) setChromeHidden(true); }, CHROME_HIDE_DELAY);
+  }
+  function revealChrome(persist) {
+    setChromeHidden(false);
+    if (persist) { if (chromeHideTimer) { window.clearTimeout(chromeHideTimer); chromeHideTimer = 0; } }
+    else scheduleChromeHide();
+  }
+  function scheduleBarHide() {
+    if (barHideTimer) { window.clearTimeout(barHideTimer); barHideTimer = 0; }
+    if (!active || barLock || barDragging || barFocused) return;
+    barHideTimer = window.setTimeout(function () { barHideTimer = 0; if (active && !barLock && !barDragging && !barFocused) setBarHidden(true); }, BAR_HIDE_DELAY);
+  }
+  function revealBar(persist) {
+    setBarHidden(false);
+    if (persist) { if (barHideTimer) { window.clearTimeout(barHideTimer); barHideTimer = 0; } }
+    else scheduleBarHide();
+  }
+  // Fullscreen Folia renders its top nav (.local-header) inside the iframe; auto-hide it too.
+  function setTopHidden(h) { if (frameActivityDoc && frameActivityDoc.body) frameActivityDoc.body.classList.toggle('stellaflix-topnav-hidden', !!h); }
+  function scheduleTopHide() {
+    if (topHideTimer) { window.clearTimeout(topHideTimer); topHideTimer = 0; }
+    if (!active || topLock) return;
+    topHideTimer = window.setTimeout(function () { topHideTimer = 0; if (active && !topLock) setTopHidden(true); }, CHROME_HIDE_DELAY);
+  }
+  function revealTop(persist) {
+    setTopHidden(false);
+    if (persist) { if (topHideTimer) { window.clearTimeout(topHideTimer); topHideTimer = 0; } }
+    else scheduleTopHide();
+  }
+  function onHostPointerMove(e) {
+    if (!isImmersive()) return;
+    var y = (e && typeof e.clientY === 'number') ? e.clientY : 0;
+    if (y <= TOP_BAND) { chromeZone = true; revealChrome(false); }
+    else if (chromeZone) { chromeZone = false; scheduleChromeHide(); }
+  }
+  function onChromeHoverEnter() { chromeHoverLock = true; revealChrome(true); }
+  function onChromeHoverLeave() { chromeHoverLock = false; scheduleChromeHide(); }
+  function onFramePointerMove(e) {
+    if (!active) return;
+    var doc = frameActivityDoc && frameActivityDoc.documentElement;
+    var h = doc ? doc.clientHeight : 0, y = e.clientY;
+    var closest = (e.target && e.target.closest) ? e.target.closest.bind(e.target) : function () { return null; };
+    // top: host titlebar (windowed) + Folia header (fullscreen)
+    var overTop = !!closest('.local-header');
+    topLock = overTop;
+    if (overTop || y <= TOP_BAND) { topZone = true; revealChrome(false); revealTop(false); }
+    else if (topZone) { topZone = false; scheduleChromeHide(); scheduleTopHide(); }
+    // bottom: Folia player bar
+    var overBar = !!closest('.local-controls');
+    barLock = overBar;
+    if (overBar || (h && y >= h - BOTTOM_BAND)) { barZone = true; revealBar(false); }
+    else if (barZone) { barZone = false; scheduleBarHide(); }
+  }
+  function onFramePointerDown(e) {
+    if (e.pointerType === 'touch') { revealChrome(false); revealTop(false); revealBar(false); }
+    if (e.target && e.target.closest && e.target.closest('.local-controls')) { barDragging = e.target.tagName !== 'SELECT'; revealBar(true); }
+  }
+  function onFramePointerUp() { if (barDragging) { barDragging = false; scheduleBarHide(); } }
+  function onFrameFocusIn(e) {
+    if (e.target && e.target.closest && e.target.closest('.local-controls')) { barFocused = true; revealBar(true); }
+  }
+  function onFrameFocusOut(e) {
+    if (!barFocused) return;
+    barFocused = !!(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('.local-controls'));
+    if (!barFocused) scheduleBarHide();
+  }
+  function injectBarStyle(doc) {
+    if (!doc || !doc.head || doc.getElementById('stellaflix-immersive-bar-style')) return;
+    var style = doc.createElement('style');
+    style.id = 'stellaflix-immersive-bar-style';
+    style.textContent = '.local-controls{transition:background .3s ease,border-color .3s ease,box-shadow .3s ease,backdrop-filter .3s ease,-webkit-backdrop-filter .3s ease,padding .3s ease!important}'
+      + '.local-transport{overflow:hidden;max-height:80px;transition:opacity .3s cubic-bezier(.22,1,.36,1),max-height .34s cubic-bezier(.22,1,.36,1),margin-top .3s cubic-bezier(.22,1,.36,1)!important}'
+      + 'body.stellaflix-bar-hidden .local-controls{background:transparent!important;border-color:transparent!important;box-shadow:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;padding-top:4px!important;padding-bottom:4px!important}'
+      + 'body.stellaflix-bar-hidden .local-transport{opacity:0!important;max-height:0!important;margin-top:0!important;pointer-events:none!important}'
+      + '.local-header{transition:opacity .3s cubic-bezier(.22,1,.36,1),transform .3s cubic-bezier(.22,1,.36,1)!important}'
+      + 'body.stellaflix-topnav-hidden .local-header{opacity:0!important;transform:translateY(-16px)!important;pointer-events:none!important}'
+      + 'button[aria-label="沉浸播放"]{display:none!important}'
+      + '@media(prefers-reduced-motion:reduce){.local-controls,.local-transport{transition-duration:.15s!important}}';
+    doc.head.appendChild(style);
+  }
+  function attachFrameActivity() {
+    if (!frame) return;
+    var doc;
+    try { doc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document); } catch (_e) { return; }
+    if (!doc || doc === frameActivityDoc) return;
+    detachFrameActivity();
+    frameActivityDoc = doc;
+    injectBarStyle(doc);
+    doc.addEventListener('pointermove', onFramePointerMove, true);
+    doc.addEventListener('pointerdown', onFramePointerDown, true);
+    doc.addEventListener('pointerup', onFramePointerUp, true);
+    doc.addEventListener('focusin', onFrameFocusIn, true);
+    doc.addEventListener('focusout', onFrameFocusOut, true);
+    if (active) { scheduleBarHide(); scheduleTopHide(); }
+  }
+  function detachFrameActivity() {
+    if (barHideTimer) { window.clearTimeout(barHideTimer); barHideTimer = 0; }
+    if (topHideTimer) { window.clearTimeout(topHideTimer); topHideTimer = 0; }
+    barLock = barDragging = barFocused = barZone = topLock = topZone = false;
+    if (!frameActivityDoc) return;
+    try {
+      setBarHidden(false); setTopHidden(false);
+      frameActivityDoc.removeEventListener('pointermove', onFramePointerMove, true);
+      frameActivityDoc.removeEventListener('pointerdown', onFramePointerDown, true);
+      frameActivityDoc.removeEventListener('pointerup', onFramePointerUp, true);
+      frameActivityDoc.removeEventListener('focusin', onFrameFocusIn, true);
+      frameActivityDoc.removeEventListener('focusout', onFrameFocusOut, true);
+    } catch (_e) {}
+    frameActivityDoc = null;
+  }
+  function chromeHoverTargets() {
+    return Array.prototype.slice.call(document.querySelectorAll(
+      '.desktop-drag-region,.desktop-window-controls,#top-right,#folia-floating-switch,#folia-floating-import,#fullscreen-diy-zone'));
+  }
+  function startChromeAutoHide() {
+    var fresh = !chromeListening;
+    if (fresh) {
+      chromeListening = true;
+      if (document.addEventListener) { document.addEventListener('mousemove', onHostPointerMove, true); document.addEventListener('pointerdown', onHostPointerMove, true); }
+      chromeHoverTargets().forEach(function (el) {
+        el.addEventListener('mouseenter', onChromeHoverEnter);
+        el.addEventListener('mouseleave', onChromeHoverLeave);
+        el.addEventListener('focusin', onChromeHoverEnter);
+        el.addEventListener('focusout', onChromeHoverLeave);
+      });
+    }
+    attachFrameActivity();
+    if (fresh) { chromeHoverLock = false; revealChrome(false); }
+    if (active) scheduleBarHide();
+  }
+  function stopChromeAutoHide() {
+    if (chromeHideTimer) { window.clearTimeout(chromeHideTimer); chromeHideTimer = 0; }
+    chromeHoverLock = false; chromeZone = false; setChromeHidden(false);
+    detachFrameActivity();
+    if (!chromeListening) return;
+    chromeListening = false;
+    if (document.removeEventListener) { document.removeEventListener('mousemove', onHostPointerMove, true); document.removeEventListener('pointerdown', onHostPointerMove, true); }
+    chromeHoverTargets().forEach(function (el) {
+      el.removeEventListener('mouseenter', onChromeHoverEnter);
+      el.removeEventListener('mouseleave', onChromeHoverLeave);
+      el.removeEventListener('focusin', onChromeHoverEnter);
+      el.removeEventListener('focusout', onChromeHoverLeave);
+    });
+  }
+  function isDesktopFullscreen() { var b = document.body; return !!(b && b.classList && b.classList.contains && b.classList.contains('desktop-fullscreen')) || !!document.fullscreenElement; }
+  function isImmersive() { return active || isDesktopFullscreen(); }
+  function syncImmersiveController() { if (isImmersive()) startChromeAutoHide(); else stopChromeAutoHide(); }
+  function setInterface(mode) {
+    var next = mode === 'folia';
+    if (next) ensureFrame();
+    if (active === next) return getState();
+    active = next;
+    document.body.classList.toggle('folia-interface-active', active);
+    document.body.classList.remove('cursor-hidden');
+    var mount = document.getElementById('folia-interface');
+    if (mount) { mount.hidden = !active; mount.setAttribute('aria-hidden', String(!active)); }
+    setOriginalVisualsVisible(!active); updateButtons();
+    if (active) startChromeAutoHide(); else syncImmersiveController();
+    try {
+      if (typeof window.setPersistentLocalStorageItem === 'function') window.setPersistentLocalStorageItem(MODE_KEY, active ? 'folia' : 'stellaflix');
+      else window.localStorage.setItem(MODE_KEY, active ? 'folia' : 'stellaflix');
+    } catch (_error) {}
+    event('visibility', { active: active }); stopTimers();
+    if (!active) trackPageIndexes = new WeakMap();
+    if (active) { tick(); audioTick(); if (frame) frame.focus(); }
+    return getState();
+  }
+  function stopTimers() {
+    if (tickTimer) window.clearTimeout(tickTimer);
+    if (audioTimer) window.clearTimeout(audioTimer);
+    tickTimer = 0; audioTimer = 0;
+  }
+  function tick() {
+    tickTimer = 0; if (!active) return;
+    try {
+      syncRevisions(); var now = Date.now();
+      if (ready) {
+        if (queueRevision !== sentQueueRevision) { sentQueueRevision = queueRevision; event('queueChanged', { revision: queueRevision }); }
+        if (libraryRevision !== sentLibraryRevision && now - lastLibraryAt >= 900) {
+          sentLibraryRevision = libraryRevision; lastLibraryAt = now; event('libraryChanged', { revision: libraryRevision });
+        }
+        if (now - lastLyricsAt >= 700) {
+          lastLyricsAt = now; var signature = lyricsSignature();
+          if (signature !== lastLyricsSignature) { lastLyricsSignature = signature; lyricsRevision++; event('lyrics', getLyrics()); }
+        }
+        event('state', getState());
+      }
+      if (window.wallpaperBoardEffect && window.wallpaperBoardEffect.setPaused) window.wallpaperBoardEffect.setPaused(true);
+    } catch (error) { console.warn('[FoliaHost]', error); }
+    tickTimer = window.setTimeout(tick, document.hidden ? 1000 : 200);
+  }
+  function audioTick() {
+    audioTimer = 0; if (!active) return;
+    var media = window.audio, playing = !!(media && !media.paused && !media.ended), analyser = window.analyser;
+    if (ready && analyser && !document.hidden) {
+      try {
+        if (!audioFrequency || audioFrequency.length !== analyser.frequencyBinCount) {
+          audioFrequency = new Uint8Array(analyser.frequencyBinCount);
+        }
+        analyser.getByteFrequencyData(audioFrequency);
+        event('audio', { frequency: audioFrequency,
+          sampleRate: window.audioCtx ? window.audioCtx.sampleRate : 44100, fftSize: analyser.fftSize });
+      } catch (_error) {}
+    }
+    audioTimer = window.setTimeout(audioTick, playing && !document.hidden ? 33 : 250);
+  }
   function editablePlaylist(id) {
     if (typeof id !== 'string' || id.indexOf('local-playlist:') !== 0 || !call('localPlaylistById', id)) fail('PLAYLIST_READ_ONLY', '只能编辑自建歌单');
     return id;
@@ -562,6 +777,116 @@
       post({ type: 'response', id: data.id, ok: false, error: { code: error.code || 'HOST_ERROR', message: uiText(error.message || '播放器操作失败') } });
     } finally { inFlight.delete(data.id); }
   }
+  function observeMutation(name, kind) {
+    var original = window[name]; if (typeof original !== 'function') return;
+    window[name] = function () {
+      if (kind === 'asset-cache') {
+        var song = arguments[0];
+        if (!song || song.type !== 'local' || !frame || !ready) return original.apply(this, arguments);
+        var nameBefore = song.name, artistBefore = song.artist, albumBefore = song.album;
+        var albumArtistBefore = song.albumArtist, durationBefore = song.duration, formatBefore = song.localFormat;
+        var thumbBefore = song.localCoverThumbDataUrl, coverBefore = song.localCoverDataUrl;
+        var coverFileBefore = song.localCoverFile, coverUrlBefore = song.localCoverObjectUrl;
+        var changed = original.apply(this, arguments);
+        if (changed) {
+          var searchableChanged = nameBefore !== song.name || artistBefore !== song.artist || albumBefore !== song.album;
+          if (searchableChanged || albumArtistBefore !== song.albumArtist || durationBefore !== song.duration
+            || formatBefore !== song.localFormat || thumbBefore !== song.localCoverThumbDataUrl
+            || coverBefore !== song.localCoverDataUrl || coverFileBefore !== song.localCoverFile
+            || coverUrlBefore !== song.localCoverObjectUrl) queueTrackChange(song, searchableChanged);
+        }
+        return changed;
+      }
+      var result = original.apply(this, arguments);
+      if (kind === 'queue') queueRevision++;
+      else if (kind === 'lyrics') { lastLyricsAt = 0; lastLyricsSignature = ''; }
+      else if (kind === 'track-metadata') queueTrackChange(arguments[0], arguments[2] !== false);
+      else if (kind === 'track-cover') {
+        if (arguments[1] === 'local-cover-prefetch') queueTrackChange(arguments[0], false);
+      }
+      else if (kind === 'custom-cover') queueTrackChange(currentSong(), false);
+      else if (kind === 'favorites') { favoritesRevision++; libraryRevision++; playlistMembership.clear(); }
+      else { libraryRevision++; playlistMembership.clear(); }
+      return result;
+    };
+  }
   window.isFoliaInterfaceActive = function () { return active; };
+  window.StellaflixFoliaHost = Object.freeze({
+    setInterface: setInterface, getState: getState, noteTrackChanged: queueTrackChange, version: VERSION
+  });
   window.addEventListener('message', onMessage);
+  // Same-origin child preferences use the host's desktop backup, including across port changes.
+  window.addEventListener('storage', function (change) {
+    if (!['stellaflix-folia-local-visuals-v1', 'stellaflix-folia-local-lattice-v1'].includes(change.key)
+      || change.storageArea !== window.localStorage) return;
+    var patch = {}; patch[change.key] = change.newValue;
+    call('backupPersistentUiState', patch);
+  });
+  document.addEventListener('play', function (event) { pauseBackgroundVideo(event.target); }, true);
+  document.querySelectorAll('[data-folia-switch]').forEach(function (button) {
+    button.addEventListener('click', function () { setInterface(active ? 'stellaflix' : 'folia'); });
+  });
+  document.querySelectorAll('[data-folia-import]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      handle('importFiles', {}).catch(function (error) { if (typeof window.showToast === 'function') window.showToast(error.message); });
+    });
+  });
+  // Collapse/expand the centred Folia nav from a toggle placed left of the Stellaflix switch.
+  var NAV_COLLAPSE_KEY = 'stellaflix-folia-nav-collapsed';
+  function setFoliaNavCollapsed(collapsed, persist) {
+    document.body.classList.toggle('folia-nav-collapsed', !!collapsed);
+    var btn = document.getElementById('folia-expand-proxy');
+    if (btn) { btn.title = uiText(collapsed ? '展开导航' : '收起导航'); btn.setAttribute('aria-label', btn.title); btn.setAttribute('aria-pressed', String(!!collapsed)); }
+    if (persist) { try { window.localStorage.setItem(NAV_COLLAPSE_KEY, collapsed ? '1' : '0'); } catch (_e) {} }
+  }
+  window.refreshFoliaUiLanguage = function () {
+    updateButtons();
+    setFoliaNavCollapsed(document.body.classList.contains('folia-nav-collapsed'), false);
+    if (frame) frame.title = uiText('Folia 本地播放器');
+    var status = document.getElementById('folia-load-status');
+    if (status) status.textContent = uiText(status.textContent);
+    if (ready) event('state', getState());
+  };
+  var foliaNavToggle = document.getElementById('folia-expand-proxy');
+  if (foliaNavToggle) {
+    foliaNavToggle.addEventListener('click', function () {
+      setFoliaNavCollapsed(!document.body.classList.contains('folia-nav-collapsed'), true);
+    });
+    try { if (window.localStorage.getItem(NAV_COLLAPSE_KEY) === '1') setFoliaNavCollapsed(true, false); } catch (_e) {}
+  }
+  // Keep the idle auto-hide running in fullscreen for the Stellaflix view too (not only Folia).
+  (function () {
+    var wasFullscreen = isDesktopFullscreen();
+    try {
+      new MutationObserver(function () {
+        var now = isDesktopFullscreen();
+        if (now !== wasFullscreen) { wasFullscreen = now; syncImmersiveController(); }
+      }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    } catch (_e) {}
+    if (document.addEventListener) document.addEventListener('fullscreenchange', syncImmersiveController);
+    syncImmersiveController();
+  })();
+  ['writeLocalPlaylists', 'invalidateLocalPlaylistSongLookup'].forEach(function (name) { observeMutation(name, 'library'); });
+  observeMutation('refreshLocalMetadataUi', 'track-metadata');
+  observeMutation('scheduleLocalAssetUiRefresh', 'track-cover');
+  observeMutation('applyLocalAssetCacheToSong', 'asset-cache');
+  observeMutation('setCustomCoverForCurrent', 'custom-cover');
+  observeMutation('clearCustomCoverForCurrent', 'custom-cover');
+  observeMutation('writeSpecialLikedSongRefs', 'favorites');
+  observeMutation('markQueueContentChanged', 'queue'); observeMutation('applyLyricsState', 'lyrics'); window.refreshFoliaUiLanguage();
+  if (window.StellaflixSonicWorkshop) {
+    var workshopPresetChanged = window.StellaflixSonicWorkshop.onPresetChange;
+    window.StellaflixSonicWorkshop.onPresetChange = function () {
+      if (active) { window.StellaflixSonicWorkshop.clear(); return; }
+      return workshopPresetChanged.apply(this, arguments);
+    };
+  }
+  try { if (window.localStorage.getItem(MODE_KEY) === 'folia') setInterface('folia'); } catch (error) { console.warn('[FoliaHostRestore]', error); }
+  finally { if (document.documentElement) document.documentElement.classList.remove('folia-mode-preload'); }
+  window.addEventListener('beforeunload', function () {
+    stopTimers(); stopChromeAutoHide(); if (loadTimer) window.clearTimeout(loadTimer);
+    if (trackChangeTimer) window.clearTimeout(trackChangeTimer);
+    pendingTrackChanges.clear();
+    coverTransfers.forEach(function (entry) { window.URL.revokeObjectURL(entry.url); }); coverTransfers.clear();
+  });
 })();
