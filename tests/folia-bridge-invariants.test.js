@@ -369,6 +369,60 @@ test('五曲目经桥接重排：落盘与读回逐位相等（03b 的整体保�
   store.replaceSongs = originalReplace;
 });
 
+// 评审 BL-1（Task 5f）：整体保序替换把「本地曲池解析不到的成员」换成占位对象落盘 ——
+// 名字/封面/时长全丢、path 还被小写归一改了身份，persist 成功后不可回退。
+// 本条走的是产品面：切到该歌单（lookup 才含池外成员，localPlaylistSongs→resolveSongs 对非 localKey
+// 条目原样保留），再让桥端按新顺序回灌。修好前这条必红，且红在「幽灵曲字段丢失」而不是端口/形状上。
+test('歌单里的池外成员按新顺序回灌后字段必须原样保留（不得被壳覆写）', async () => {
+  const host = bootHost({ songs: 3, realStore: true });
+  const store = host.localPlaylistStore;
+  const created = await call(host, 'createPlaylist', { name: '池外' });
+  const storeId = created.id.replace(/^local-playlist:/, '');
+
+  // ghost：本地文件、元数据齐全，但此刻不在曲池里（未扫到 / 文件移走）；21:36-37 按 path 认人。
+  const ghost = { type: 'local', localFilePathAbsolute: 'D:/Music/Ghost.flac', name: '幽灵曲', artist: '某人', duration: 213, cover: 'ghost.jpg' };
+  store.addSong(storeId, ghost);
+  store.addSong(storeId, host.__songs[0]);
+
+  await call(host, 'switchPlaylist', { playlistId: created.id });
+  const result = await call(host, 'setPlaylistTracks', {
+    playlistId: created.id,
+    trackIds: ['local-path:d:/music/ghost.flac', 'song-1'],
+  });
+  assert.equal(result.ok, true, '重排本身该成功');
+
+  const stored = Array.from(store.get(storeId).songs);
+  const kept = stored.find((song) => String(song.localFilePathAbsolute) === ghost.localFilePathAbsolute);
+  assert.ok(kept, '池外成员必须还是原对象（不得写成 {localFilePathAbsolute} 壳）');
+  assert.equal(kept.name, '幽灵曲', '名字不能丢');
+  assert.equal(kept.artist, '某人');
+  assert.equal(kept.duration, 213, '时长不能丢');
+  assert.equal(kept.cover, 'ghost.jpg', '封面不能丢');
+  assert.deepEqual(stored.map((song) => String(song.name)), ['幽灵曲', 'Track 1'], '整套成员都是完整对象');
+});
+
+// 评审 MA-3（Task 5f）：store 入口的 {ok:false,error} 过去被 try{}catch{} 吞掉，
+// 盘上没写成、桥端却收到 ok:true + count（用户以为存了）。本条把「如实回错」钉住。
+test('store 写入被拒时桥端如实收到失败码，不再假报 ok:true', async () => {
+  const host = bootHost({ songs: 3, realStore: true });
+  const store = host.localPlaylistStore;
+  const created = await call(host, 'createPlaylist', { name: '拒写' });
+  const storeId = created.id.replace(/^local-playlist:/, '');
+  store.addSong(storeId, host.__songs[0]);
+
+  const original = store.replaceSongs;
+  store.replaceSongs = () => ({ ok: false, error: 'PLAYLIST_LIMIT_REACHED', message: '单个歌单最多 1000 首歌曲' });
+  try {
+    const error = await expectError(host, 'setPlaylistTracks', {
+      playlistId: created.id,
+      trackIds: ['song-1', 'song-2'],
+    });
+    assert.equal(error.code, 'PLAYLIST_LIMIT_REACHED', '拒绝原因要原样上抛给桥端');
+  } finally {
+    store.replaceSongs = original;
+  }
+});
+
 // Task 2 那枚 `.sort()` 掩盖的正是这里：diff 写回（store 不带 replaceSongs 时）只保成员不保顺序。
 // 本条把「缺入口 → 顺序反了」如实钉住，作为保序入口存在理由的常驻证据（不是待修的红）。
 function makeLegacyStore() {

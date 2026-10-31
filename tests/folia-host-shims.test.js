@@ -151,8 +151,12 @@ test('歌单 shim 走 localPlaylistStore 往返（rename/remove/lookup/save）',
   assert.deepEqual(globalThis.__renamed, ['local-playlist:1', '新名']);
   ctx.deleteLocalPlaylist('local-playlist:1');
   assert.equal(globalThis.__removed, 'local-playlist:1');
+  // MI-4（Task 5f）：落盘只在「真的写过」时补一次。这一档 store 连 addSong/removeSong 都没有，
+  // 未知歌单 id 又取不到活对象 —— 一个字节都没动，就不该反过来空盖一遍全盘。
+  // 真实写回后的落盘由下面 I5 两档（replaceSongs / diff）各自断言。
+  const savedBefore = globalThis.__saved || 0;
   ctx.writeLocalPlaylists([{ id: 'local-playlist:9', name: 'x', songs: [] }]);
-  assert.ok(globalThis.__saved >= 1, 'writeLocalPlaylists 必须落盘');
+  assert.equal(globalThis.__saved || 0, savedBefore, '无写入口 + 未知歌单 → 一笔未写，不得空落盘');
 });
 
 test('special-liked 与 library 两个内置集合在 localPlaylistSongs 里有定义', () => {
@@ -218,6 +222,9 @@ test('I5 writeLocalPlaylists 保序写回：store 带 replaceSongs 时按 refs �
   const playlists = [{ id: 'pl-9', name: 't', songs: [{ localKey: 'k1' }, { localKey: 'k2' }] }];
   const findById = (id) => playlists.find(pl => pl.id === String(id)) || null;
   const deps = baseDeps();
+  // Task 5f（BL-1）后写回只认「曲池里的活对象」或「该歌单已存成员」，解析不到就整笔拒写。
+  // 目标 refs 里的 k5 是新加歌，必须真的在本地曲池里（参照真机：加歌入口给的就是池内曲目）。
+  deps.getLocalLibraryTracks = () => libTracks().concat([{ localKey: 'k5', specialLikedSongKey: 'local-key:k5', title: 'E' }]);
   deps.localPlaylistStore = {
     list: () => playlists.slice(),
     get: findById,
@@ -264,6 +271,8 @@ test('I5 writeLocalPlaylists 降级档：store 不带 replaceSongs 时退回 dif
   const playlists = [{ id: 'pl-9', name: 't', songs: [{ localKey: 'k1' }, { localKey: 'k2' }] }];
   const findById = (id) => playlists.find(pl => pl.id === String(id)) || null;
   const deps = baseDeps();
+  // 同上（Task 5f BL-1）：新增成员必须来自本地曲池，否则解析不到 → 整笔拒写。
+  deps.getLocalLibraryTracks = () => libTracks().concat([{ localKey: 'k5', specialLikedSongKey: 'local-key:k5', title: 'E' }]);
   deps.localPlaylistStore = {
     list: () => playlists.slice(),
     get: findById,
@@ -285,6 +294,77 @@ test('I5 writeLocalPlaylists 降级档：store 不带 replaceSongs 时退回 dif
   // 桥端可观测的同一条不变量见 tests/folia-bridge-invariants.test.js「五曲目经桥接重排」。
   assert.deepEqual(findById('pl-9').songs.map(s => s.localKey), ['k5', 'k2']);
   assert.ok(calls.saved >= 1, 'diff 完成后必须 save 落盘');
+});
+
+test('I5 writeLocalPlaylists 拒写档：目标成员两处都解析不到（不在曲池、也不在该单已存成员）→ 整笔不写、带 code 上抛（BL-1/MA-3，Task 5f）', () => {
+  const calls = { added: [], removed: [], replaced: [], saved: 0 };
+  const playlists = [{ id: 'pl-9', name: 't', songs: [{ localKey: 'k1' }, { localKey: 'k2' }] }];
+  const findById = (id) => playlists.find(pl => pl.id === String(id)) || null;
+  const deps = baseDeps();
+  deps.localPlaylistStore = {
+    list: () => playlists.slice(),
+    get: findById,
+    songRef: (song) => (song && song.localKey ? 'lk:' + song.localKey : ''),
+    replaceSongs: (id, list) => { calls.replaced.push([id, (list || []).map(s => s && s.localKey)]); return { ok: true, replaced: true }; },
+    addSong: (id, song) => { calls.added.push([id, song.localKey]); return { ok: true, added: 1 }; },
+    removeSong: (id, ref) => { calls.removed.push([id, String(ref)]); return { ok: true }; },
+    save: () => { calls.saved += 1; return true; },
+  };
+  const ctx = boot(deps);
+  const live = ctx.localPlaylistById('pl-9');
+  assert.ok(live, '前置：活对象可达');
+  // 'ghost' 既不在本地曲池（只有 k1/k2），也不是 pl-9 的已存成员 —— 正是 BL-1 里被造壳覆写的那一类。
+  live.songRefs = ['k2', 'ghost'];
+  assert.throws(() => ctx.writeLocalPlaylists(ctx.readLocalPlaylists()),
+    (err) => err && err.code === 'TRACK_UNRESOLVED',
+    '解析不到身份必须整笔拒写，且 code 要交给桥端（host :777 靠 error.code 映射响应错误码）');
+  assert.deepEqual(calls.replaced, [], '校验发生在落盘之前：不得先改一半再报错');
+  assert.deepEqual(calls.added, [], '拒写档不得逐首 addSong');
+  assert.deepEqual(calls.removed, [], '拒写档不得逐首 removeSong');
+  assert.equal(calls.saved, 0, '一笔未写 → 不空落盘（MI-4）');
+  assert.deepEqual(findById('pl-9').songs.map(s => s.localKey), ['k1', 'k2'], 'store 现场必须原样未动（可回退）');
+});
+
+test('I5 writeLocalPlaylists 池外成员沿用 store 活对象：名字/封面/时长一个都不能丢（BL-1 正解，Task 5f）', () => {
+  const calls = { replaced: [], saved: 0 };
+  // ghost 是「已在本单、但此刻不在本地曲池」的成员（未扫到/已移走/导入的在线歌）——
+  // 完整对象只有 store 手里有，占位壳会把 name/cover/duration 全抹掉且 persist 后不可回退。
+  const ghost = { localKey: 'k3', name: '幽灵曲', artist: '某人', duration: 213, cover: 'ghost.jpg' };
+  const playlists = [{ id: 'pl-9', name: 't', songs: [{ localKey: 'k1' }, ghost, { localKey: 'k2' }] }];
+  const findById = (id) => playlists.find(pl => pl.id === String(id)) || null;
+  const deps = baseDeps();
+  deps.localPlaylistStore = {
+    list: () => playlists.slice(),
+    get: findById,
+    songRef: (song) => (song && song.localKey ? 'lk:' + song.localKey : ''),
+    replaceSongs: (id, list) => {
+      const seen = [];
+      const pl = findById(id);
+      pl.songs = [];
+      (list || []).forEach((song) => {
+        if (!song || !song.localKey || seen.indexOf(song.localKey) >= 0) return;
+        seen.push(song.localKey);
+        pl.songs.push(song);
+        calls.replaced.push(song);
+      });
+      return { ok: true, replaced: true, count: pl.songs.length };
+    },
+    save: () => { calls.saved += 1; return true; },
+  };
+  // 曲池里确实没有 k3 —— 「沿用而非造壳」这条断言的前提靠这一行撑着。
+  deps.getLocalLibraryTracks = () => libTracks();
+  const ctx = boot(deps);
+  const live = ctx.localPlaylistById('pl-9');
+  live.songRefs = ['k2', 'k3']; // 重排：把幽灵曲挪到第二位
+  ctx.writeLocalPlaylists(ctx.readLocalPlaylists());
+
+  assert.deepEqual(calls.replaced.map(s => s.localKey), ['k2', 'k3'], '保序替换仍按目标顺序落盘');
+  const ghostArg = calls.replaced.find(s => s.localKey === 'k3');
+  assert.equal(ghostArg, ghost, '池外成员必须是 store 自己那个活对象（同一身份），不是新造壳');
+  assert.equal(ghostArg.name, '幽灵曲', '名字不得丢');
+  assert.equal(ghostArg.cover, 'ghost.jpg', '封面不得丢');
+  assert.equal(ghostArg.duration, 213, '时长不得丢');
+  assert.deepEqual(findById('pl-9').songs.map(s => s.localKey), ['k2', 'k3'], '落盘后的现场就是目标顺序');
 });
 
 test('normalizeLocalPlaylistKind 裸 id ↔ 前缀形态互认（原 slice 回填是恒等死代码）', () => {
@@ -712,6 +792,9 @@ test('Task 5a createLocalPlaylist：有效名经 localPlaylistStore 往返并回
       if (existing) return { ok: true, created: false, playlist: existing };
       const pl = { id: 'local-pl-' + (playlists.length + 1), name: clean, songs: [] };
       playlists.unshift(pl);
+      // 真实 store 的 create 内部自带 persist()（03b-local-playlist-store.js:163-167，失败还会回滚）：
+      // 建单落盘是 store 自己的责任，Task 5f 的 MI-4 之后桥接侧不再为「没改动」的提交补全盘 save。
+      events.saved += 1;
       return { ok: true, created: true, playlist: pl };
     },
     save: () => { events.saved += 1; return true; },
@@ -724,9 +807,16 @@ test('Task 5a createLocalPlaylist：有效名经 localPlaylistStore 往返并回
   assert.ok(created && typeof created === 'object', '有效名必须回创建（或既有）歌单对象——桥端 projectPlaylist(created) 直接消费');
   assert.equal(created.name, '下班通勤');
   assert.equal(ctx.localPlaylistById(created.id).name, '下班通勤', 'store 往返：按 id 取得同一活对象');
-  assert.ok(events.saved >= 1, '建单后必须 save 落盘');
+  assert.ok(events.saved >= 1, '建单后必须落盘（真实 03b 的 create 自带 persist，这里同形记录）');
   assert.ok(events.rebuild >= 1, '建单后必须刷货架/面板（参照 app.js:22178 尾部 refreshLocalPlaylistSurfaces 同名动作）');
   assert.ok(events.panel.indexOf('local-playlist-create') >= 0, "reason 沿用参照库 local-playlist-create");
+
+  // MI-4（Task 5f）：建单后的那次提交成员没变（新歌单是空的）→ 幂等跳过，不得再空盖一次全盘。
+  // 本档 store 没有 addSong/removeSong/replaceSongs，桥接在这里本来也写不动任何成员。
+  // 「有真实写入时必须补 save」由上面 I5 两档（replaceSongs / diff）各自的 saved >= 1 负责。
+  const savedAfterCreate = events.saved;
+  ctx.writeLocalPlaylists(ctx.readLocalPlaylists());
+  assert.equal(events.saved, savedAfterCreate, '成员与顺序都没变 → 不空落盘');
 
   // 幂等：同名再建回既有对象（truthy），不重复插入——桥端不会因此报 INVALID_NAME。
   const again = ctx.createLocalPlaylist('下班通勤');

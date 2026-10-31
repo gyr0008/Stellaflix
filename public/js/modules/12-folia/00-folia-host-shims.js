@@ -332,14 +332,48 @@
     return null;
   }
 
-  function placeholderSongForKey(key) {
-    var k = String(key == null ? '' : key);
-    if (k.indexOf('local-path:') === 0) return { localFilePathAbsolute: k.slice('local-path:'.length) };
-    if (k.indexOf('local-meta:') === 0) {
-      var parts = k.slice('local-meta:'.length).split('|');
-      return { name: parts[0] || '', artist: parts[1] || '' };
+  // BL-1（Task 5f）：成员解析**只许**用这两个来源，绝不再造占位对象。
+  // 本地曲池只有扫到的文件（04-shelf/13-local-library-engine.js:131 逐根拼接），而用户歌单里合法地
+  // 存在池外成员：导入歌单带来的在线歌（21-local-special-liked.js:40-41 的 `online:` 身份）、
+  // 只按 path/meta 认人的旧条目、以及此刻未扫到或已移走的本地歌。它们的完整对象只在 store 手里，
+  // 一旦被 `{localFilePathAbsolute:'d:/…'}`、`{localKey:'online:…'}` 这类壳覆写，
+  // 名字/封面/时长全丢（path 还被小写归一改掉身份），persist 成功后不可回退。
+  function storedMemberByRefKey(playlist, key) {
+    var list = (playlist && Array.isArray(playlist.songs)) ? playlist.songs : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && entryRefKeys([list[i]])[0] === key) return list[i];
     }
-    return { localKey: storeRefFromKey(k) };
+    return null;
+  }
+
+  // 曲池优先（拿到的是刚扫到的新鲜对象），池外再取 store 自己那份（身份与字段都不动）。
+  function resolveMemberSong(playlist, key) {
+    return findLibrarySongByRefKey(key) || storedMemberByRefKey(playlist, key);
+  }
+
+  // 桥接侧的错误会被 host :777 用 error.code 映射成 response 的错误码，所以这里必须带 code。
+  function playlistWriteError(code, message) {
+    var err = new Error(message);
+    err.code = code;
+    return err;
+  }
+
+  function storeCallFailure(res) {
+    if (res === false) return playlistWriteError('PLAYLIST_WRITE_REJECTED', '本地歌单写入被拒');
+    if (res && typeof res === 'object' && res.ok === false) {
+      return playlistWriteError(String(res.error || 'PLAYLIST_WRITE_REJECTED'), String(res.message || '本地歌单写入被拒'));
+    }
+    return null;
+  }
+
+  function runStoreCall(fn, args) {
+    if (typeof fn !== 'function') return null;
+    var s = store();
+    try {
+      return fn.apply(s, args);
+    } catch (e) {
+      return { ok: false, error: 'PLAYLIST_WRITE_THREW', message: String((e && e.message) || e) };
+    }
   }
 
   // 写回成功后清掉活对象上的临时 songRefs：读路径据此从 songs 重新派生（否则 03b 外部增删后这里会拿旧账）。
@@ -352,9 +386,12 @@
 
   // M1（Task 5e）：真实写入体。所有落盘路径最终都汇到这里，**绝不再回调 window.writeLocalPlaylists**
   //（宿主 wrapper :869 以 original.apply 回调本函数，内部再走 window 会自递归）。
+  // Task 5f 起改成「先整批校验、再落盘」：任一成员解析不到就整笔不写（宁可不改，也不写坏），
+  // store 入口回 {ok:false} 时把错误码如实上抛（桥端会看到失败，不再假报成功）。
   function applyPlaylists(source) {
     var s = store();
     if (!s) return;
+    var plans = [];
     if (Array.isArray(source)) {
       for (var i = 0; i < source.length; i++) {
         var entry = source[i];
@@ -364,51 +401,80 @@
         var desired = entryRefKeys(Array.isArray(entry.songRefs) ? entry.songRefs : entry.songs);
         var current = entryRefKeys(playlist.songs);
         var k;
-        // Task 5d：本仓 store 有「整体保序替换」入口（03b-local-playlist-store.js 的 replaceSongs）时优先走它。
-        // 下面的 diff 写回受 addSong 的 unshift 语义所限，成员能往返、**顺序**不能（Task 2 裁定 parked 的缺口，
-        // 参照库 folia-host.js:726+ 的 setPlaylistTracks 要的正是精确顺序往返）；成员与顺序都已一致时幂等跳过，
-        // 不空盖 updatedAt、不空落盘。store 不带该入口时（裁剪页/别家实现的桩）仍退回 diff，不比原来更坏。
-        if (typeof s.replaceSongs === 'function') {
-          if (sameRefOrder(desired, current)) {
-            clearBridgeRefs(playlist);
-            continue;
-          }
-          var ordered = [];
-          for (k = 0; k < desired.length; k++) {
-            ordered.push(findLibrarySongByRefKey(desired[k]) || placeholderSongForKey(desired[k]));
-          }
-          try {
-            s.replaceSongs(playlist.id, ordered);
-          } catch (e5) {}
+        var found;
+        // 成员与顺序都已一致时幂等跳过：不空盖 updatedAt、不空落盘。
+        if (sameRefOrder(desired, current)) {
           clearBridgeRefs(playlist);
           continue;
         }
-        if (typeof s.removeSong === 'function') {
-          for (k = 0; k < current.length; k++) {
-            if (desired.indexOf(current[k]) < 0) {
-              try {
-                s.removeSong(playlist.id, storeRefFromKey(current[k]));
-              } catch (e2) {}
-            }
-          }
-        }
-        if (typeof s.addSong === 'function') {
+        // Task 5d：本仓 store 有「整体保序替换」入口（03b-local-playlist-store.js 的 replaceSongs）时优先走它。
+        // 下面的 diff 写回受 addSong 的 unshift 语义所限，成员能往返、**顺序**不能（Task 2 裁定 parked 的缺口，
+        // 参照库 folia-host.js:726+ 的 setPlaylistTracks 要的正是精确顺序往返）；store 不带该入口时
+        //（裁剪页/别家实现的桩）仍退回 diff，不比原来更坏。
+        if (typeof s.replaceSongs === 'function') {
+          var ordered = [];
           for (k = 0; k < desired.length; k++) {
-            if (current.indexOf(desired[k]) < 0) {
-              try {
-                s.addSong(playlist.id, findLibrarySongByRefKey(desired[k]) || placeholderSongForKey(desired[k]));
-              } catch (e3) {}
+            found = resolveMemberSong(playlist, desired[k]);
+            if (!found) {
+              throw playlistWriteError('TRACK_UNRESOLVED', '歌曲身份无法解析，歌单未修改：' + desired[k]);
             }
+            ordered.push(found);
           }
+          plans.push({ playlist: playlist, kind: 'replace', ordered: ordered });
+          continue;
         }
-        clearBridgeRefs(playlist);
+        var removes = [];
+        var adds = [];
+        for (k = 0; k < current.length; k++) {
+          if (desired.indexOf(current[k]) < 0) removes.push(current[k]);
+        }
+        for (k = 0; k < desired.length; k++) {
+          if (current.indexOf(desired[k]) >= 0) continue;
+          found = resolveMemberSong(playlist, desired[k]);
+          if (!found) {
+            throw playlistWriteError('TRACK_UNRESOLVED', '歌曲身份无法解析，歌单未修改：' + desired[k]);
+          }
+          adds.push(found);
+        }
+        plans.push({ playlist: playlist, kind: 'diff', removes: removes, adds: adds });
       }
     }
-    if (typeof s.save === 'function') {
+    var wrote = false;
+    var failure = null;
+    for (i = 0; i < plans.length; i++) {
+      var plan = plans[i];
+      if (plan.kind === 'replace') {
+        failure = failure || storeCallFailure(runStoreCall(s.replaceSongs, [plan.playlist.id, plan.ordered]));
+        wrote = true;
+      } else {
+        // diff 档只在入口真的存在时才算「写过」：别家 store 缺 addSong/removeSong 时这里一个字节都没动，
+        // 不该反过来补一次全盘 save。
+        if (typeof s.removeSong === 'function') {
+          for (k = 0; k < plan.removes.length; k++) {
+            // 已经不在单里视作幂等成功（diff 的本意就是「按目标集合抹平」）。
+            var removed = runStoreCall(s.removeSong, [plan.playlist.id, storeRefFromKey(plan.removes[k])]);
+            if (removed && typeof removed === 'object' && removed.error === 'SONG_NOT_IN_PLAYLIST') continue;
+            failure = failure || storeCallFailure(removed);
+          }
+          wrote = wrote || plan.removes.length > 0;
+        }
+        if (typeof s.addSong === 'function') {
+          for (k = 0; k < plan.adds.length; k++) {
+            failure = failure || storeCallFailure(runStoreCall(s.addSong, [plan.playlist.id, plan.adds[k]]));
+          }
+          wrote = wrote || plan.adds.length > 0;
+        }
+      }
+      clearBridgeRefs(plan.playlist);
+    }
+    // MI-4：镜像（userPlaylists）只由 save() 承担，但 store 各入口内部已各自 persist 一次，
+    // 所以这里只在真写过时补一次，幂等跳过的路径不再空盖全盘。
+    if (wrote && typeof s.save === 'function') {
       try {
         s.save();
       } catch (e4) {}
     }
+    if (failure) throw failure;
   }
 
   // 对外入口（window.writeLocalPlaylists = 本函数）：宿主可替换它，替换后只影响「外部调用方」那条路。

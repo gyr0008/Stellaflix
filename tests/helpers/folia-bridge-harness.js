@@ -107,6 +107,43 @@ function makeElements() {
   };
 }
 
+/* ------------------------------------------------- specialLikedKeyTruthTable */
+
+// Task 5f（评审 MI-2）：身份 key 的**唯一口径**。旧工装把 specialLikedSongKey 桩成「裸 localKey」，
+// 于是 `local-path:` / `local-meta:` / `online:` 三个身份分支在测试里根本打不出来 —— 池外成员
+// 被占位对象覆写落盘那条数据销毁（BL-1）正是被这条路掩盖的。
+// 前三个函数逐字复刻 21-local-special-liked.js:12-50；online 身份按 06-track-detail-lyrics-actions.js:1258-1262
+// 的 provider:id 规则取形状（真实实现还要认平台字段，这里只保证「在线成员拿得到 online: 前缀」）。
+const spPath = (song) => String((song && (song.localFilePathAbsolute || song.localPath
+  || (song.localFile && song.localFile.name))) || '').replace(/\\/g, '/').toLowerCase();
+const spIsLocal = (song) => {
+  if (!song) return false;
+  if (song.type === 'local' || song.source === 'local' || song.provider === 'local') return true;
+  return !!(song.localKey || song.localFilePathAbsolute);
+};
+const spAccountStateKey = (song) => {
+  const provider = String((song && (song.provider || song.source)) || '').toLowerCase();
+  const id = String((song && (song.id || song.songId || song.trackId)) || '');
+  return provider && id ? provider + ':' + id : '';
+};
+const spKey = (song) => {
+  if (!song) return '';
+  if (spIsLocal(song)) {
+    if (song.localKey) return 'local-key:' + String(song.localKey);
+    const path = spPath(song);
+    if (path) return 'local-path:' + path;
+    return 'local-meta:' + String(song.name || song.title || '') + '|' + String(song.artist || song.albumArtist || '');
+  }
+  const online = spAccountStateKey(song);
+  return online ? 'online:' + online : '';
+};
+const spRef = (song) => ({
+  key: spKey(song),
+  path: spIsLocal(song) ? spPath(song) : '',
+  name: String((song && (song.name || song.title)) || ''),
+  artist: String((song && (song.artist || song.albumArtist)) || ''),
+});
+
 /* ------------------------------------------------------------ installHostStubs */
 
 // Task 5d：桥接消费的宿主符号里，有一批由本仓 05-playback / platform-playlist-import 提供
@@ -462,14 +499,16 @@ function baseDeps(opts) {
     // revision 稳定 → 适配层按 revision 缓存同一引用（12-folia/00:129-152）。
     getLocalLibraryTracks: () => songs.slice(),
     getLocalLibraryStats: () => ({ ready: true, revision: o.revision === undefined ? 7 : o.revision, rootCount: 1, trackCount: songs.length }),
-    specialLikedSongKey: (song) => (song && song.localKey) || '',
-    // Task 5e（m3）：真实的 specialLikedSongRef 用 specialLikedSongKey 产 `local-key:<localKey>`（21:43-50）；
-    // 桥接 :745 把这批对象原样塞进 list.songRefs，因此**写回侧**必须按规范 key 交付，否则 M3
-    //（裸 key vs local-key: 三空间混用）在工装里永远不可能现形（旧桩两侧同空间，全删全加也看不出）。
-    // 注：specialLikedSongKey 桩保持裸 localKey（trackId/投影 id 的口径），这是同一「混用」的现场复刻 ——
-    // 生产里两者一致（都 canonical），测试里故意只让 ref 侧带前缀，缺陷才能被断言抓住。
-    specialLikedSongRef: (song) => Object.assign({}, refOf(song), {
-      key: song && song.localKey ? 'local-key:' + song.localKey : refOf(song).key,
+    // Task 5f（评审 MI-2）：把 21 的真值表补齐。旧桩只有 localKey 一支，`local-path:`/`local-meta:`/
+    // `online:` 三支在测试里根本产不出来 → 「曲池解析不到的成员」这条分支不可达，
+    // BL-1（池外成员被占位对象覆写落盘、名字/封面/时长全丢）因此一路绿灯。
+    // 带 localKey 的本地歌仍交裸 localKey（投影 id 与既有断言按它，适配层 canonicalRefKey 会归一）；
+    // 其余身份一律走 spKey（与 21-local-special-liked.js:32-42 同口径）。
+    specialLikedSongKey: (song) => ((song && song.localKey) ? String(song.localKey) : spKey(song)),
+    // Task 5e（m3）：ref 侧对带 localKey 的本地歌保持 `local-key:` 前缀（21:43-50 的真实形状），
+    // 桥接 :745 把这批对象原样塞进 list.songRefs，写回侧必须按规范 key 交付，M3 才有得比对。
+    specialLikedSongRef: (song) => Object.assign({}, spRef(song), {
+      key: song && song.localKey ? 'local-key:' + song.localKey : spKey(song),
     }),
     readSpecialLikedSongRefs: () => Array.from(liked.values()),
     writeSpecialLikedSongRefs: (refs) => {
