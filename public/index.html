@@ -36,6 +36,7 @@
 <link rel="stylesheet" href="video/lighthouse/lighthouse.css">
 <link rel="stylesheet" href="video/world-ht-panel.css">
 <link rel="stylesheet" href="css/music-agent-command.css">
+<link rel="stylesheet" href="css/folia-host.css">
 </head>
 
 <body>
@@ -44,8 +45,11 @@
       <div class="desktop-drag-region">
         <div class="desktop-app-mark" aria-hidden="true"></div>
         <div class="desktop-app-title" aria-hidden="true"></div>
+        <div id="folia-titlebar-controls"></div>
       </div>
       <div class="desktop-window-controls">
+        <button id="folia-switch-btn" class="desktop-mode-btn" type="button" data-folia-switch aria-label="Folia" aria-pressed="false">Folia</button>
+        <button id="folia-import-files" class="desktop-mode-btn" type="button" data-folia-import title="导入音乐文件">导入文件</button>
         <button id="update-entry" class="update-entry" type="button" onclick="openUpdatePanel()" title="发现新版本"
           aria-label="发现新版本">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -2384,6 +2388,7 @@
      </div>
    </div>
  </div>
+<div id="folia-interface" hidden aria-hidden="true"><div id="folia-load-status" role="status">正在加载 Folia…</div></div>
  </body>
 
 </html>
