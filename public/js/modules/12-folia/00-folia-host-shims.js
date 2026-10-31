@@ -9,6 +9,11 @@
  * Task 5a 追加消费面两个（setPlayMode / createLocalPlaylist）：参照桥 call('name' 44 个消费名里
  * 本仓唯二「只有读方、无全局声明处」者（agent-music-tools.js 的同名实现是 IIFE 私有，不是 window 属性，
  * 且该文件属另一功能链不许动）；语义镜像参照 app.js:29250/:22163，刷面/落盘走本仓既有链路。
+ * Task 5b 追加消费面两个（addSongToLocalPlaylist / removeSongFromLocalPlaylist）：folia-host.js:722 第一实参是
+ * 三元 `method === 'addToPlaylist' ? 'addSongToLocalPlaylist' : 'removeSongFromLocalPlaylist'`，老「字面量跟 call(」
+ * 扫法整条漏看，真名实为 46（见 tests/folia-bridge-call-surface.test.js 全实参扫描）。语义镜像参照 app.js:22208/:22218
+ * 的 (id, song) 形参序与 boolean 返回：查单→拒非本地/缺输入→改活对象 songRefs→盖 updatedAt→writeLocalPlaylists(readLocalPlaylists()) 落盘。
+ * 已知局限：writeLocalPlaylists 现走 store addSong/removeSong 的 diff 写回、无法保序（参照 setPlaylistTracks 的精确顺序归 Task 5d）。
  * 依赖（模块拼接后同全局作用域）：localPlaylistStore、getLocalLibraryTracks、getLocalLibraryStats、
  * readSpecialLikedSongRefs、writeSpecialLikedSongRefs、specialLikedSongKey、shuffleQueue、
  * safeRenderQueuePanel、safeShelfRebuild、playQueue、currentIdx、fx，
@@ -721,6 +726,63 @@
     return live || playlist;
   }
 
+  /* ------------------------ 加/删单曲到歌单（Task 5b 消费面补洞：三元漏网的两个） */
+
+  // 消费点：参照 folia-host.js:722 —— addToPlaylist / removeFromPlaylist 两 case 共用的
+  // `call(method === 'addToPlaylist' ? 'addSongToLocalPlaylist' : 'removeSongFromLocalPlaylist',
+  //  params.playlistId, entry)`：第一实参是三元，故这两个名字此前被「字面量跟 call(」扫法整条漏看。
+  // 参照 app.js:22208 / :22218 的形参序与返回契约（两者都收 (id, song)、返回 boolean）：
+  //   · add（:22208）：localPlaylistById(id) → 拒 !playlist||!song||song.type!=='local'（:22209）→
+  //     拒已在单里（localPlaylistSongRefIndex>=0，:22210）→ 改活对象 songRefs、盖 updatedAt →
+  //     writeLocalPlaylists(readLocalPlaylists()) 落盘 → 刷面 → true。
+  //   · remove（:22218）：只判 !playlist||!song（**不判 type**，与 add 不对称，原样保留）→ index<0 拒 →
+  //     splice、盖 updatedAt、落盘、刷面 → true。
+  // 委托 Task 2 既有符号：localPlaylistById / readLocalPlaylists / writeLocalPlaylists / entryRefKeys
+  // （本仓 localPlaylistSongRefIndex 等价物：写回 diff 就是按它产出的 key 串对账，见 writeLocalPlaylists:230）/
+  // specialLikedSongKey（经 songKey→entryRefKeys 参与归一）。
+  // 已知局限（如实标注）：writeLocalPlaylists 现走 store addSong/removeSong 的 diff、store.addSong 是 unshift 语义，
+  // 无法保序；参照 setPlaylistTracks 的精确顺序归 Task 5d，此处不改写路径、不使其更坏。
+  function localPlaylistSongRefIndex(playlist, song) {
+    if (!playlist || !song) return -1;
+    // 活对象的权威引用面：优先桥接语义的 songRefs，退回本仓 store 的 songs（03b 只暴露 .songs）。
+    var current = entryRefKeys(Array.isArray(playlist.songRefs) ? playlist.songRefs : playlist.songs);
+    var target = entryRefKeys([song]);
+    if (!target.length) return -1;
+    return current.indexOf(target[0]);
+  }
+
+  function addSongToLocalPlaylist(id, song) {
+    var playlist = localPlaylistById(id);
+    if (!playlist || !song || song.type !== 'local') return false;
+    if (localPlaylistSongRefIndex(playlist, song) >= 0) return false;
+    var target = entryRefKeys([song]);
+    if (!target.length) return false;
+    // 参照直接 push 到 songRefs；本仓 store 活对象不带 songRefs，先以现存 songs 的 key 播种，
+    // 再 push——否则 writeLocalPlaylists 会把「desired=songRefs」当成全量替换而误删既有曲目。
+    if (!Array.isArray(playlist.songRefs)) playlist.songRefs = entryRefKeys(playlist.songs);
+    if (playlist.songRefs.indexOf(target[0]) < 0) playlist.songRefs.push(target[0]);
+    playlist.updatedAt = Date.now();
+    writeLocalPlaylists(readLocalPlaylists());
+    refreshLocalPlaylistSurfaces('local-playlist-add-song');
+    return true;
+  }
+
+  function removeSongFromLocalPlaylist(id, song) {
+    var playlist = localPlaylistById(id);
+    if (!playlist || !song) return false; // 参照 remove 不设 type 门槛（与 add 不对称），此处照搬。
+    var index = localPlaylistSongRefIndex(playlist, song);
+    if (index < 0) return false;
+    var target = entryRefKeys([song]);
+    if (!Array.isArray(playlist.songRefs)) playlist.songRefs = entryRefKeys(playlist.songs);
+    var at = playlist.songRefs.indexOf(target[0]);
+    if (at < 0) at = index;
+    if (at >= 0) playlist.songRefs.splice(at, 1);
+    playlist.updatedAt = Date.now();
+    writeLocalPlaylists(readLocalPlaylists());
+    refreshLocalPlaylistSurfaces('local-playlist-remove-song');
+    return true;
+  }
+
   /* ------------------------------------------------ 28 个符号显式挂到 window（惯例） */
 
   window.suspendMainRenderLoop = suspendMainRenderLoop;
@@ -755,6 +817,9 @@
   // tests/folia-bridge-call-surface.test.js 的 name→声明处表）：
   window.setPlayMode = setPlayMode;
   window.createLocalPlaylist = createLocalPlaylist;
+  // Task 5b 消费面补洞（folia-host.js:722 三元第一实参的两个动态名，老扫法整条漏看，真名实为 46）：
+  window.addSongToLocalPlaylist = addSongToLocalPlaylist;
+  window.removeSongFromLocalPlaylist = removeSongFromLocalPlaylist;
 
   /* ---------------- 参照库原名/原形状导出（Task2 修复轮 C3 裁定；SPEC §7/§8 禁改引用点，第四类偏离不成立） */
 

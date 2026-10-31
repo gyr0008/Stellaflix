@@ -690,3 +690,92 @@ test('Task 5a createLocalPlaylist：store 缺席时回 falsy 不抛错（vm/裁�
   const ctx = boot(deps);
   assert.doesNotThrow(() => assert.ok(!ctx.createLocalPlaylist('任何名字')));
 });
+
+test('Task 5b：addSongToLocalPlaylist / removeSongFromLocalPlaylist 两个三元消费名挂上 window 且是函数', () => {
+  const ctx = boot(baseDeps());
+  assert.equal(typeof ctx.addSongToLocalPlaylist, 'function', 'folia-host.js:722 三元 true 支经 window[name] 动态调用，必须是全局');
+  assert.equal(typeof ctx.removeSongFromLocalPlaylist, 'function', 'folia-host.js:722 三元 false 支同上');
+});
+
+// Task 5b 语义守卫：委托 Task 2 既有符号（localPlaylistById / readLocalPlaylists / writeLocalPlaylists /
+// entryRefKeys(=localPlaylistSongRefIndex 等价) / specialLikedSongKey），参照 app.js:22208/:22218 的 (id, song)
+// 形参序与 boolean 返回契约。store mock 复刻真实 store 的「活对象引用」语义（03b findById/list 给同一对象）。
+test('Task 5b add/removeSongToLocalPlaylist：加→删经 store 往返；重复加 falsy 不双插；非本地拒 add；缺单拒；updatedAt 盖戳；落盘被调', () => {
+  const calls = { added: [], removed: [], saved: 0 };
+  const playlists = [{ id: 'pl-9', name: 't', songs: [], updatedAt: 0 }];
+  const findById = (id) => playlists.find((pl) => pl.id === String(id) || ('local-playlist:' + pl.id) === String(id)) || null;
+  const deps = baseDeps();
+  deps.localPlaylistStore = {
+    list: () => playlists,
+    get: findById,
+    songRef: (song) => (song && song.localKey ? 'lk:' + song.localKey : ''),
+    addSong: (id, song) => {
+      const pl = findById(id);
+      if (!pl) return { ok: false, error: 'PLAYLIST_NOT_FOUND' };
+      if (pl.songs.some((s) => s.localKey === song.localKey)) return { ok: true, added: 0, duplicate: true };
+      calls.added.push([id, song.localKey]);
+      pl.songs.push(Object.assign({}, song));
+      return { ok: true, added: 1 };
+    },
+    removeSong: (id, ref) => {
+      const pl = findById(id);
+      if (!pl) return { ok: false, error: 'PLAYLIST_NOT_FOUND' };
+      const before = pl.songs.length;
+      pl.songs = pl.songs.filter((s) => s.localKey !== String(ref));
+      calls.removed.push([id, String(ref)]);
+      return pl.songs.length !== before ? { ok: true } : { ok: false, error: 'SONG_NOT_IN_PLAYLIST' };
+    },
+    save: () => { calls.saved += 1; return true; },
+  };
+  deps.safeShelfRebuild = () => {};
+  deps.safeRenderQueuePanel = () => {};
+  const ctx = boot(deps);
+
+  // baseDeps 曲池桩含 {localKey:'k2'}，findLibrarySongByRefKey 据此取到真身。
+  const songA = { localKey: 'k2', specialLikedSongKey: 'local-key:k2', title: 'B', type: 'local' };
+  const t0 = Date.now() - 1;
+
+  assert.equal(ctx.addSongToLocalPlaylist('pl-9', songA), true, 'add 成功必须回 true（参照 :22215）');
+  assert.equal(findById('pl-9').songs.length, 1, '加后 store 应有 1 首');
+  assert.equal(findById('pl-9').songs[0].localKey, 'k2', '加的是那首歌本体');
+  assert.ok(findById('pl-9').updatedAt >= t0, 'updatedAt 必须盖 Date.now()（参照 :22213）');
+  assert.ok(calls.saved >= 1, '必须经 writeLocalPlaylists(readLocalPlaylists()) → store.save 落盘（参照 :22214）');
+  assert.ok(calls.added.some((c) => c[0] === 'pl-9' && c[1] === 'k2'), 'diff 应走 store.addSong 落该曲');
+
+  // 重复加：falsy 且不双插（参照 :22210 localPlaylistSongRefIndex>=0 幂等拒）。
+  assert.ok(!ctx.addSongToLocalPlaylist('pl-9', songA), '重复 add 必须 falsy');
+  assert.equal(findById('pl-9').songs.length, 1, '重复 add 不得双插');
+
+  // 非本地拒：本仓本地轨确带 type:'local'（11-local-track-map.js:288），type!=='local' 必须拒 add（参照 :22209）。
+  const online = { localKey: 'zz9', specialLikedSongKey: 'online:zz9', title: 'X', type: 'online' };
+  assert.equal(ctx.addSongToLocalPlaylist('pl-9', online), false, "type!=='local' 必须拒 add");
+  assert.ok(!calls.added.some((c) => c[1] === 'zz9'), '非本地不得进 store');
+
+  // 缺单拒。
+  assert.equal(ctx.addSongToLocalPlaylist('nope', songA), false, '不存在的歌单 add 必须 false（参照 :22209 !playlist）');
+
+  // 删往返：参照 remove 只判 !playlist||!song，不判 type（与 add 不对称，必须原样保留）。
+  assert.equal(ctx.removeSongFromLocalPlaylist('pl-9', songA), true, 'remove 成功必须回 true（参照 :22226）');
+  assert.equal(findById('pl-9').songs.length, 0, '删后 store 应空');
+  assert.ok(findById('pl-9').updatedAt >= t0, 'remove 也要盖 updatedAt（参照 :22224）');
+  assert.ok(calls.removed.some((c) => c[1] === 'k2'), 'diff 应走 store.removeSong 删该曲');
+
+  // 再删不在单里的歌 → false（参照 :22221 index<0）。
+  assert.equal(ctx.removeSongFromLocalPlaylist('pl-9', songA), false, '删不在歌单里的歌必须 false');
+  // 缺单拒。
+  assert.equal(ctx.removeSongFromLocalPlaylist('nope', songA), false, '不存在的歌单 remove 必须 false');
+  // remove 不因 type 门槛提前拒（在线歌若在单里应能删）：单里放一首非本地标记歌，remove 仍成功。
+  const pl = findById('pl-9');
+  pl.songs = [{ localKey: 'k1', title: 'A' }]; // 无 type 字段的历史条目
+  delete pl.songRefs;
+  assert.equal(ctx.removeSongFromLocalPlaylist('pl-9', { localKey: 'k1' }), true,
+    'remove 只判 !playlist||!song，不得对 type 设门槛（保留参照 add/remove 不对称语义）');
+});
+
+test('Task 5b add/removeSongToLocalPlaylist：store 缺席时回 falsy 不抛错（依赖一律「存在才调」）', () => {
+  const deps = baseDeps();
+  deps.localPlaylistStore = null;
+  const ctx = boot(deps);
+  assert.doesNotThrow(() => assert.ok(!ctx.addSongToLocalPlaylist('pl-9', { localKey: 'k1', type: 'local' })));
+  assert.doesNotThrow(() => assert.ok(!ctx.removeSongFromLocalPlaylist('pl-9', { localKey: 'k1' })));
+});
