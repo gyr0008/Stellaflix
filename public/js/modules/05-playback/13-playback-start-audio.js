@@ -947,6 +947,12 @@ async function playQueueAt(idx, opts) {
     && !opts.qualitySwitch
     && !opts.resumeRecovery
     && !opts.fallbackDepth
+    // Folia 桥（Task 5d，参照 public/app.js:28923 的同一道闸）：调用方显式给过队列表时
+    // shuffledPlayQueueArrays 里有这个数组身份，再洗一次就把人家指定的顺序洗没了。
+    // WeakSet 只由 12-folia 落名（00-folia-host-shims.js:869 建、01-folia-host.js:646/714 标记），
+    // 非 Folia 流程下 has() 恒 false，本条件与改前逐字等价。
+    && !(typeof shuffledPlayQueueArrays !== 'undefined' && shuffledPlayQueueArrays
+      && typeof shuffledPlayQueueArrays.has === 'function' && shuffledPlayQueueArrays.has(playQueue))
     && typeof reorderQueueForShufflePlaybackOrder === 'function'
   ) {
     idx = reorderQueueForShufflePlaybackOrder(idx, { reason: 'shuffle-play-queue-at', renderPanel: false, rebuildShelf: false, persistSnapshot: false });

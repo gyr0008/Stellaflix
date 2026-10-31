@@ -205,7 +205,53 @@ test('I4 getFoliaLocalLibrarySongs 在同一曲库 revision 下返回同一数�
   assert.deepEqual(third.map(s => s.title), ['A', 'B']);
 });
 
-test('I5 writeLocalPlaylists diff 写回：删一首 + 加一首能往返且真调用 store（复刻参照库 :735-736 活对象模式）', () => {
+test('I5 writeLocalPlaylists 保序写回：store 带 replaceSongs 时按 refs 的**顺序**整体替换（Task 5d，不再 .sort() 掩盖）', () => {
+  const calls = { added: [], removed: [], replaced: [], saved: 0 };
+  const playlists = [{ id: 'pl-9', name: 't', songs: [{ localKey: 'k1' }, { localKey: 'k2' }] }];
+  const findById = (id) => playlists.find(pl => pl.id === String(id)) || null;
+  const deps = baseDeps();
+  deps.localPlaylistStore = {
+    list: () => playlists.slice(),
+    get: findById,
+    songRef: (song) => (song && song.localKey ? 'lk:' + song.localKey : ''),
+    // 03b-local-playlist-store.js 的 replaceSongs 形状（Task 5d 新增入口）：按传入数组的**逐位顺序**落盘 + 去重。
+    replaceSongs: (id, list) => {
+      const pl = findById(id);
+      if (!pl) return { ok: false, error: 'PLAYLIST_NOT_FOUND' };
+      const seen = [];
+      pl.songs = [];
+      (Array.isArray(list) ? list : []).forEach((song) => {
+        const key = song && song.localKey;
+        if (!key || seen.indexOf(key) >= 0) return;
+        seen.push(key);
+        pl.songs.push(Object.assign({}, song));
+      });
+      pl.trackCount = pl.songs.length;
+      calls.replaced.push([id, pl.songs.map(s => s.localKey)]);
+      return { ok: true, replaced: true, count: pl.songs.length };
+    },
+    addSong: (id, song) => { calls.added.push([id, song.localKey]); },
+    removeSong: (id, ref) => { calls.removed.push([id, String(ref)]); },
+    save: () => { calls.saved += 1; return true; },
+  };
+  const ctx = boot(deps);
+  const live = ctx.localPlaylistById('pl-9');
+  assert.ok(live, '前置：活对象可达');
+  live.songRefs = ['k2', 'k5']; // 参照库模式：桥接核心在活对象上改 songRefs，再 writeLocalPlaylists(readLocalPlaylists())
+  ctx.writeLocalPlaylists(ctx.readLocalPlaylists());
+
+  assert.deepEqual(findById('pl-9').songs.map(s => s.localKey), ['k2', 'k5'],
+    'refs 的顺序就是落盘顺序（Task 2 用 .sort() 才让这条绿，掩盖的正是顺序不保）');
+  assert.deepEqual(calls.replaced, [['pl-9', ['k2', 'k5']]], '只走整体替换这一次，参数就是目标顺序');
+  assert.deepEqual(calls.added, [], '有保序入口时不再逐首 addSong');
+  assert.deepEqual(calls.removed, [], '有保序入口时不再逐首 removeSong');
+  assert.ok(calls.saved >= 1, '替换完成后仍然 save 落盘（持久化语义不变）');
+
+  ctx.writeLocalPlaylists(ctx.readLocalPlaylists());
+  assert.equal(calls.replaced.length, 1, '成员与顺序都已一致 → 幂等跳过，不空替换不空写盘');
+});
+
+test('I5 writeLocalPlaylists 降级档：store 不带 replaceSongs 时退回 diff 写回（成员往返，顺序如实为反）', () => {
   const calls = { added: [], removed: [], saved: 0 };
   const playlists = [{ id: 'pl-9', name: 't', songs: [{ localKey: 'k1' }, { localKey: 'k2' }] }];
   const findById = (id) => playlists.find(pl => pl.id === String(id)) || null;
@@ -218,6 +264,7 @@ test('I5 writeLocalPlaylists diff 写回：删一首 + 加一首能往返且真�
     removeSong: (id, ref) => { const pl = findById(id); if (!pl) return { ok: false, error: 'PLAYLIST_NOT_FOUND' }; const before = pl.songs.length; pl.songs = pl.songs.filter(s => s.localKey !== String(ref)); calls.removed.push([id, String(ref)]); return pl.songs.length !== before ? { ok: true } : { ok: false, error: 'SONG_NOT_IN_PLAYLIST' }; },
     save: () => { calls.saved += 1; return true; },
   };
+  assert.equal(typeof deps.localPlaylistStore.replaceSongs, 'undefined', '夹具前提：这一档就是「裁剪页/别家实现」的 store 形状');
   const ctx = boot(deps);
   const live = ctx.localPlaylistById('pl-9');
   assert.ok(live, '前置：活对象可达');
@@ -225,7 +272,10 @@ test('I5 writeLocalPlaylists diff 写回：删一首 + 加一首能往返且真�
   ctx.writeLocalPlaylists(ctx.readLocalPlaylists());
   assert.deepEqual(calls.removed, [['pl-9', 'k1']], '当前 refs 里多余的 key 必须走 removeSong');
   assert.deepEqual(calls.added, [['pl-9', 'k5']], 'source refs 里新增的 key 必须走 addSong');
-  assert.deepEqual(findById('pl-9').songs.map(s => s.localKey).slice().sort(), ['k2', 'k5']);
+  // 顺序如实断言（原先是 .slice().sort() 掩盖）：addSong 的 unshift 语义（03b:212）把新增顶到最前，
+  // 所以这一档只能保证成员往返、不能保证顺序 —— 精确顺序往返由上一轮的 replaceSongs 负责，
+  // 桥端可观测的同一条不变量见 tests/folia-bridge-invariants.test.js「五曲目经桥接重排」。
+  assert.deepEqual(findById('pl-9').songs.map(s => s.localKey), ['k5', 'k2']);
   assert.ok(calls.saved >= 1, 'diff 完成后必须 save 落盘');
 });
 

@@ -13,7 +13,8 @@
  * 三元 `method === 'addToPlaylist' ? 'addSongToLocalPlaylist' : 'removeSongFromLocalPlaylist'`，老「字面量跟 call(」
  * 扫法整条漏看，真名实为 46（见 tests/folia-bridge-call-surface.test.js 全实参扫描）。语义镜像参照 app.js:22208/:22218
  * 的 (id, song) 形参序与 boolean 返回：查单→拒非本地/缺输入→改活对象 songRefs→盖 updatedAt→writeLocalPlaylists(readLocalPlaylists()) 落盘。
- * 已知局限：writeLocalPlaylists 现走 store addSong/removeSong 的 diff 写回、无法保序（参照 setPlaylistTracks 的精确顺序归 Task 5d）。
+ * 已知局限：无 —— writeLocalPlaylists 走 store 的整体保序入口 replaceSongs（Task 5d 补，03b-local-playlist-store.js）；
+ * 该入口缺席时才退回 diff 写回（addSong 的 unshift 语义不保序，裁剪页/别家桩路径）。
  * 依赖（模块拼接后同全局作用域）：localPlaylistStore、getLocalLibraryTracks、getLocalLibraryStats、
  * readSpecialLikedSongRefs、writeSpecialLikedSongRefs、specialLikedSongKey、shuffleQueue、
  * safeRenderQueuePanel、safeShelfRebuild、playQueue、currentIdx、fx，
@@ -186,9 +187,10 @@
   }
 
   // I5：参照库 folia-host.js:735-736 的模式是「取出歌单活对象 → 改 songRefs → writeLocalPlaylists(readLocalPlaylists())」，
-  // 整体入参不得丢弃。本仓 store 没有「整体替换」入口（只有 addSong/removeSong/save），读路径认 pl.songs（03b:249），
-  // 故适配层做 diff：source 该歌单的目标 refs vs 当前 refs，缺的 removeSong、多的 addSong，最后 save 落盘。
-  // 已知局限：store.addSong 是 unshift 语义，diff 无法保序（参照库 setPlaylistTracks 的精确顺序待宿主补替换入口，另行拍板）。
+  // 整体入参不得丢弃。本仓 store 读路径认 pl.songs（03b:249），写路径两档：
+  //   · 有整体保序入口 replaceSongs（Task 5d 在 03b 补的）→ 按目标 refs 的**顺序**整体替换；
+  //   · 没有（裁剪页/别家实现的桩）→ 退回 diff：缺的 removeSong、多的 addSong（addSong 是 unshift 语义，成员能往返、顺序不能），
+  //     最后 save 落盘。
   function entryRefKeys(list) {
     var keys = [];
     if (!Array.isArray(list)) return keys;
@@ -213,6 +215,13 @@
     return keys;
   }
 
+  // 成员与顺序**逐一**相等才算一致（顺序不等必须写回，这正是保序入口的存在理由）。
+  function sameRefOrder(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
   function findLibrarySongByRefKey(key) {
     var songs = getFoliaLocalLibrarySongs();
     for (var i = 0; i < songs.length; i++) {
@@ -235,6 +244,21 @@
         var desired = entryRefKeys(Array.isArray(entry.songRefs) ? entry.songRefs : entry.songs);
         var current = entryRefKeys(playlist.songs);
         var k;
+        // Task 5d：本仓 store 有「整体保序替换」入口（03b-local-playlist-store.js 的 replaceSongs）时优先走它。
+        // 下面的 diff 写回受 addSong 的 unshift 语义所限，成员能往返、**顺序**不能（Task 2 裁定 parked 的缺口，
+        // 参照库 folia-host.js:726+ 的 setPlaylistTracks 要的正是精确顺序往返）；成员与顺序都已一致时幂等跳过，
+        // 不空盖 updatedAt、不空落盘。store 不带该入口时（裁剪页/别家实现的桩）仍退回 diff，不比原来更坏。
+        if (typeof s.replaceSongs === 'function') {
+          if (sameRefOrder(desired, current)) continue;
+          var ordered = [];
+          for (k = 0; k < desired.length; k++) {
+            ordered.push(findLibrarySongByRefKey(desired[k]) || { localKey: desired[k] });
+          }
+          try {
+            s.replaceSongs(playlist.id, ordered);
+          } catch (e5) {}
+          continue;
+        }
         if (typeof s.removeSong === 'function') {
           for (k = 0; k < current.length; k++) {
             if (desired.indexOf(current[k]) < 0) {
