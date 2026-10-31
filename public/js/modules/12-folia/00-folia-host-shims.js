@@ -6,9 +6,15 @@
  * （函数，收一个 id 形参）、shuffledPlayQueueArrays（真 WeakSet）、wallpaperBoardEffect（null）。
  * 别家模块的既有裸读缺陷（localLibrarySongs / setPersistentLocalStorageItem）
  * 不得在这里重复：曲池一律走 getFoliaLocalLibrarySongs()。
+ * Task 5a 追加消费面两个（setPlayMode / createLocalPlaylist）：参照桥 call('name' 44 个消费名里
+ * 本仓唯二「只有读方、无全局声明处」者（agent-music-tools.js 的同名实现是 IIFE 私有，不是 window 属性，
+ * 且该文件属另一功能链不许动）；语义镜像参照 app.js:29250/:22163，刷面/落盘走本仓既有链路。
  * 依赖（模块拼接后同全局作用域）：localPlaylistStore、getLocalLibraryTracks、getLocalLibraryStats、
  * readSpecialLikedSongRefs、writeSpecialLikedSongRefs、specialLikedSongKey、shuffleQueue、
- * safeRenderQueuePanel、safeShelfRebuild、playQueue、currentIdx、fx。
+ * safeRenderQueuePanel、safeShelfRebuild、playQueue、currentIdx、fx，
+ * 以及 Task 5a 起的 playMode（01-perf-render-state.js:24）、updatePlayModeButton、playModeLabel、
+ * reorderQueueForShufflePlaybackOrder、showToast（14-player-controls.js / 09-idle-toast-libraries.js）
+ * 与 window.savePlaybackSession（agent-adapter.js:422）。
  * 上述依赖一律「存在才调」：本文件在 vm 工装与裁剪页里也可能先于别家模块求值。
  */
 (function () {
@@ -617,6 +623,104 @@
     return !!(typeof fx === 'object' && fx && (fx.wallpaperMode || fx.desktopLyrics));
   }
 
+  /* ------------------------------------------------ 播放模式（Task 5a 消费面补洞） */
+
+  // 消费点：参照 folia-host.js:692-693 `call('setPlayMode', params.mode, { toast: false })`——两形参，
+  // 第二形参 {toast:false} 必须 honored（桥接层自己出提示，宿主不许补刀）。参照 app.js:29250 的语义在此镜像。
+  // 本仓 playMode 是 00-state/01-perf-render-state.js:24 的模块顶层 var（拼接后同为 window 属性，
+  // agent-adapter.js:144 的降级分支即按 window.playMode 读写，故这里统一走 window.playMode 保证全局可见）。
+  // 刷面走 05-playback/14-player-controls.js:703 updatePlayModeButton(changed)（chip/btn dataset·title·aria·icon 全刷）。
+  // 进 shuffle 的重排沿用本仓既有 cyclePlayMode 动作（14-player-controls.js:741-742 的
+  // reorderQueueForShufflePlaybackOrder(currentIdx,{reason:'play-mode-shuffle'})，其内部 :625 经 saveLastPlaybackSnapshot 落队列快照）。
+  // 持久化：本仓无 playMode 自动存档（09-queue-snapshot-autoplay.js:39 快照 payload 不含 playMode、全仓无 play-mode 存档键），
+  // 唯一把 window.playMode 写盘的桥是 agent-adapter.js:422 window.savePlaybackSession（键 'stellaflix-playback-session'）——
+  // 参照 app.js:29258 的 setPlayMode 也恰恰调 savePlaybackSession(true)，故先置位、后落盘，两侧对齐。
+  function setPlayMode(mode, opts) {
+    var options = opts || {};
+    var value = String(mode == null ? '' : mode);
+    // 参照 app.js:29253 /^(loop|shuffle|single)$/：非法模式（含 agent 侧的 'heart'）一律直接返回，不动状态、不刷面、不落盘、不弹。
+    if (value !== 'loop' && value !== 'shuffle' && value !== 'single') return false;
+    var changed = String(window.playMode || '') !== value;
+    window.playMode = value;
+    if (changed && value === 'shuffle') {
+      var startIdx = 0;
+      try {
+        if (typeof currentIdx === 'number' && isFinite(currentIdx)) startIdx = currentIdx;
+      } catch (e) {}
+      if (typeof reorderQueueForShufflePlaybackOrder === 'function') {
+        try {
+          reorderQueueForShufflePlaybackOrder(startIdx, { reason: 'play-mode-shuffle' });
+        } catch (e2) {}
+      }
+    }
+    if (typeof updatePlayModeButton === 'function') {
+      try {
+        updatePlayModeButton(changed);
+      } catch (e3) {}
+    }
+    if (typeof window.savePlaybackSession === 'function') {
+      try {
+        window.savePlaybackSession(true);
+      } catch (e4) {}
+    }
+    if (typeof safeRenderQueuePanel === 'function') {
+      try {
+        safeRenderQueuePanel('play-mode');
+      } catch (e5) {}
+    }
+    if (options.toast !== false && typeof showToast === 'function') {
+      var label = value;
+      if (typeof playModeLabel === 'function') {
+        try {
+          label = playModeLabel(value);
+        } catch (e6) {
+          label = value;
+        }
+      }
+      try {
+        showToast('播放模式: ' + label);
+      } catch (e7) {}
+    }
+    return true;
+  }
+
+  /* ------------------------------------------------------ 建单（Task 5a 消费面补洞） */
+
+  // 消费点：参照 folia-host.js:711-712
+  //   `var created = call('createLocalPlaylist', String(params.name||'').trim()); if (!created) fail('INVALID_NAME', '请输入歌单名称');
+  //     return projectPlaylist(created);`
+  // 故：有效名必须回创建（或既有）歌单对象（桥端把返回值直接喂 projectPlaylist）；空白名回 **falsy 而非抛错**（桥端靠 falsy 报 INVALID_NAME，
+  // 抛出会把整条命令打成未知错误）。委托 window.localPlaylistStore（Task 2 已包的 03b），落盘 + 刷面。
+  // 参照 app.js:22163 签名收 (name, song)：song 存在则建单后并入（桥端只传 name，此处保持兼容且不改语义）。
+  function createLocalPlaylist(name, song) {
+    var clean = String(name == null ? '' : name).trim();
+    if (!clean) return null;
+    var s = store();
+    if (!s || typeof s.create !== 'function') return null;
+    var res;
+    try {
+      res = s.create(clean);
+    } catch (e) {
+      return null;
+    }
+    var playlist = res && res.playlist ? res.playlist : null;
+    if (!res || res.ok === false || res.error || !playlist) return null;
+    // 参照库建单带 song 时并入；本仓 store.create 只建空单，song 存在再走 addSong。
+    if (song && typeof s.addSong === 'function') {
+      try {
+        s.addSong(playlist.id, song);
+      } catch (e2) {}
+    }
+    if (typeof s.save === 'function') {
+      try {
+        s.save();
+      } catch (e3) {}
+    }
+    refreshLocalPlaylistSurfaces('local-playlist-create');
+    var live = localPlaylistById(playlist.id);
+    return live || playlist;
+  }
+
   /* ------------------------------------------------ 28 个符号显式挂到 window（惯例） */
 
   window.suspendMainRenderLoop = suspendMainRenderLoop;
@@ -647,6 +751,10 @@
   window.getFoliaLocalLibrarySongs = getFoliaLocalLibrarySongs;
   window.getLocalPlaybackPlaylistSourceName = getLocalPlaybackPlaylistSourceName;
   window.getLocalLibraryPlaybackSelection = getLocalLibraryPlaybackSelection;
+  // Task 5a 消费面补洞（参照桥 call('name' 实数 44 中本仓唯二无处解析者，见
+  // tests/folia-bridge-call-surface.test.js 的 name→声明处表）：
+  window.setPlayMode = setPlayMode;
+  window.createLocalPlaylist = createLocalPlaylist;
 
   /* ---------------- 参照库原名/原形状导出（Task2 修复轮 C3 裁定；SPEC §7/§8 禁改引用点，第四类偏离不成立） */
 

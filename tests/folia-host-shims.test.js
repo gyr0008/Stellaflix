@@ -561,3 +561,132 @@ test('SPEC §8 双拒启真闸级形状：isFoliaInterfaceActive/isDeepBackgroun
   assert.equal(deepBg.__foliaResumeMainRenderLoop('folia-exit'), false, '深后台同样拒恢复');
   assert.equal(deepBg.mainRenderLoopSuspended, true, '深后台拒恢复同样不得清挂起位');
 });
+
+// ───────────────────────── Task 5a：消费面补洞 setPlayMode / createLocalPlaylist ─────────────────────────
+// 消费点实数（参照 public/folia-host.js 实测）：
+//   :692-693 `case 'setPlayMode'` → call('setPlayMode', params.mode, { toast: false })——两形参，第二形参必须认账（不许弹 toast）。
+//   :711-712 `call('createLocalPlaylist', String(params.name||'').trim())` → falsy 即 fail('INVALID_NAME')，
+//            所以空白名必须**回 falsy 而不是抛错**；truthy 分支把返回值直接喂 projectPlaylist(created)。
+// 本仓现状取证：
+//   · playMode 全局：00-state/01-perf-render-state.js:24（模块顶层 var，拼接后=window 属性；agent-adapter.js:144 的降级分支
+//     也是按 window.playMode 读写，证明 window 形态就是本仓口径）。
+//   · 刷面：05-playback/14-player-controls.js:703 updatePlayModeButton(animate)（chip :705、btn dataset/title/aria/active :709-713、icon :715）。
+//   · 进 shuffle 动作：cyclePlayMode :741-742 reorderQueueForShufflePlaybackOrder(currentIdx, { reason:'play-mode-shuffle' })
+//     （:604 起，内部 :625 经 saveLastPlaybackSnapshot 落队列快照）。
+//   · 持久化：本仓**没有** playMode 自动存档（09-queue-snapshot-autoplay.js:39 快照 payload 不含 playMode，全仓 grep 无 play-mode 存档键）；
+//     唯一的模式落盘桥是 agent-adapter.js:422 window.savePlaybackSession（把 window.playMode 写进 'stellaflix-playback-session'）。
+//     参照库 app.js:29258 的 setPlayMode 恰恰就调 savePlaybackSession(true)——同名桥本仓已存在，直接承接。
+
+test('Task 5a：setPlayMode / createLocalPlaylist 两个消费面符号挂上 window 且是函数', () => {
+  const ctx = boot(baseDeps());
+  assert.equal(typeof ctx.setPlayMode, 'function', 'folia-host.js:693 经 window[name] 动态调用，必须是全局');
+  assert.equal(typeof ctx.createLocalPlaylist, 'function', 'folia-host.js:711 同上');
+});
+
+test('Task 5a setPlayMode：置 playMode 全局 + 刷按钮 + 走 savePlaybackSession 落盘 + toast 默认弹（镜像 14-player-controls cyclePlayMode）', () => {
+  const events = { refresh: [], reorder: [], saved: [], toast: [], panel: [] };
+  const deps = baseDeps();
+  deps.playMode = 'loop';
+  deps.playModeLabel = (m) => ({ loop: '顺序循环', shuffle: '随机播放', single: '单曲循环' })[m] || '顺序循环';
+  deps.updatePlayModeButton = (animate) => { events.refresh.push(animate); };
+  deps.reorderQueueForShufflePlaybackOrder = (startIdx, opts) => { events.reorder.push([startIdx, opts && opts.reason]); return 0; };
+  // this 指向 window 桩（shim 以 window.savePlaybackSession 调用），mode 取沙箱实时值：证「先置位、后落盘」。
+  deps.savePlaybackSession = function (force) { events.saved.push({ force: force, mode: String(this.playMode) }); return true; };
+  deps.showToast = (msg) => { events.toast.push(msg); };
+  deps.safeRenderQueuePanel = (reason) => { events.panel.push(reason); };
+  deps.safeShelfRebuild = () => {};
+  const ctx = boot(deps);
+
+  assert.equal(ctx.setPlayMode('shuffle'), true);
+  assert.equal(ctx.playMode, 'shuffle', 'playMode 全局必须置上——点歌/自动播逻辑（13-playback-start-audio.js:432 等）读的就是它');
+  assert.deepEqual(events.reorder, [[0, 'play-mode-shuffle']], '进 shuffle 必须做本仓既有的重排（14-player-controls.js:741-742 同款 reason）');
+  assert.deepEqual(events.refresh, [true], '必须经 updatePlayModeButton 刷面，animate=changed（参照 app.js:29256 同参）');
+  assert.deepEqual(events.saved, [{ force: true, mode: 'shuffle' }], '必须经 window.savePlaybackSession(true) 落盘（本仓唯一模式持久化桥，agent-adapter.js:422）');
+  assert.ok(events.panel.indexOf('play-mode') >= 0, '队列面板要按参照库刷（app.js:29258 safeRenderQueuePanel）');
+  assert.deepEqual(events.toast, ['播放模式: 随机播放'], 'opts 缺省时照常弹 toast，文案与 cyclePlayMode:745 同式');
+
+  // 第二形参 {toast:false}：参照桥 :693 恒传，必须**不弹**，其余动作照做。
+  ctx.setPlayMode('single', { toast: false });
+  assert.equal(ctx.playMode, 'single');
+  assert.equal(events.toast.length, 1, '{toast:false} 必须被 honored——桥接层自己管提示，宿主不许补刀');
+  assert.equal(events.refresh[events.refresh.length - 1], true, '模式变了就要 animate');
+
+  // 同值重复设置：不重排（进 shuffle 才排）、animate=false，参照 app.js:29254 changed 语义。
+  const reorderBefore = events.reorder.length;
+  ctx.setPlayMode('single', { toast: false });
+  assert.equal(ctx.playMode, 'single');
+  assert.equal(events.reorder.length, reorderBefore, '已是 single 再设 single 不得重排');
+  assert.equal(events.refresh[events.refresh.length - 1], false, '未变化时 animate=false（参照库传 changed）');
+});
+
+test('Task 5a setPlayMode：非法模式回 falsy 且状态/刷面/落盘全不动', () => {
+  const events = { refresh: [], saved: [], toast: [] };
+  const deps = baseDeps();
+  deps.playMode = 'loop';
+  deps.updatePlayModeButton = (animate) => { events.refresh.push(animate); };
+  deps.savePlaybackSession = function () { events.saved.push(1); return true; };
+  deps.showToast = (msg) => { events.toast.push(msg); };
+  const ctx = boot(deps);
+  for (const bad of ['sequence', '', null, undefined, 'heart']) {
+    assert.ok(!ctx.setPlayMode(bad, { toast: false }), '非法模式「' + String(bad) + '」必须 falsy 返回（桥 :692 已预校验，shim 再兜一层也不许动状态）');
+  }
+  assert.equal(ctx.playMode, 'loop', '非法模式不得碰 playMode');
+  assert.deepEqual(events.refresh, [], '非法模式不得刷面');
+  assert.deepEqual(events.saved, [], '非法模式不得落盘');
+  assert.deepEqual(events.toast, [], '非法模式不得弹 toast');
+});
+
+test('Task 5a createLocalPlaylist：有效名经 localPlaylistStore 往返并回活对象；空白名回 falsy 不抛错（folia-host.js:711-712）', () => {
+  const events = { saved: 0, rebuild: 0, panel: [] };
+  const playlists = [];
+  const deps = baseDeps();
+  deps.localPlaylistStore = {
+    list: () => playlists.slice(),
+    get: (id) => {
+      const key = String(id);
+      return playlists.find((pl) => pl.id === key || ('local-playlist:' + pl.id) === key) || null;
+    },
+    // 真实 store 同形（03b-local-playlist-store.js:156-170）：空白名 {ok:false}，同名幂等 {created:false, playlist:existing}。
+    create: (name) => {
+      const clean = String(name || '').trim();
+      if (!clean) return { ok: false, error: 'PLAYLIST_NAME_REQUIRED' };
+      const existing = playlists.find((pl) => pl.name === clean);
+      if (existing) return { ok: true, created: false, playlist: existing };
+      const pl = { id: 'local-pl-' + (playlists.length + 1), name: clean, songs: [] };
+      playlists.unshift(pl);
+      return { ok: true, created: true, playlist: pl };
+    },
+    save: () => { events.saved += 1; return true; },
+  };
+  deps.safeShelfRebuild = () => { events.rebuild += 1; };
+  deps.safeRenderQueuePanel = (reason) => { events.panel.push(reason); };
+  const ctx = boot(deps);
+
+  const created = ctx.createLocalPlaylist('下班通勤');
+  assert.ok(created && typeof created === 'object', '有效名必须回创建（或既有）歌单对象——桥端 projectPlaylist(created) 直接消费');
+  assert.equal(created.name, '下班通勤');
+  assert.equal(ctx.localPlaylistById(created.id).name, '下班通勤', 'store 往返：按 id 取得同一活对象');
+  assert.ok(events.saved >= 1, '建单后必须 save 落盘');
+  assert.ok(events.rebuild >= 1, '建单后必须刷货架/面板（参照 app.js:22178 尾部 refreshLocalPlaylistSurfaces 同名动作）');
+  assert.ok(events.panel.indexOf('local-playlist-create') >= 0, "reason 沿用参照库 local-playlist-create");
+
+  // 幂等：同名再建回既有对象（truthy），不重复插入——桥端不会因此报 INVALID_NAME。
+  const again = ctx.createLocalPlaylist('下班通勤');
+  assert.ok(again && again.id === created.id);
+  assert.equal(playlists.length, 1);
+
+  // 空白名族：必须 falsy 且**不抛错**（桥 :712 靠 falsy 报 INVALID_NAME，抛出会把整条命令打成未知错误）。
+  for (const blank of ['', '   ', null, undefined]) {
+    let out;
+    assert.doesNotThrow(() => { out = ctx.createLocalPlaylist(blank); }, '空白名「' + String(blank) + '」不得抛错');
+    assert.ok(!out, '空白名必须 falsy');
+  }
+  assert.equal(playlists.length, 1, '空白名不得产生幽灵歌单');
+});
+
+test('Task 5a createLocalPlaylist：store 缺席时回 falsy 不抛错（vm/裁剪页路径，依赖一律「存在才调」）', () => {
+  const deps = baseDeps();
+  deps.localPlaylistStore = null;
+  const ctx = boot(deps);
+  assert.doesNotThrow(() => assert.ok(!ctx.createLocalPlaylist('任何名字')));
+});
