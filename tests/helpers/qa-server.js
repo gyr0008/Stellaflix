@@ -13,9 +13,13 @@
  * killQaServer(child) 发 SIGTERM 并 await 'exit'（5s 未退则 SIGKILL 兜底），返回即代表进程已退出。
  */
 
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const path = require('node:path');
+
+// 复用 desktop/port-lock.js 的 netstat 纯解析层（不重复造轮子，也不引 electron 依赖）。
+// 该模块是纯函数集合，node 单测环境可直接 require。
+const { parseListeningPid } = require('../../desktop/port-lock.js');
 
 const PORT = '3999';
 const HOST = '127.0.0.1';
@@ -28,6 +32,17 @@ const KILL_TIMEOUT_MS = 5000;
 function tail(text, max) {
   const s = String(text || '');
   return s.length > max ? s.slice(-max) : s;
+}
+
+// MA-1 身份闸的地基：返回当前正以 LISTENING 占用 PORT 的进程 PID（无则 null）。
+// 走真实 netstat -ano + port-lock 的纯解析层，不靠“谁能回声 200”来判断归属。
+async function listenOwnerPid() {
+  try {
+    const out = execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 5000 });
+    return parseListeningPid(out, PORT);
+  } catch (_) {
+    return null;
+  }
 }
 
 async function spawnQaServer() {
@@ -56,7 +71,20 @@ async function spawnQaServer() {
     }
     try {
       const res = await fetch(ORIGIN + '/');
-      if (res.status === 200) return { child, origin: ORIGIN };
+      if (res.status === 200) {
+        // 身份闸（MA-1）：确认 3999 确实是这个 child 在监听，而非端口上已有的陌生实例。
+        // 旧实现只认“任意 200 即就绪”，会被第三方服务骗过（65ms 内就把别人的 200 当自己就绪）。
+        let owner = null;
+        try { owner = await listenOwnerPid(); } catch (_) {}
+        if (owner && owner !== String(child.pid)) {
+          await killQaServer(child);
+          throw new Error(
+            `QA server 端口 ${PORT} 已被陌生实例（PID ${owner}）占用，已拒起；` +
+            `绝不把别人的 200 当成自己的实例就绪（MA-1 身份闸）`,
+          );
+        }
+        return { child, origin: ORIGIN };
+      }
     } catch (_) {
       // 还没监听，继续轮询
     }
@@ -86,4 +114,4 @@ async function killQaServer(child) {
   }
 }
 
-module.exports = { spawnQaServer, killQaServer, PORT, HOST, ORIGIN };
+module.exports = { spawnQaServer, killQaServer, PORT, HOST, ORIGIN, listenOwnerPid };

@@ -8,15 +8,68 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 
-const { spawnQaServer, killQaServer } = require('./helpers/qa-server');
+const { spawnQaServer, killQaServer, PORT, ORIGIN, listenOwnerPid } = require('./helpers/qa-server');
 
 const ROOT = path.join(__dirname, '..');
 
 function read(rel) {
   return fs.readFileSync(path.join(ROOT, rel), 'utf8');
 }
+
+// 一次性诱饵：只在该测试体内活着，finally 必关。
+function listenDecoy() {
+  const sock = require('node:net');
+  const server = sock.createServer((conn) => {
+    conn.on('error', () => {});
+    conn.on('data', () => {
+      const body = 'FOREIGN-INSTANCE\n';
+      conn.write('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: '
+        + Buffer.byteLength(body) + '\r\nConnection: close\r\n\r\n' + body);
+      conn.end();
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(Number(PORT), '127.0.0.1', () => resolve(server));
+  });
+}
+const closeDecoy = (server) => new Promise((resolve) => server.close(resolve));
+
+test('MA-1 身份闸：3999 被陌生实例占着时 spawnQaServer 必须直接报错，绝不把「有人应答」当成「我的实例起来了」', async () => {
+  // 评审探针 p5 的常驻版。旧实现（轮询到任意 200 即就绪）65ms 就会对陌生服务报 ready，
+  // 后续测试流量全打到别人身上 —— 头注释那句「绝不连上已有实例」当时并不成立。
+  const decoy = await listenDecoy().catch((err) => {
+    throw new Error('诱饵起不来，3999 已被本机某个陌生进程占用（先把端口腾出来再测）：' + err.message);
+  });
+  try {
+    await assert.rejects(spawnQaServer(), (err) => {
+      assert.match(err.message, /3999/, '错误里必须点明是哪个端口');
+      assert.match(err.message, /占用|被占/, '必须是「端口被占」这一类前置拒绝，不是「启动即退出」或超时');
+      return true;
+    }, '陌生实例在场时工装必须拒起，而不是把它的 200 当成就绪');
+  } finally {
+    await closeDecoy(decoy);
+  }
+});
+
+test('MA-1 端口持有者自证走真实解析层：本进程监听 3999 时 listenOwnerPid() 认出的就是自己', async () => {
+  // 身份闸的地基（desktop/port-lock.js 的 netstat 纯解析层）。这条测不出来说明
+  // spawnQaServer 的「PID === child.pid」那一步在这台机器上是空转。
+  const own = net.createServer();
+  await new Promise((resolve, reject) => {
+    own.once('error', reject);
+    own.listen(Number(PORT), '127.0.0.1', resolve);
+  });
+  try {
+    const owner = await listenOwnerPid();
+    assert.equal(owner, String(process.pid), 'netstat 取到的监听者 PID 必须就是本进程');
+  } finally {
+    await new Promise((resolve) => own.close(resolve));
+  }
+});
 
 test('/vendor/folia/index.html 在隔离端口可取且 no-store', async () => {
   const { child, origin } = await spawnQaServer();
