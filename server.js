@@ -20,6 +20,8 @@ const cloudsearch = neteaseApiFn('cloudsearch');
 const song_detail = neteaseApiFn('song_detail');
 const album = neteaseApiFn('album');
 const artist_detail = neteaseApiFn('artist_detail');
+const artist_album = neteaseApiFn('artist_album');
+const netease_album = neteaseApiFn('album');
 const artist_top_song = neteaseApiFn('artist_top_song');
 const artist_songs = neteaseApiFn('artist_songs');
 const playlist_tracks = neteaseApiFn('playlist_tracks');
@@ -357,6 +359,27 @@ const dailyHotApi = require('./daily-hot-api');
 const { PLATFORM_CHART_CATALOG } = dailyHotApi;
 const dailyHot = dailyHotApi.createDailyHotApi();
 const getDailyHotSongs = dailyHot.getDailyHotSongs;
+
+// 艺人信息聚合路由（批E-2）：名字→id 选条 + 头像/简介/发行列表，缓存落 artist_meta。
+// store 由主进程注入（同 setLocalFileAuthorizer 的做法）；未注入时路由照常工作，只是不缓存。
+let artistMetaStoreProvider = null;
+const artistEnrich = require('./artist-enrich-api').createArtistEnrichApi({
+  search,
+  artistDetail: artist_detail,
+  artistAlbum: artist_album,
+  album: netease_album,
+  getStore: () => (typeof artistMetaStoreProvider === 'function' ? artistMetaStoreProvider() : null),
+  log: (...args) => console.warn(...args),
+});
+/**
+ * 注入 artist_meta 存储句柄提供者（主进程持有 store，本模块不自己开库）。
+ * @param {Function} provider 返回 store 句柄（或 null）的函数。
+ * @returns {void}
+ */
+function setArtistMetaStoreProvider(provider) {
+  if (typeof provider !== 'function') return;
+  artistMetaStoreProvider = provider;
+}
 
 // 全局出口代理：若本机运行着 Clash / V2Ray 等代理并在环境变量中暴露
 // HTTP_PROXY / HTTPS_PROXY，则 server 侧所有出站 fetch 自动经其转发（详见 desktop/global-proxy.js）。
@@ -3233,6 +3256,42 @@ const server = http.createServer(async (req, res) => {
 
   // ---------- 歌曲评论 ----------
   // ---------- 歌手主页 / 热门歌曲 ----------
+  // ---------- 艺人信息聚合（批E-2）：名字→id + 头像/简介/发行列表，带 artist_meta 缓存 ----------
+  // 与下面 /api/artist/detail 的区别：那条按 id 直取并附热门歌曲，这条按**本地艺人标签**起手，
+  // 负责「重名选条 / 多艺人拆名 / TTL 缓存 / 负缓存退避」，为资料库艺人页服务。
+  if (pn === '/api/artist/enrich') {
+    try {
+      sendJSON(res, await artistEnrich.handle(url.searchParams));
+    } catch (err) {
+      console.error('[ArtistEnrich]', err);
+      sendJSON(res, { ok: false, error: 'INTERNAL', artistId: '' });
+    }
+    return;
+  }
+
+  // 「不是这位艺人」的纠正写入口（批E-3c）。写操作走 POST，不拿 GET 做副作用。
+  if (pn === '/api/artist/pin') {
+    if (req.method !== 'POST') { sendJSON(res, { ok: false, error: 'METHOD_NOT_ALLOWED' }, 405); return; }
+    try {
+      sendJSON(res, await artistEnrich.handlePin(await readRequestBody(req)));
+    } catch (err) {
+      console.error('[ArtistPin]', err);
+      sendJSON(res, { ok: false, error: 'INTERNAL' });
+    }
+    return;
+  }
+
+  // 发行二级页的曲目清单（批E-4c）：只给准确的曲目表，播放地址另走既有在线解析链。
+  if (pn === '/api/artist/release') {
+    try {
+      sendJSON(res, await artistEnrich.handleRelease(url.searchParams));
+    } catch (err) {
+      console.error('[ArtistRelease]', err);
+      sendJSON(res, { ok: false, error: 'INTERNAL' });
+    }
+    return;
+  }
+
   if (pn === '/api/artist/detail') {
     try {
       const id = url.searchParams.get('id');
@@ -4334,3 +4393,4 @@ server.bangumiProxyPolicy = {
 module.exports = server;
 // 本地文件代理的授权门：主进程在 server 启动后注入 resolveAuthorizedLocalFile。
 module.exports.setLocalFileAuthorizer = setLocalFileAuthorizer;
+module.exports.setArtistMetaStoreProvider = setArtistMetaStoreProvider;

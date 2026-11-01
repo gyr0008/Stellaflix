@@ -6273,6 +6273,13 @@ async function ensureLocalServerStarted() {
     if (localServer && typeof localServer.setLocalFileAuthorizer === 'function') {
       localServer.setLocalFileAuthorizer(resolveAuthorizedLocalFile);
     }
+    // 艺人元信息缓存：把曲库 store 交给服务端聚合路由。server.js 与本进程同进程，
+    // 路由可直接读写 artist_meta，不必绕 IPC；store 未就绪时提供者为 null，路由自动不缓存。
+    if (localServer && typeof localServer.setArtistMetaStoreProvider === 'function') {
+      localServer.setArtistMetaStoreProvider(() => {
+        try { return getLocalLibraryStore(); } catch (_e) { return null; }
+      });
+    }
     writeStartupState('server-ready', { serverReadyAt: Date.now(), port });
     return localServer;
   })().catch((error) => {

@@ -331,6 +331,27 @@ SCHEMA_STATEMENTS.push(buildCacheTableDdl('lyrics', LYRIC_COLUMNS, [
   "extra TEXT NOT NULL DEFAULT ''",
 ]));
 
+// 艺人元信息缓存（批E-1）：抓取层（server 侧聚合路由）写，mlib 页读。
+// 键 = 归一艺名，与本地轴 `local-artist:` 同一套归一；归一由调用方负责，本层只存原文。
+// 只追加表：老库下次打开自动建（IF NOT EXISTS），没有迁移脚本，也不动任何既有表。
+// pinned=1 表示用户手动纠正过艺人身份，写入时不得被自动抓取覆盖 resolved_id。
+SCHEMA_STATEMENTS.push('CREATE TABLE IF NOT EXISTS artist_meta ('
+  + 'key TEXT PRIMARY KEY, '
+  + "resolved_id TEXT NOT NULL DEFAULT '', "
+  + "resolved_name TEXT NOT NULL DEFAULT '', "
+  + "avatar_url TEXT NOT NULL DEFAULT '', "
+  + "brief TEXT NOT NULL DEFAULT '', "
+  + 'music_size INTEGER NOT NULL DEFAULT 0, '
+  + 'album_size INTEGER NOT NULL DEFAULT 0, '
+  + "releases_json TEXT NOT NULL DEFAULT '', "
+  + 'meta_fetched_at INTEGER NOT NULL DEFAULT 0, '
+  + 'releases_fetched_at INTEGER NOT NULL DEFAULT 0, '
+  + 'fail_count INTEGER NOT NULL DEFAULT 0, '
+  + 'last_fail_at INTEGER NOT NULL DEFAULT 0, '
+  + "fail_code TEXT NOT NULL DEFAULT '', "
+  + 'pinned INTEGER NOT NULL DEFAULT 0, '
+  + 'updated_at INTEGER NOT NULL DEFAULT 0)');
+
 const INDEX_STATEMENTS = [
   'CREATE INDEX IF NOT EXISTS idx_files_root_sort ON files(root_id, sort_index)',
   // 索引回写按「根 + song_key」或「根 + 指纹」定位。单列索引在 `root_id=? AND song_key=?` 下会被
@@ -352,6 +373,8 @@ const INDEX_STATEMENTS = [
   'CREATE INDEX IF NOT EXISTS idx_assets_path_key ON assets(path_key)',
   'CREATE INDEX IF NOT EXISTS idx_lyrics_saved ON lyrics(saved_at)',
   'CREATE INDEX IF NOT EXISTS idx_lyrics_path_key ON lyrics(path_key)',
+  // 后台补墙按「最近更新」挑待补的行，与清理无关，单列足够。
+  'CREATE INDEX IF NOT EXISTS idx_artist_meta_updated ON artist_meta(updated_at)',
 ];
 
 const FILE_UPSERT_SQL = (() => {
@@ -1363,6 +1386,158 @@ function createLocalLibraryStore(options) {
     return { ok: true, deleted: deleted };
   }
 
+  // ---------- 艺人元信息缓存（批E-1） ----------
+  // 读：一次拿齐调用方关心的键（不存在的键不占位，调用方按缺键判定「待补」）。
+  // 写：先与已有行合并再整行 upsert —— 头像/简介与发行列表是两个 TTL 分开抓的，
+  //     任一方单独写回都不许把另一方抹掉（同 writeAssetRecord 里 localReplayGain 的教训）。
+  // 冻结：pinned=1 的行，resolved_id / resolved_name 不接受自动写回覆盖，只能经 pinArtistMeta 改。
+
+  /**
+   * 读取艺人元信息缓存。
+   * @param {Array<string>} keys 归一艺名。
+   * @returns {object} {ok, records:{key:record}}；缺键不出现在 records 里。
+   */
+  function readArtistMeta(keys) {
+    if (!ensureOpen()) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    const statement = prepare('SELECT * FROM artist_meta WHERE key=?');
+    if (!statement) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    const records = {};
+    for (const rawKey of keys || []) {
+      const key = toText(rawKey);
+      if (!key || records[key]) continue;
+      const row = statement.get(key);
+      if (!row) continue;
+      records[key] = artistMetaRecordFromRow(row);
+    }
+    return { ok: true, records: records };
+  }
+
+  /**
+   * 写入艺人元信息（合并式，只覆盖本次显式给出的字段）。
+   * @param {object|Array<object>} records 记录或记录数组（camelCase）。
+   * @returns {object} {ok, saved, skipped}。
+   */
+  function writeArtistMeta(records) {
+    if (!ensureOpen()) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    const list = Array.isArray(records) ? records : (records ? [records] : []);
+    if (!list.length) return { ok: true, saved: 0, skipped: 0 };
+    const lookup = prepare('SELECT * FROM artist_meta WHERE key=?');
+    const upsert = prepare(ARTIST_META_UPSERT_SQL);
+    if (!lookup || !upsert) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    let saved = 0;
+    let skipped = 0;
+    for (const rec of list) {
+      const key = toText(rec && rec.key);
+      if (!key) { skipped += 1; continue; }
+      const existing = lookup.get(key) || null;
+      const row = artistMetaRowForWrite(existing, rec, null);
+      try {
+        upsert.run(...ARTIST_META_COLUMNS.map((column) => row[column]));
+        saved += 1;
+      } catch (_e) {
+        skipped += 1; // 单条失败不阻断其余（与其它批写口径一致）
+      }
+    }
+    return { ok: true, saved: saved, skipped: skipped };
+  }
+
+  /**
+   * 冻结/改写艺人身份（用户手动纠正入口）。
+   * `artistId` 传空串表示「都不是」：解绑身份但保持 pinned=1，此后不再自动抓取。
+   * @param {string} key 归一艺名。
+   * @param {string} artistId 目标艺人 id；空串＝解绑。
+   * @param {string} name 目标艺人显示名。
+   * @returns {object} {ok} 或 {ok:false,error}。
+   */
+  function pinArtistMeta(key, artistId, name) {
+    const k = toText(key);
+    if (!k) return { ok: false, error: 'LOCAL_LIBRARY_DB_KEY_REQUIRED' };
+    if (!ensureOpen()) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    const lookup = prepare('SELECT * FROM artist_meta WHERE key=?');
+    const upsert = prepare(ARTIST_META_UPSERT_SQL);
+    if (!lookup || !upsert) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    const existing = lookup.get(k) || null;
+    const row = artistMetaRowForWrite(existing, { key: k }, { resolvedId: toText(artistId), resolvedName: toText(name) });
+    // 身份真的换了，旧内容就属于别人：头像/简介/发行与 TTL 必须一起清，
+    // 否则下一次读会因为 metaFetchedAt 还新鲜而把上一位的照片贴到新的这位头上。
+    if (toText(existing && existing.resolved_id) !== toText(artistId)) {
+      row.avatar_url = '';
+      row.brief = '';
+      row.music_size = 0;
+      row.album_size = 0;
+      row.releases_json = '';
+      row.meta_fetched_at = 0;
+      row.releases_fetched_at = 0;
+      row.fail_count = 0;
+      row.last_fail_at = 0;
+      row.fail_code = '';
+    }
+    try {
+      upsert.run(...ARTIST_META_COLUMNS.map((column) => row[column]));
+    } catch (e) {
+      return { ok: false, error: e.message || 'LOCAL_LIBRARY_DB_ARTIST_PIN_FAILED' };
+    }
+    return { ok: true };
+  }
+
+  /**
+   * 记一次抓取失败（供调用方做指数退避）。只增计数与时间戳，绝不动身份与内容列。
+   * @param {string} key 归一艺名。
+   * @param {string} code 失败代码（NETWORK / RISK_CONTROL / NOT_FOUND …）。
+   * @returns {object} {ok, failCount, lastFailAt}。
+   */
+  function markArtistMetaFail(key, code) {
+    const k = toText(key);
+    if (!k) return { ok: false, error: 'LOCAL_LIBRARY_DB_KEY_REQUIRED' };
+    if (!ensureOpen()) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    const statement = prepare(ARTIST_META_FAIL_SQL);
+    if (!statement) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    const now = Date.now();
+    try {
+      statement.run(k, now, toText(code), now);
+    } catch (e) {
+      return { ok: false, error: e.message || 'LOCAL_LIBRARY_DB_ARTIST_FAIL_MARK_FAILED' };
+    }
+    const row = prepare('SELECT fail_count, last_fail_at FROM artist_meta WHERE key=?').get(k);
+    return { ok: true, failCount: toInt(row && row.fail_count), lastFailAt: toInt(row && row.last_fail_at) };
+  }
+
+  /**
+   * 清空艺人元信息缓存（设置页「清除艺人信息」）。
+   * @returns {object} {ok, removed}。
+   */
+  function clearArtistMeta() {
+    if (!ensureOpen()) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    const statement = prepare('DELETE FROM artist_meta');
+    if (!statement) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    try {
+      return { ok: true, removed: toInt(statement.run().changes) };
+    } catch (e) {
+      return { ok: false, error: e.message || 'LOCAL_LIBRARY_DB_ARTIST_CLEAR_FAILED' };
+    }
+  }
+
+  /**
+   * 解除身份冻结并清空派生数据（用户点「恢复自动」）。
+   * 必须连内容一起清：解冻意味着重新按名字检索，旧的 avatar/brief/releases 属于上一位，留着就是错的。
+   * @param {string} key 归一艺名。
+   * @returns {object} {ok, removed}。
+   */
+  function unpinArtistMeta(key) {
+    const k = toText(key);
+    if (!k) return { ok: false, error: 'LOCAL_LIBRARY_DB_KEY_REQUIRED' };
+    if (!ensureOpen()) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    const statement = prepare('UPDATE artist_meta SET pinned=0, resolved_id=?, resolved_name=?, avatar_url=?, '
+      + 'brief=?, music_size=0, album_size=0, releases_json=?, meta_fetched_at=0, releases_fetched_at=0, '
+      + 'fail_count=0, last_fail_at=0, fail_code=?, updated_at=? WHERE key=?');
+    if (!statement) return { ok: false, error: openError || 'SQLITE_UNAVAILABLE' };
+    try {
+      return { ok: true, removed: toInt(statement.run('', '', '', '', '', '', Date.now(), k).changes) };
+    } catch (e) {
+      return { ok: false, error: e.message || 'LOCAL_LIBRARY_DB_ARTIST_UNPIN_FAILED' };
+    }
+  }
+
   return {
     filePath: dbPath,
     isAvailable: () => !!ensureOpen(),
@@ -1385,6 +1560,12 @@ function createLocalLibraryStore(options) {
     clearPlayStats: clearPlayStats,
     setFavorite: setFavorite,
     readStats: readStats,
+    readArtistMeta: readArtistMeta,
+    writeArtistMeta: writeArtistMeta,
+    pinArtistMeta: pinArtistMeta,
+    unpinArtistMeta: unpinArtistMeta,
+    markArtistMetaFail: markArtistMetaFail,
+    clearArtistMeta: clearArtistMeta,
     trim: trim,
     close: close,
   };
@@ -1392,6 +1573,113 @@ function createLocalLibraryStore(options) {
 
 const ASSET_UPSERT_SQL = buildCacheUpsertSql('assets', ASSET_COLUMNS, ['cover_mime', 'cover_data', 'cover_bytes', 'extra']);
 const LYRIC_UPSERT_SQL = buildCacheUpsertSql('lyrics', LYRIC_COLUMNS, ['path_key', 'fingerprint', 'bytes', 'extra']);
+
+// 艺人元信息列序（upsert 参数顺序与之一一对应）。
+const ARTIST_META_COLUMNS = [
+  'key', 'resolved_id', 'resolved_name', 'avatar_url', 'brief', 'music_size', 'album_size',
+  'releases_json', 'meta_fetched_at', 'releases_fetched_at', 'fail_count', 'last_fail_at',
+  'fail_code', 'pinned', 'updated_at',
+];
+const ARTIST_META_UPSERT_SQL = 'INSERT INTO artist_meta (' + ARTIST_META_COLUMNS.join(', ') + ') VALUES ('
+  + ARTIST_META_COLUMNS.map(() => '?').join(', ') + ') ON CONFLICT(key) DO UPDATE SET '
+  + ARTIST_META_COLUMNS.filter((column) => column !== 'key')
+    .map((column) => column + '=excluded.' + column).join(', ');
+// 失败计数原地自增：不整行重写，因此不会碰到身份列与内容列。
+const ARTIST_META_FAIL_SQL = 'INSERT INTO artist_meta (key, fail_count, last_fail_at, fail_code, updated_at) '
+  + 'VALUES (?, 1, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET '
+  + 'fail_count=artist_meta.fail_count+1, last_fail_at=excluded.last_fail_at, '
+  + 'fail_code=excluded.fail_code, updated_at=excluded.updated_at';
+
+/**
+ * 把「本次要写的字段」叠到「已有行」上，产出一整行待 upsert 的值。
+ * 未给出的字段一律保留旧值；`pinned=1` 时身份两列冻结（自动抓取不得改）。
+ * @param {object|null} existing 已有行（snake_case）。
+ * @param {object} rec 本次记录（camelCase）；rec.releases 存在时才重建 releases_json。
+ * @param {object|null} override 用户纠正覆盖面：{resolvedId, resolvedName}（传了即置 pinned=1）。
+ * @returns {object} snake_case 整行。
+ */
+function artistMetaRowForWrite(existing, rec, override) {
+  const base = existing || {};
+  const row = {
+    key: toText(rec && rec.key),
+    resolved_id: toText(base.resolved_id),
+    resolved_name: toText(base.resolved_name),
+    avatar_url: toText(base.avatar_url),
+    brief: toText(base.brief),
+    music_size: toInt(base.music_size),
+    album_size: toInt(base.album_size),
+    releases_json: toText(base.releases_json),
+    meta_fetched_at: toInt(base.meta_fetched_at),
+    releases_fetched_at: toInt(base.releases_fetched_at),
+    fail_count: toInt(base.fail_count),
+    last_fail_at: toInt(base.last_fail_at),
+    fail_code: toText(base.fail_code),
+    pinned: toInt(base.pinned) ? 1 : 0,
+    updated_at: Date.now(),
+  };
+  const source = rec || {};
+  if (source.resolvedId !== undefined) row.resolved_id = toText(source.resolvedId);
+  if (source.resolvedName !== undefined) row.resolved_name = toText(source.resolvedName);
+  if (source.avatarUrl !== undefined) row.avatar_url = toText(source.avatarUrl);
+  if (source.brief !== undefined) row.brief = toText(source.brief);
+  if (source.musicSize !== undefined) row.music_size = toInt(source.musicSize);
+  if (source.albumSize !== undefined) row.album_size = toInt(source.albumSize);
+  if (source.metaFetchedAt !== undefined) row.meta_fetched_at = toInt(source.metaFetchedAt);
+  if (source.releasesFetchedAt !== undefined) row.releases_fetched_at = toInt(source.releasesFetchedAt);
+  if (source.failCount !== undefined) row.fail_count = toInt(source.failCount);
+  if (source.lastFailAt !== undefined) row.last_fail_at = toInt(source.lastFailAt);
+  if (source.failCode !== undefined) row.fail_code = toText(source.failCode);
+  if (source.releases !== undefined) {
+    try {
+      row.releases_json = JSON.stringify(Array.isArray(source.releases) ? source.releases : []);
+    } catch (_e) { /* 序列化失败保留旧值，绝不写空把已抓到的发行抹掉 */ }
+  }
+  if (row.pinned) {
+    // 冻结身份：自动抓取写回只许更新头像/简介/发行，不许换人。
+    row.resolved_id = toText(base.resolved_id);
+    row.resolved_name = toText(base.resolved_name);
+  }
+  if (override) {
+    row.pinned = 1;
+    if (override.resolvedId !== undefined) row.resolved_id = toText(override.resolvedId);
+    if (override.resolvedName !== undefined) row.resolved_name = toText(override.resolvedName);
+  }
+  return row;
+}
+
+/**
+ * 行 → 渲染层记录（camelCase + releases 解成数组）。
+ * @param {object} row artist_meta 行。
+ * @returns {object|null} 记录；入参为空时返回 null。
+ */
+function artistMetaRecordFromRow(row) {
+  if (!row) return null;
+  const record = {
+    key: toText(row.key),
+    resolvedId: toText(row.resolved_id),
+    resolvedName: toText(row.resolved_name),
+    avatarUrl: toText(row.avatar_url),
+    brief: toText(row.brief),
+    musicSize: toInt(row.music_size),
+    albumSize: toInt(row.album_size),
+    metaFetchedAt: toInt(row.meta_fetched_at),
+    releasesFetchedAt: toInt(row.releases_fetched_at),
+    failCount: toInt(row.fail_count),
+    lastFailAt: toInt(row.last_fail_at),
+    failCode: toText(row.fail_code),
+    pinned: !!toInt(row.pinned),
+    updatedAt: toInt(row.updated_at),
+    releases: [],
+  };
+  const raw = toText(row.releases_json);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) record.releases = parsed;
+    } catch (_e) { /* 破损 JSON 按空数组：缓存可重建，不值得抛 */ }
+  }
+  return record;
+}
 
 /**
  * 按列类型把 SQLite 值还原成渲染层记录里的原始类型。
