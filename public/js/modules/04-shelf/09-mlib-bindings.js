@@ -296,7 +296,7 @@
     return false;
   }
 
-  // ---------- 返回钮（C1）：#mlib-detail-back → closeDetail。仍是同一条 click 委托，不新增监听 ----------
+  // ---------- 返回钮（C1）：#mlib-detail-back → popDetailView（栈式弹一层）。仍是同一条 click 委托，不新增监听 ----------
   // 用**专用 id 选择器**而非 [data-mlib-action] 词汇：data-mlib-action 的 token 由读层 getStateCopy 给
   //（import/retry＝状态盒动作，与「返回」这种壳层 chrome 是两套词汇）；把返回塞进那套词汇就得让读层多吐一个
   // action token，改的是读层的动作契约。chrome 钮用固定 id 选择器，读层契约零改动。
@@ -306,8 +306,71 @@
   function runDetailBack(t) {
     if (!t.closest(DETAIL_BACK_SELECTOR)) return false;
     if (!hasBodyClass('mlib-detail-open')) return true; // 命中返回钮但详情没开＝已识别为返回意图但无操作，不落到轴分支
-    callPageAction('closeDetail', []);
+    // 批E-4d：返回是**栈式**的 —— 弹掉最上面那一层（发行页→上一层→退出详情）。
+    // 弹哪一层由页面层判断；绑定层不读栈，也不自己决定关掉什么。
+    callPageAction('popDetailView', []);
     return true;
+  }
+
+  // ---------- 简介展开/收起（批E-3）：本层只识别意图，翻转动作归页面层 ----------
+  // 为什么不在页面层直接挂监听：资料库的唯一 click 委托属于本模块（F2 单一属主），
+  // tests/mlib-page-playback.test.js 有一条源码守卫钉住「页面模块不监听任何事件」。
+  // 所以页面层只导出 toggleArtistBio，命中本选择器后转调，DOM 翻转仍由页面层做（内容属主不变）。
+  // 注意：本模块有源码守卫禁止出现轴名/卡文案字面量（mlib-bindings-contract ①），注释也别写。
+  var ARTIST_BIO_TOGGLE_SELECTOR = '.stella-mlib-artist-bio-toggle';
+  var ARTIST_RELEASES_TOGGLE_SELECTOR = '.stella-mlib-overview-toggle';
+  var ARTIST_PIN_OPEN_SELECTOR = '.stella-mlib-pin-open';
+  var ARTIST_PIN_PICK_SELECTOR = '[data-mlib-pin-pick]';
+
+  function runArtistBioToggle(t) {
+    var btn = t.closest(ARTIST_BIO_TOGGLE_SELECTOR);
+    if (btn) {
+      // 闸＝mlib-detail-open：简介区只长在全屏二级详情里，详情没开就静默吞掉，不落到轴分支。
+      if (!hasBodyClass('mlib-detail-open')) return true;
+      callPageAction('toggleArtistBio', [btn]);
+      return true;
+    }
+    var rel = t.closest(ARTIST_RELEASES_TOGGLE_SELECTOR);
+    if (rel) {
+      if (!hasBodyClass('mlib-detail-open')) return true;
+      callPageAction('toggleArtistReleases', [rel]);
+      return true;
+    }
+    // 纠正入口（批E-3c）：开合候选面板 + 选人。选择值只认 data-mlib-pin-pick 属性，
+    // 本层不解释它的含义（'none'/'auto'/具体 id 的语义全归页面层）。
+    var open = t.closest(ARTIST_PIN_OPEN_SELECTOR);
+    if (open) {
+      if (!hasBodyClass('mlib-detail-open')) return true;
+      callPageAction('toggleArtistPinChooser', []);
+      return true;
+    }
+    var pick = t.closest(ARTIST_PIN_PICK_SELECTOR);
+    if (pick) {
+      if (!hasBodyClass('mlib-detail-open')) return true;
+      callPageAction('chooseArtistPin', [pick.getAttribute('data-mlib-pin-pick')]);
+      return true;
+    }
+    return false;
+  }
+
+  // ---------- 发行二级页（批E-4c）：发行卡 / 返回 / 曲目播放 ----------
+  // 排在播放与详情两条分支**之前**：发行卡沿用 .stella-mlib-album-card 的外形（复用卡面样式），
+  // 发行页的行也沿用 .stella-mlib-track；不先摘走，它们会被当成普通卡/本地曲行处理。
+  var RELEASE_CARD_SELECTOR = '.stella-mlib-release-card';
+  var RELEASE_TRACK_SELECTOR = '[data-mlib-release-track]';
+
+  function runReleaseIntent(t) {
+    var card = t.closest(RELEASE_CARD_SELECTOR);
+    if (card) {
+      callPageAction('openRelease', [card.getAttribute('data-mlib-release-id')]);
+      return true;
+    }
+    var row = t.closest(RELEASE_TRACK_SELECTOR);
+    if (row) {
+      callPageAction('playReleaseTrack', [row.getAttribute('data-mlib-release-track')]);
+      return true;
+    }
+    return false;
   }
 
   function onCardClick(e) {
@@ -316,13 +379,17 @@
     // 先判状态盒动作钮：它在已展开的资料库内部，与首页卡入口是两条互不相干的轴。
     var actionNode = t.closest(ACTION_SELECTOR);
     if (actionNode) { runStateAction(actionNode); return; }
+    // 发行二级页（批E-4c）必须排在播放/详情之前：它复用了卡与行的类名。
+    if (runReleaseIntent(t)) return;
     // 再判播放/详情意图（同一条委托的第三个分支）：排在 video-home-collapsed 之前——资料库已展开时
     // 封面/曲目行在画面正中央，那个类收起的是首页卡，与资料库内的播放钮/详情入口不同源，不该把它一起吃掉。
     if (runPlayIntent(t)) return;
     // 批D：弹窗 chrome（关闭/遮罩/整单/随机/简介）——排在播放之后、返回钮之前：
     // 弹窗里的曲目行已被 TRACK_ROW_SELECTOR 那条分支吃掉，chrome 钮不得和行/卡抢顺序。
     if (runModalChrome(t)) return;
-    // 返回钮（二级详情→网格）：详情视图里的 chrome，命中即 closeDetail；不在详情里＝无操作但仍算已识别。
+    // 简介展开/收起（批E-3）：全屏详情里的 chrome，排在返回钮之前（两者都在详情视图内）。
+    if (runArtistBioToggle(t)) return;
+    // 返回钮（二级详情→网格）：详情视图里的 chrome，命中即弹一层（栈式）；不在详情里＝无操作但仍算已识别。
     if (runDetailBack(t)) return;
     // 影视态专属 Home 收起（body.video-home-collapsed，index.css 此时本就隐藏首页）：
     // 闸在点击入口，不在 window.mlibOpenAxis 直调面。
@@ -371,6 +438,10 @@
       if (typeof e.stopPropagation === 'function') e.stopPropagation();
       if (hasBodyClass('mlib-detail-open')) {
         var p = page();
+        // 批E-4d：ESC 与返回钮同口径，都是**栈式** —— 先回上一层，再退详情。
+        if (p && typeof p.popDetailView === 'function') {
+          try { p.popDetailView(); return; } catch (err) { /* fallthrough */ }
+        }
         if (p && typeof p.closeDetail === 'function') {
           try { p.closeDetail(); return; } catch (err) { /* fallthrough */ }
         }

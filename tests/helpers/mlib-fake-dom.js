@@ -311,7 +311,17 @@ const SHELL = [
             id: 'mlib-view-detail', children: [
               { tag: 'button', id: 'mlib-detail-back', text: '返回' },
               { id: 'mlib-detail-head' },
+              // 批E-3：与 public/index.html 同序同 id（艺人轴专用的分区容器与总览行容器）。
+              { id: 'mlib-detail-sections' },
+              { id: 'mlib-detail-more' },
               { id: 'mlib-detail-tracks' },
+              // 批E-4c：发行二级页（第三层），默认 hidden。返回只有顶部那一枚（#mlib-detail-back）。
+              {
+                tag: 'div', id: 'mlib-release-view', attrs: { hidden: 'hidden' }, children: [
+                  { id: 'mlib-release-head' },
+                  { id: 'mlib-release-tracks' },
+                ],
+              },
             ],
           },
         ],

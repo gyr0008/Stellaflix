@@ -339,7 +339,18 @@
             <span>返回</span>
           </button>
           <div id="mlib-detail-head"></div>
+          <!-- 艺人轴专用两枚容器（批E-3）。默认空、零高度：专辑/歌单轴走弹窗，压根不显示这一层，
+               所以对既有布局零影响；只有艺人全屏详情才会被填充。 -->
+          <div id="mlib-detail-sections"></div>
+          <div id="mlib-detail-more"></div>
           <div id="mlib-detail-tracks"></div>
+          <!-- 发行二级页（批E-4c）：艺人详情里点某张发行卡进入的第三层。默认 hidden，不影响任何既有布局。
+               返回只有顶部那一枚「← 返回」（#mlib-detail-back），它是栈式的：弹一层回上一层。
+               这里**不再另放返回钮** —— 两个「返回」同屏会让人分不清该退到哪一层。 -->
+          <div id="mlib-release-view" hidden>
+            <div id="mlib-release-head"></div>
+            <div id="mlib-release-tracks"></div>
+          </div>
         </div>
         <!-- 收尾占位（参照库同一位置，滚动容器最后一个子节点）：最后一行不被底部淡出带压住、不被播放器条挡住。 -->
         <div class="stella-mlib-end-cap" aria-hidden="true"></div>
@@ -1341,6 +1352,18 @@
             <div class="cache-storage-row muted"><span>设置与登录资料（安全固定）</span><b id="cache-storage-userdata-size">—</b></div>
             <code class="cache-storage-path small" id="cache-storage-userdata-path">—</code>
             <div class="fx-sub cache-storage-note" id="cache-storage-note">歌词缓存立即切换；网络、节奏分析与 WE 静音场景缓存目录在下次重启后切换。</div>
+          </div>
+          <!-- 联网补全（批E-4）：这里是全应用唯一会让程序主动访问第三方的地方，必须让用户看得见、关得掉。 -->
+          <div class="fx-section-label">联网补全</div>
+          <div class="cache-storage-panel" id="artist-warm-panel">
+            <div class="cache-storage-row"><span>补全艺人头像</span><b id="artist-warm-state">读取中…</b></div>
+            <div class="cache-storage-actions">
+              <button class="fx-mini-btn ghost" type="button" id="artist-warm-toggle"
+                onclick="toggleStellaflixArtistWarm()">切换</button>
+              <button class="fx-mini-btn ghost" type="button" id="artist-warm-run"
+                onclick="runStellaflixArtistWarmNow()">立即补一轮</button>
+            </div>
+            <div class="fx-sub">开启后会在资料库空闲时访问网易云，为艺人墙补齐头像。只发送艺人名字，不携带账号、cookie 或任何本机信息；单次会话最多补 80 位，连续失败会自动停。</div>
           </div>
           <div class="fx-slider"><label>粒子尺寸</label><input id="fx-point" type="range" min="0.5" max="2.2"
               step="0.01"><output></output></div>

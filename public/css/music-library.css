@@ -460,6 +460,218 @@ html.stella-mlib-has-hover .stella-mlib-artist-card:hover .stella-mlib-artist-ar
   color: rgba(255, 255, 255, .7)
 }
 
+/* ---------- 艺人简介（批E-3）：来源行 + 正文 + 展开钮 ----------
+   数值逐字取自参照库 index.css:3034-3089 的 .mlib-artist-bio-*，只换前缀，不估算。
+   默认收起为 4 行：顶部信息区不得把下方作品挤出首屏（参照库同一条取舍）。 */
+.stella-mlib-artist-bio {
+  margin-top: 10px;
+  max-width: 62ch
+}
+
+.stella-mlib-artist-bio-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 10.5px;
+  letter-spacing: .04em;
+  color: rgba(255, 255, 255, .38)
+}
+
+.stella-mlib-artist-bio-link {
+  color: rgba(255, 255, 255, .52);
+  text-decoration: none;
+  border-bottom: 1px solid rgba(255, 255, 255, .22)
+}
+
+.stella-mlib-artist-bio-link:hover {
+  color: #fff;
+  border-bottom-color: rgba(255, 255, 255, .5)
+}
+
+.stella-mlib-artist-bio-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.62;
+  color: rgba(255, 255, 255, .62);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden
+}
+
+.stella-mlib-artist-bio-text.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible
+}
+
+.stella-mlib-artist-bio-toggle {
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgba(255, 255, 255, .55);
+  font: 500 12px inherit;
+  cursor: pointer
+}
+
+.stella-mlib-artist-bio-toggle:hover {
+  color: #fff
+}
+
+/* ---------- 总览行（批E-3）：共 N 张发行 · 你收藏了 M 张 ----------
+   只陈述事实，不算「还差多少」：实测单艺人线上发行 35~100 张（spec §12.5），
+   对收藏 1 首歌的用户说「还差 61 张」在资料库场景里是荒谬的。 */
+.stella-mlib-detail-overview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: clamp(16px, 1.8vw, 22px);
+  font-size: 12px;
+  color: rgba(255, 255, 255, .55);
+  font-variant-numeric: tabular-nums
+}
+
+.stella-mlib-overview-sep {
+  color: rgba(255, 255, 255, .26)
+}
+
+/* 展开/收起钮：靠 margin-left:auto 顶到行尾（该行本身是 flex）。 */
+.stella-mlib-overview-toggle {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgba(255, 255, 255, .55);
+  font: 500 12px inherit;
+  cursor: pointer
+}
+
+.stella-mlib-overview-toggle:hover {
+  color: #fff
+}
+
+/* ---------- 发行分区（批E-3b）：标题行 + 卡墙 ----------
+   分区上间距、标题字号、计数样式逐字取自参照库 index.css:1858-1878 / 3088-3094，只换前缀。
+   网格列数照参照库的三档（5 / ≤1080→4 / ≤860→3）；它那套 @container 不可用（容器不能查询自身），
+   故与全站一致改用视口查询。 */
+.stella-mlib-artist-section {
+  margin-top: clamp(22px, 2.6vw, 34px)
+}
+
+.stella-mlib-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 18px
+}
+
+.stella-mlib-section-title {
+  margin: 0;
+  font-size: clamp(16px, 1.5vw, 20px);
+  font-weight: 700;
+  letter-spacing: .01em;
+  color: #fff
+}
+
+.stella-mlib-section-count {
+  font-size: 12px;
+  color: rgba(255, 255, 255, .42);
+  font-variant-numeric: tabular-nums
+}
+
+.stella-mlib-grid-releases {
+  display: grid;
+  grid-template-columns: repeat(var(--stella-mlib-release-cols, 5), minmax(0, 1fr));
+  gap: clamp(16px, 1.8vw, 26px) clamp(14px, 1.6vw, 24px)
+}
+
+@media (max-width: 1080px) {
+  .stella-mlib-grid-releases {
+    --stella-mlib-release-cols: 4
+  }
+}
+
+@media (max-width: 860px) {
+  .stella-mlib-grid-releases {
+    --stella-mlib-release-cols: 3
+  }
+}
+
+/* 未在库的发行：降饱和降透明，但**内容照常显示**——匹配失败不是删除理由。 */
+.stella-mlib-release-card.is-not-in-library .stella-mlib-art {
+  filter: saturate(.55);
+  opacity: .72
+}
+
+/* 发行卡这一批只做展示（没有点击行为就不装成能点） */
+.stella-mlib-release-card {
+  cursor: default
+}
+
+/* ---------- 纠正入口（批E-3c）：一行文字钮 + 可展开的候选面板 ----------
+   全用极小的字号与半透明浅灰：它是补充动作，不该在信息区抢注意力。 */
+.stella-mlib-pin {
+  margin-top: 8px
+}
+
+.stella-mlib-pin-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgba(255, 255, 255, .40);
+  font: 500 11.5px inherit;
+  cursor: pointer;
+  transition: color .18s ease
+}
+
+.stella-mlib-pin-open:hover {
+  color: rgba(255, 255, 255, .82)
+}
+
+.stella-mlib-pin-panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  max-width: 62ch
+}
+
+.stella-mlib-pin-option {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .04);
+  color: rgba(255, 255, 255, .74);
+  font: 500 12px inherit;
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, color .18s ease
+}
+
+.stella-mlib-pin-option:hover {
+  background: rgba(255, 255, 255, .10);
+  border-color: rgba(255, 255, 255, .24);
+  color: #fff
+}
+
+.stella-mlib-pin-option-meta {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, .42);
+  font-variant-numeric: tabular-nums
+}
+
+/* 「都不是」与「恢复自动」是同一条退路的两端，字号再收一档，避免被误当成候选。 */
+.stella-mlib-pin-option.is-none,
+.stella-mlib-pin-option.is-reset {
+  color: rgba(255, 255, 255, .52);
+  border-style: dashed;
+  font-size: 11.5px
+}
+
 /* ---------- 详情页（二级视图，由 body.mlib-detail-open 切换显隐） ---------- */
 /* 批D（10-26）按轴分流：全屏详情只剩艺人轴——专辑/歌单走居中弹窗（文末「详情弹窗」段）。
    #mlib-view-detail 的按轴闸（艺人铺、专辑/歌单不铺）与 #mlib-view-grid 在弹窗轴的
@@ -473,7 +685,8 @@ body.mlib-detail-open.mlib-axis-artists #mlib-view-grid {
 }
 
 /* 返回按钮：胶囊形，弱边框，悬停提亮 */
-#mlib-detail-back {
+#mlib-detail-back,
+#mlib-release-back {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -741,6 +954,29 @@ body.mlib-detail-open.mlib-axis-playlists #mlib-view-grid { display: block }
 #mlib-detail-tracks {
   margin: 26px auto 0;
   max-width: 1240px
+}
+
+/* 批E-3 新增的两枚容器：必须与详情头/曲目表同列，否则宽窗口下又会左贴滚动容器内边距
+   （就是上面刚修掉的 592px 那个坑的复现路径）。空容器零高度，不影响专辑/歌单轴的弹窗形态。 */
+#mlib-detail-sections,
+#mlib-detail-more {
+  max-width: 1240px;
+  margin: 0 auto
+}
+
+/* 发行二级页（批E-4c）：与详情同列；hidden 时必须真的不占位（作者样式可能盖掉 UA 的 display:none）。 */
+#mlib-release-view[hidden] {
+  display: none
+}
+
+#mlib-release-head,
+#mlib-release-tracks {
+  max-width: 1240px;
+  margin: 0 auto
+}
+
+#mlib-release-tracks {
+  margin-top: 26px
 }
 
 .stella-mlib-track + .stella-mlib-track::after {

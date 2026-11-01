@@ -32,7 +32,8 @@ test('openDetail：置 mlib-detail-open、网格视图 aria-hidden、详情头�
   assert.ok(eyebrow, '头部必须有 eyebrow 元素');
   assert.ok(title, '头部必须有标题元素');
   assert.ok(meta, '头部必须有 head-meta 元素');
-  assert.equal(meta.textContent, '3 首 · 2005', 'head-meta＝参照库式「N 首」量词 + 发行年（页面拥有「首」单位串）');
+  assert.equal(meta.textContent, '1 张专辑 · 3 首 · 2005',
+    'head-meta＝本地专辑数（批E-3 引入，参照库 06-music-library.js:858 同一「本地关联数量」口径）+「N 首」+ 发行年');
   assert.equal(title.textContent, '十一月的萧邦', '标题＝entity.title 原文（textContent，非注入）');
   assert.equal(eyebrow.textContent, '周杰伦', 'eyebrow＝entity.sub（读层既有串，不新造文案）');
 });
