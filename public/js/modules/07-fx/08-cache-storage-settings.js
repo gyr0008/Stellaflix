@@ -50,6 +50,8 @@ function applyStellaflixCacheSettings(snapshot) {
 }
 
 function refreshStellaflixCacheSettings() {
+  // 面板每次刷新占用时顺带对齐「联网补全」开关状态：用户可能在别的入口改过。
+  refreshStellaflixArtistWarmState();
   if (!window.desktopWindow || typeof window.desktopWindow.getCacheSettings !== 'function') {
     applyStellaflixCacheSettings({ ok: false, error: '仅桌面版支持本地缓存路径设置' });
     return Promise.resolve();
@@ -77,4 +79,87 @@ function restartStellaflixForCachePath() {
   window.desktopWindow.restartApp();
 }
 
+// ---------------------------------------------------------------------------
+// 联网补全开关（批E-4）
+// 这是全应用唯一会让程序主动访问第三方（网易云）的功能，所以开关必须可见、可关、状态可读。
+// 真正的执行体在 04-shelf/08-mlib-page.js 的 window.stellaMlibWarm；本模块只管面板上的这两颗钮，
+// 不复制任何抓取逻辑（关掉就是关掉，不存在第二套判断）。
+// ---------------------------------------------------------------------------
+
+/**
+ * 取补全执行体；未加载（纯浏览器/旧壳）时返回 null。
+ * @returns {object|null} window.stellaMlibWarm。
+ */
+function stellaflixArtistWarmApi() {
+  var api = typeof window !== 'undefined' ? window.stellaMlibWarm : null;
+  return api && typeof api.isEnabled === 'function' ? api : null;
+}
+
+/**
+ * 把当前开关状态刷到面板上。三态：可用且开 / 可用且关 / 不可用。
+ * @returns {boolean} 是否可读。
+ */
+function refreshStellaflixArtistWarmState() {
+  var api = stellaflixArtistWarmApi();
+  var stateNode = document.getElementById('artist-warm-state');
+  var toggleBtn = document.getElementById('artist-warm-toggle');
+  var runBtn = document.getElementById('artist-warm-run');
+  if (!api) {
+    if (stateNode) stateNode.textContent = '不可用';
+    if (toggleBtn) { toggleBtn.disabled = true; toggleBtn.textContent = '切换'; }
+    if (runBtn) runBtn.disabled = true;
+    return false;
+  }
+  var enabled = api.isEnabled() !== false;
+  if (stateNode) stateNode.textContent = enabled ? '已开启' : '已关闭';
+  if (toggleBtn) {
+    toggleBtn.disabled = false;
+    toggleBtn.textContent = enabled ? '关闭' : '开启';
+  }
+  if (runBtn) runBtn.disabled = !enabled; // 关着时不许手动补（否则「关闭」形同虚设）
+  return true;
+}
+
+/**
+ * 开/关联网补全。切换后立刻刷新面板，并把结论写回（执行体自己持久化）。
+ * @returns {void}
+ */
+function toggleStellaflixArtistWarm() {
+  var api = stellaflixArtistWarmApi();
+  if (!api || typeof api.setEnabled !== 'function') return;
+  api.setEnabled(!(api.isEnabled() !== false));
+  refreshStellaflixArtistWarmState();
+}
+
+/**
+ * 手动补一轮（用户点「立即补一轮」）。关着时不动。
+ * @returns {void}
+ */
+function runStellaflixArtistWarmNow() {
+  var api = stellaflixArtistWarmApi();
+  if (!api || typeof api.runNow !== 'function') return;
+  if (api.isEnabled() === false) return;
+  var stateNode = document.getElementById('artist-warm-state');
+  if (stateNode) stateNode.textContent = '补全中…';
+  var result = api.runNow();
+  var done = function (res) {
+    var state = document.getElementById('artist-warm-state');
+    if (!state) return;
+    var n = res && typeof res.done === 'number' ? res.done : 0;
+    state.textContent = n > 0 ? ('已补 ' + n + ' 位') : '本轮没有可补的';
+  };
+  if (result && typeof result.then === 'function') {
+    result.then(done, function () {
+      var state = document.getElementById('artist-warm-state');
+      if (state) state.textContent = '补全失败';
+    });
+  }
+}
+
+// 内联 onclick 只认全局：块内的普通 function 靠 Annex B 泄漏不可靠，必须显式挂。
+window.toggleStellaflixArtistWarm = toggleStellaflixArtistWarm;
+window.runStellaflixArtistWarmNow = runStellaflixArtistWarmNow;
+window.refreshStellaflixArtistWarmState = refreshStellaflixArtistWarmState;
+
 setTimeout(refreshStellaflixCacheSettings, 450);
+setTimeout(refreshStellaflixArtistWarmState, 500);
