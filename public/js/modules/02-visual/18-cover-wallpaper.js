@@ -1,6 +1,7 @@
 // 壁纸模式（Cover Wallpaper）：封面光晕粒子壁纸，播放器背景板 / 桌面壁纸层两态互斥。
 // 画面实现在 js/cover-wallpaper-effect.js（两态共用）；本文件只管挂载、状态推送与释放。
 var coverWallpaperBoardEffect = null;
+var coverWallpaperBoardPaused = false;
 var coverWallpaperRuntimeState = {};
 var coverWallpaperPushState = { desktopAt: 0, desktopKey: '', boardAt: 0, boardKey: '' };
 var coverWallpaperSyncTimer = 0;
@@ -51,10 +52,20 @@ function coverWallpaperSignature(payload) {
   return payload.enabled + '|' + payload.title + '|' + payload.artist + '|' + payload.cover
     + '|' + payload.playing + '|' + payload.preset + '|' + payload.opacity;
 }
+// Folia 界面态接管时只暂停背景板绘制：不改 fx.coverWallpaper、不刷偏好控件、不落盘。
+// 参照库同款语义是 wallpaperBoardEffect.setPaused(!visible)（移植件 12-folia/01-folia-host.js:363，
+// 由 :546 的 setInterface 进出两向各调一次），暂停可逆；用 toggleFx 关开关则是改用户偏好且会写盘。
+// flag 留在模块级而不是实例上：实例会被 release/ensure 换掉，新实例必须当场补挂，
+// 否则 Folia 还在前台时壁纸又重新开始画（与本文件 :13-24 那条「运行时判定不得写成用户选择」同型）。
+function setCoverWallpaperBoardPaused(paused) {
+  coverWallpaperBoardPaused = !!paused;
+  if (coverWallpaperBoardEffect) coverWallpaperBoardEffect.setPaused(coverWallpaperBoardPaused);
+}
 function ensureCoverWallpaperBoard() {
   var canvas = document.getElementById('cover-wallpaper-board');
   if (!canvas || typeof window.createCoverWallpaperEffect !== 'function') return false;
   if (!coverWallpaperBoardEffect) coverWallpaperBoardEffect = window.createCoverWallpaperEffect(canvas);
+  if (coverWallpaperBoardPaused) coverWallpaperBoardEffect.setPaused(true);
   canvas.classList.add('mounted');
   document.body.classList.add('cover-wallpaper-board-active');
   // 挂载与淡入分两帧，避免第一帧空画布以不透明度 1 闪出。

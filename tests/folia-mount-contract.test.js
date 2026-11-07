@@ -47,12 +47,29 @@ test('空间联动：进影视空间必先收起 Folia（iframe 常驻不卸载�
   assert.match(host, /class=['"]?stellaflix-bar-hidden|classList\.toggle\('stellaflix-bar-hidden'/, '注入样式类必须随品牌改名两侧一致');
 });
 
-test('壁纸桌面层与 Folia 界面态互斥（本仓真开关 fx.wallpaperMode / fx.coverWallpaper）', () => {
+test('壁纸联动：只收显示权、不改用户偏好；背景板走移植件的可逆暂停通道（评审 MA-2）', () => {
   const glue = read('public/js/modules/12-folia/02-folia-space-glue.js');
-  assert.match(glue, /wallpaperMode/, '必须感知完整桌面模式开关');
-  assert.match(glue, /coverWallpaper/, '必须感知封面壁纸层开关');
-  assert.match(glue, /folia-interface-active/, '必须观察 Folia 界面态（body class）');
-  assert.match(glue, /MutationObserver/, '必须用观察者桥接 Folia 态与壁纸态（不改 1:1 移植件）');
+  // 负向断言必须落在「去注释后的代码」上：头注释里为解释裁定而提到 toggleFx，不能算调用。
+  const code = glue.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  assert.match(code, /wallpaperMode/, '必须感知完整桌面模式开关');
+  assert.match(code, /coverWallpaper/, '必须感知封面壁纸层开关');
+  assert.match(code, /folia-interface-active/, '必须观察 Folia 界面态（body class）');
+  assert.match(code, /MutationObserver/, '必须用观察者桥接 Folia 态与壁纸态（不改 1:1 移植件）');
+  assert.match(code, /nowWallpaper && !prevWallpaper/, '保留「壁纸刚开启 → 收 Folia」这条显示权规则');
+  assert.doesNotMatch(code, /toggleFx\s*\(/,
+    '禁止经 toggleFx 关壁纸开关：该路径含 saveLyricLayout 落盘，关掉就跨重启不回（MA-2）');
+  assert.doesNotMatch(code, /suppressWallpaper/, '压制函数必须整条删除，不许留死码');
+
+  // 跨文件名字契约：shims 用 `typeof setCoverWallpaperBoardPaused === 'function'` 兜底，
+  // 名字写错就是静默 no-op（暂停/恢复两向全落空且测试不报），所以必须在此对齐真实声明处。
+  const shims = read('public/js/modules/12-folia/00-folia-host-shims.js');
+  assert.match(shims, /window\.wallpaperBoardEffect\s*=\s*\{/, 'wallpaperBoardEffect 必须是真适配器，不再是 null');
+  assert.match(shims, /setPaused:\s*function/, '01-folia-host.js:363/:577 消费的是 .setPaused(bool)');
+  assert.match(shims, /setCoverWallpaperBoardPaused\(/, '适配器必须委派到背景板暂停通道');
+  const board = read('public/js/modules/02-visual/18-cover-wallpaper.js');
+  assert.match(board, /function setCoverWallpaperBoardPaused\(/, '暂停通道的唯一声明处必须与适配器里的名字逐字一致');
+  const host = read('public/js/modules/12-folia/01-folia-host.js');
+  assert.match(host, /wallpaperBoardEffect\.setPaused\(!visible\)/, '1:1 移植件的暂停调用点不得改动');
 });
 
 test('启动持久化：glue 经 window.StellaflixFoliaHost 恢复界面态', () => {

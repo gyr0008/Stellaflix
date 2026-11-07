@@ -3,7 +3,8 @@
  * 参照库 2.5.1 public/folia-host.js 经 global[name] 动态调用宿主函数；本仓缺 28 个，
  * 全部在此补齐。修复轮 1/5（评审裁定 C3）追加 5 个「参照库原名原形状」直读导出：
  * uiLanguage / localLibraryPlaybackSelection（按值，getter）、localPlaybackPlaylistSourceName(id)
- * （函数，收一个 id 形参）、shuffledPlayQueueArrays（真 WeakSet）、wallpaperBoardEffect（null）。
+ * （函数，收一个 id 形参）、shuffledPlayQueueArrays（真 WeakSet）、wallpaperBoardEffect
+ * （MA-2 起为真适配器：setPaused 委派背景板暂停通道，不再是 null）。
  * 别家模块的既有裸读缺陷（localLibrarySongs / setPersistentLocalStorageItem）
  * 不得在这里重复：曲池一律走 getFoliaLocalLibrarySongs()。
  * Task 5a 追加消费面两个（setPlayMode / createLocalPlaylist）：参照桥 call('name' 44 个消费名里
@@ -1097,10 +1098,20 @@
   // 数组身份哨兵集合，不是 {current,rest} getter。
   window.shuffledPlayQueueArrays = new WeakSet();
 
-  // folia-host.js:353/567 要求对象并调 .setPaused(bool)；两处均有真值/typeof 保护。
-  // 裁定挂 null：参照库 app.js:45490 自身初值即 `var wallpaperBoardEffect = null`，null 安全跳过；
-  // 本仓 grep setPaused 全仓 0 命中，真实开关是 fx.wallpaperMode / fx.coverWallpaper
-  // （07-fx/07-bindings-shelf-immersive.js:360/392/414）——不凭空造没人消费的假适配器。
-  // 「Folia 态与壁纸层互斥」由 Task 6 用上述真实开关承接。
-  window.wallpaperBoardEffect = null;
+  // 01-folia-host.js:363（setOriginalVisualsVisible 末尾，由 :546 的 setInterface 进出两向各调一次）
+  // 与 :577（pagehide）都调 window.wallpaperBoardEffect.setPaused(bool)，两处均有真值/typeof 保护。
+  // Task 2 曾裁定挂 null，理由是「本仓 grep setPaused 0 命中」—— 那条 grep 是漏的：
+  // public/js/cover-wallpaper-effect.js:270-274 的工厂确实返回 setPaused，:152 的 scheduleNextDraw
+  // 也已被 overlayRenderPaused 闸住（暂停对后续 applyState 推送耐久）。
+  // MA-2 整改（主人裁定：照参照库做「暂停而非关闭」）：接真通道，委派
+  // 02-visual/18-cover-wallpaper.js 的 setCoverWallpaperBoardPaused —— 只停绘制，
+  // 不改 fx.coverWallpaper、不刷偏好控件、不落盘。缺席（裁剪页/vm）时静默跳过，
+  // 与参照库 app.js:45490 自身初值 null 的安全语义一致。
+  window.wallpaperBoardEffect = {
+    setPaused: function (paused) {
+      try {
+        if (typeof setCoverWallpaperBoardPaused === 'function') setCoverWallpaperBoardPaused(!!paused);
+      } catch (e) { /* 背景板模块缺席：暂停是省渲染的优化，不得反过来打断界面切换 */ }
+    }
+  };
 })();

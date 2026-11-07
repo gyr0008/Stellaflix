@@ -6,14 +6,16 @@
  * 规则三条：
  *  1) Folia 只是「音乐空间」内部的一种界面态——进入影视空间必先收起 Folia；
  *  2) 入口钮（标题栏 Folia / 导入文件）仅在音乐空间可见；
- *  3) Folia 界面态与壁纸桌面层（fx.wallpaperMode / fx.coverWallpaper）互斥，后打开者胜。
+ *  3) 壁纸刚开启时收起 Folia（显示权「后打开者胜」）；反方向只暂停封面壁纸背景板的绘制
+ *     （移植件 wallpaperBoardEffect.setPaused 通道），不改用户偏好、不落盘。
+ *     「桌面态壁纸与 Folia 同屏」的观感是真机验收项，不由本层替用户做视觉裁决。
  *
  * 依赖（均为纯拼接后的全局，运行时逐项 typeof 兜底，缺失即静默降级）：
  *  - window.StellaflixFoliaHost.setInterface      —— 01-folia-host.js 移植件导出面（不自造 setInterface）
  *  - window.StellaflixVideo.state.getSpace()/EVENT —— public/video/state.js
  *      （注意：本仓真实方法是 getSpace()/isVideo()/isMusic()，brief 里的 isVideoSpace() 在本仓不存在，按现场 API 适配）
- *  - fx.wallpaperMode / fx.coverWallpaper + toggleFx() —— public/js/modules/07-fx/07-bindings-shelf-immersive.js:392/404
- *      （复用本仓真实开关的关断路径，见 07-fx/06-hotkeys.js:105 同款：置 flag → updateFxInputs → applyWallpaperModeState）
+ *  - fx.wallpaperMode / fx.coverWallpaper —— 只读，用于判断壁纸是否刚开启；本层不调用 toggleFx()
+ *      （toggleFx 见 07-fx/07-bindings-shelf-immersive.js:404，含 saveLyricLayout 落盘，属改用户偏好）
  */
 (function () {
   'use strict';
@@ -71,24 +73,16 @@
     } catch (e) { /* ignore */ }
     return false;
   }
-  // 复用本仓真实开关关断路径（toggleFx 内已含持久化/toast/apply），不新造偏好键。
-  function suppressWallpaper() {
-    if (typeof toggleFx !== 'function' || typeof fx === 'undefined' || !fx) return;
-    try {
-      if (fx.wallpaperMode) toggleFx('wallpaperMode');
-      if (fx.coverWallpaper) toggleFx('coverWallpaper');
-    } catch (e) { console.warn('[FoliaGlueWallpaper]', e); }
-  }
-
-  var prevFolia = false;
   var prevWallpaper = false;
   function reconcile() {
-    var nowFolia = foliaActive();
     var nowWallpaper = wallpaperOn();
-    if (nowFolia && !prevFolia && nowWallpaper) suppressWallpaper();      // Folia 刚进入 → 收壁纸桌面层（对齐参照库入场即挂起壁纸板）
-    else if (nowWallpaper && !prevWallpaper && nowFolia) collapseFolia(); // 壁纸刚开启 → 收 Folia（后打开者胜）
-    prevFolia = nowFolia;
-    prevWallpaper = wallpaperOn();
+    // 壁纸刚开启且 Folia 正在前台 → 收 Folia（「后打开者胜」说的是显示权，不是替用户改偏好）。
+    // 反方向不再用 toggleFx 关开关：那条路径含 saveLyricLayout 落盘，关掉就跨重启不回（评审 MA-2）。
+    // 封面壁纸背景板改由移植件自己的可逆通道承接 —— 01-folia-host.js:363 的
+    // wallpaperBoardEffect.setPaused(!visible)，由 :546 的 setInterface 进出两向各调一次，
+    // 适配层委派到 02-visual/18-cover-wallpaper.js 的 setCoverWallpaperBoardPaused（只停绘制）。
+    if (nowWallpaper && !prevWallpaper && foliaActive()) collapseFolia();
+    prevWallpaper = nowWallpaper;
     syncEntryVisibility();
   }
 

@@ -86,6 +86,42 @@ Folia 产物只作为被嵌界面通过本地 frame bridge 请求这些能力。
 宿主侧 `folia-chrome-hidden` class 驱动标题栏位移（`folia-host.css:15/18/22`）。
 产物内 `button[aria-label="沉浸播放"]{display:none}` 的抑制规则一并保留。
 
+### 4.5 壁纸桌面层：暂停而非关闭（增量评审 MA-2，主人裁定）
+
+Task 6b 曾在胶合层用 `toggleFx('wallpaperMode')` / `toggleFx('coverWallpaper')` 在进入 Folia 时**关掉**壁纸开关，
+且退出时不恢复。增量评审判为破坏性缺陷（MA-2），主人裁定照参照库做「**暂停而非关闭**」。取证与整改：
+
+- **参照库机制本就在 1:1 移植件里**（有来源）：`01-folia-host.js:363` 的
+  `window.wallpaperBoardEffect.setPaused(!visible)` 位于 `setOriginalVisualsVisible` 末尾，
+  而 `:546` 的 `setInterface` 调 `setOriginalVisualsVisible(!active)` —— **进、出两个边沿各调一次**，
+  另有 `:577` pagehide 调 `setPaused(true)`。故 host 一行未改，缺的只是适配层那一端。
+- **本仓真有暂停通道**（有来源，推翻 Task 2「grep `setPaused` 0 命中」的旧依据）：
+  [cover-wallpaper-effect.js:272](public/js/cover-wallpaper-effect.js#L272) 工厂返回 `setPaused: setOverlayRenderPaused`，
+  `:152` 的 `scheduleNextDraw` 已被 `overlayRenderPaused` 闸住 → 暂停对后续 `applyState` 推送耐久。
+- **持久化事实更正**（有来源）：`fx.wallpaperMode` 在存与读两侧都被硬编码为 `false`
+  （[04-visual-settings-persistence.js:923](public/js/modules/02-visual/04-visual-settings-persistence.js#L923) / [:412](public/js/modules/02-visual/04-visual-settings-persistence.js#L412)）→ **本就只活一个会话**；
+  `fx.coverWallpaper` 才真持久化（`:926` / `:415`）。而 `toggleFx` 对 `coverWallpaper` 会走
+  `saveLyricLayout({user:true})`（[07-bindings-shelf-immersive.js:424](public/js/modules/07-fx/07-bindings-shelf-immersive.js#L424)）
+  → 旧胶合层关一次就**跨重启不回**，这是 MA-2 的实际损害面。
+- **整改落地**：①`00-folia-host-shims.js` 的 `wallpaperBoardEffect` 由 `null` 改为真适配器，
+  `setPaused` 委派 `setCoverWallpaperBoardPaused`（缺席静默跳过；`try/catch` 是唯一护栏，因 host `:363` 不包异常，
+  抛出去会让整个 `setInterface` 失败）；②`18-cover-wallpaper.js` 增模块级 `coverWallpaperBoardPaused` 标志
+  与 `setCoverWallpaperBoardPaused()`，并在 `ensureCoverWallpaperBoard()` 重挂新实例时**当场补挂暂停**
+  （实例会被 release/ensure 重建，只推给旧实例等于静默恢复绘制）；③`02-folia-space-glue.js` 整条删除
+  `suppressWallpaper()` 与进入边沿的压制分支，只保留「壁纸刚开启 → 收 Folia」这条**显示权**规则。
+- **不改用户偏好**：暂停通道只动绘制，不碰 `fx.coverWallpaper`、不调 `updateFxInputs`、不落盘
+  （`tests/folia-wallpaper-pause.test.js` 四条用例逐条钉住，含「暂停中卸载再重挂」与「取消暂停后重挂不被旧 flag 误压」）。
+- **已知局限（与参照库同形，不擅自修）**：效果工厂内部的 `handleVisibilityChange()` 无条件调
+  `setOverlayRenderPaused(document.hidden)`（本仓 [cover-wallpaper-effect.js:246](public/js/cover-wallpaper-effect.js#L246)，
+  参照库 `Desktop/Mineradio-2.5.1/public/wallpaper-effect.js:246` **逐字同款**）→ Folia 期间最小化再还原，
+  背景板会恢复绘制。因 Folia 覆盖层不透明，后果只是**白耗渲染**而非视觉穿帮；参照库自身即如此，
+  故按 1:1 纪律保留，列入 §10 真机验收观察项。
+- **适配目标唯一性（有来源）**：参照库 `app.js:45496` 的板面闸是 `fx.wallpaperMode && fx.wallpaperSurface==='board'`，
+  本仓无 `wallpaperSurface`（grep 0 命中）、全仓只有一个板面工厂 `createCoverWallpaperEffect` 与一个实例
+  `coverWallpaperBoardEffect`（`18-cover-wallpaper.js:67`）→ 它就是唯一真实对应物，不存在「接错板」的第二候选。
+- **留作真机验收的缺口**：桌面态壁纸（`fx.wallpaperMode`，独立桌面窗口）与 Folia 同屏时的观感不由代码裁决，
+  见 §10 验收清单新增项。
+
 ## 5. 桥接协议（改名后的契约）
 
 - 通道名：`stellaflix-folia`（产物 `ar='mineradio-folia'` 与宿主 `CHANNEL` 同步改），`version: 1`。
@@ -163,7 +199,7 @@ Folia 产物只作为被嵌界面通过本地 frame bridge 请求这些能力。
 | `backupPersistentUiState(patch, opts)` | **不是装饰**：参照库用它把 iframe 的两个视觉偏好键（`*-local-visuals-v1` / `*-local-lattice-v1`）镜像进桌面用户档备份（folia-host.js:809-813 的 `storage` 监听）。本仓正是「端口跳变 → localStorage origin 变化 → 数据消失」的历史受害项目，故适配层必须提供真实实现 = 走本仓既有桌面持久化通道（`desktopShellSettings` / fx autosave，见 [02-visual/04-visual-settings-persistence.js](public/js/modules/02-visual/04-visual-settings-persistence.js)），不得写成 no-op |
 | `releaseIdleGuideCanvasResources` | no-op（本仓无视觉引导，10-17 已整套删除） |
 | `isFoliaInterfaceActive` | 包装层自身状态 getter |
-| `wallpaperBoardEffect` | 读我方封面壁纸/WE 现态；Folia 态与壁纸桌面层互斥判定使用 |
+| `wallpaperBoardEffect` | **真适配器（MA-2 整改后）**：只含 `setPaused(bool)`，委派 [02-visual/18-cover-wallpaper.js](public/js/modules/02-visual/18-cover-wallpaper.js) 的 `setCoverWallpaperBoardPaused`（只停绘制，不改偏好、不落盘）。消费点是 1:1 移植件 `01-folia-host.js:363`（由 `:546` 的 `setInterface` 进出两向各调一次）与 `:577`（pagehide）。Task 2 曾裁定挂 `null`，依据「本仓 grep `setPaused` 0 命中」——该 grep 是漏的（[cover-wallpaper-effect.js:272](public/js/cover-wallpaper-effect.js#L272) 工厂确实返回 `setPaused`），裁定已作废，见 §4.5 |
 | `normalizeLocalPlaylistKind` / `normalizedLocalPlaylistKind` | 落 `03b-local-playlist-store` 的 kind 归一口径 |
 | `shuffledPlayQueueArrays` | 复用 `14-player-controls.js:661 shuffleQueue()` 产出的洗牌数组，适配层只读不重排 |
 
@@ -253,8 +289,17 @@ Folia 产物只作为被嵌界面通过本地 frame bridge 请求这些能力。
 4. `folia-host-shims.test.js`：§8 的 28 个符号（表内 27 + §9 挂载名）逐个可调用且语义有断言（尤其 `suspend`/`resume` 与 Folia 激活拒启、`localPlaylistStore` 七 shim 往返、`backupPersistentUiState` 真实落盘）。
 5. `folia-mount-contract.test.js`：`index.html` 含 `#folia-interface` / `#folia-load-status` / `#folia-titlebar-controls`（且落在 `.desktop-drag-region` 内）/ `[data-folia-switch]`；`spacechange` 进影视空间自动收起；bundle 段序与计数守恒。
 6. `folia-static-surface.test.js`：`/vendor/folia/index.html` 在隔离端口 200 + `no-store`；产物闸路径匹配成立；`build.files` 覆盖 vendor 目录的断言（防白名单漏新根文件的历史坑）。
+   MA-1 追加：3999 被陌生实例占着时 `spawnQaServer()` 必须拒起（复用 `desktop/port-lock.js` 的 netstat 解析层比对监听者 PID），
+   且归属判定 **fail-closed**（取不到 PID 也拒），拒绝报错不得被轮询 `catch` 吞掉。
+
+后续追加（不在原 6 套口径内）：`folia-host-port-fidelity.test.js`（1:1 区间/白名单/段账）、
+`folia-bridge-call-surface.test.js`（`call(` 全实参扫描，真名 46）、
+`folia-wallpaper-pause.test.js`（§4.5 暂停通道四条：双向转发、重挂补挂、取消暂停后不误压、只动绘制不落盘）。
 
 真机验收（需主人操作，至少覆盖参照库同口径）：三视图往返、14 renderer + 5 背景逐个显示、Polaroid 点卡居中/`+` 入队、Lattice 聚焦与缩放、收藏与歌单双向同步、导入本地曲库、播放/暂停/切歌/跳转/音量、图片素材导入/清除/刷新恢复、`switchInterface` 回音乐空间后音频不中断、切影视空间再回来 iframe 状态存活、关闭重开后界面态与视觉偏好恢复。
+MA-2 新增两项：①**开着封面壁纸背景板进 Folia 再退出**，退出后背景板必须自行恢复绘制，且设置面板里的开关状态与重启后都未被改动；
+②**桌面态壁纸（完整桌面模式）与 Folia 同屏**的观感由主人裁决（代码只保证「壁纸刚开启 → 收 Folia」这条显示权规则）；
+附带观察项：Folia 期间最小化再还原，背景板会因工厂内 visibility 钩子恢复绘制（§4.5 已知局限，参照库同形）。
 验收须像素级取证（截图/CDP），不接受「结构性确认」。
 
 ## 11. 许可与分发（裁定③）

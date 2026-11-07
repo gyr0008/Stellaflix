@@ -198,9 +198,31 @@ test('C3 参照库原名原形状导出：shuffledPlayQueueArrays 是真 WeakSet
   assert.equal(ctx.shuffledPlayQueueArrays.has([{ localKey: 'k1' }]), false, 'WeakSet 语义=数组身份，不是内容');
 });
 
-test('C3 参照库原名原形状导出：wallpaperBoardEffect 挂 null（参照库 app.js:45490 自身初值即 null；:353/:567 均有真值保护）', () => {
+test('MA-2 wallpaperBoardEffect 是真适配器：setPaused 委派背景板暂停通道（不再挂 null）', () => {
+  const seen = [];
+  const deps = baseDeps();
+  deps.setCoverWallpaperBoardPaused = (p) => { seen.push(p); };
+  const ctx = boot(deps);
+  const eff = ctx.wallpaperBoardEffect;
+  assert.ok(eff && typeof eff.setPaused === 'function',
+    '01-folia-host.js:363 要 .setPaused(bool)；挂 null 会让进出两向的暂停/恢复全部落空（评审 MA-2）');
+  eff.setPaused(true);   // 进 Folia：setOriginalVisualsVisible(false)
+  eff.setPaused(false);  // 出 Folia：setOriginalVisualsVisible(true)
+  assert.deepEqual(seen, [true, false], '进出两向都必须真的转成背景板暂停/恢复，且实参原样传下去');
+});
+
+test('MA-2 背景板模块缺席时 setPaused 静默降级（裁剪页/vm 无该全局）', () => {
   const ctx = boot(baseDeps());
-  assert.equal(ctx.wallpaperBoardEffect, null, '裁定：不凭空造没人消费的假适配器；Folia 态与壁纸层互斥留给 Task 6 用真实开关（fx.wallpaperMode/coverWallpaper）做');
+  assert.ok(ctx.wallpaperBoardEffect && typeof ctx.wallpaperBoardEffect.setPaused === 'function');
+  assert.doesNotThrow(() => { ctx.wallpaperBoardEffect.setPaused(true); ctx.wallpaperBoardEffect.setPaused(false); });
+});
+
+test('MA-2 暂停通道抛错不得打断界面切换（host :363 无 try/catch，适配器是唯一护栏）', () => {
+  const deps = baseDeps();
+  deps.setCoverWallpaperBoardPaused = () => { throw new Error('board gone'); };
+  const ctx = boot(deps);
+  assert.doesNotThrow(() => { ctx.wallpaperBoardEffect.setPaused(true); },
+    '暂停只是省渲染的优化；抛出去会让 setInterface 整个失败');
 });
 
 test('I4 getFoliaLocalLibrarySongs 在同一曲库 revision 下返回同一数组引用（参照库把数组身份当哨兵：folia-host.js:106/232/250）', () => {
