@@ -21,8 +21,7 @@ function read(rel) {
 
 // 一次性诱饵：只在该测试体内活着，finally 必关。
 function listenDecoy() {
-  const sock = require('node:net');
-  const server = sock.createServer((conn) => {
+  const server = net.createServer((conn) => {
     conn.on('error', () => {});
     conn.on('data', () => {
       const body = 'FOREIGN-INSTANCE\n';
@@ -46,13 +45,24 @@ test('MA-1 身份闸：3999 被陌生实例占着时 spawnQaServer 必须直接�
   });
   try {
     await assert.rejects(spawnQaServer(), (err) => {
-      assert.match(err.message, /3999/, '错误里必须点明是哪个端口');
-      assert.match(err.message, /占用|被占/, '必须是「端口被占」这一类前置拒绝，不是「启动即退出」或超时');
+      // 必须点名「陌生实例 + 占用者 PID」。旧写法只断 /占用|被占/，会被泛化文案
+      // 「启动即退出（PORT=3999 是否被占？）」匹配上 —— 身份闸的报错被外层 catch 吞掉时照样绿。
+      assert.match(err.message, /陌生实例/, '必须是身份闸的拒绝，不是泛化的启动失败');
+      assert.match(err.message, new RegExp('PID ' + process.pid + '\\b'), '必须点名占用者就是本进程里的诱饵');
+      assert.doesNotMatch(err.message, /启动即退出/, '不得把身份拒绝降级成「启动即退出」的误导文案');
       return true;
     }, '陌生实例在场时工装必须拒起，而不是把它的 200 当成就绪');
   } finally {
     await closeDecoy(decoy);
   }
+});
+
+test('MA-1 身份闸必须 fail-closed：归属判定不得写成「取到 PID 才比对」', () => {
+  // 形状契约（非行为证据）：netstat 取不到监听者时 listenOwnerPid() 回 null，
+  // 若比对前加 `owner &&` 短路，就等于「无法自证归属也放行」，退回评审 MA-1 的原缺陷。
+  const src = read('tests/helpers/qa-server.js');
+  assert.match(src, /if \(owner !== String\(child\.pid\)\)/, '归属比对必须无条件执行，null 也要拒起');
+  assert.doesNotMatch(src, /if \(owner &&/, '禁止 truthy 短路把身份闸变成 fail-open');
 });
 
 test('MA-1 端口持有者自证走真实解析层：本进程监听 3999 时 listenOwnerPid() 认出的就是自己', async () => {
