@@ -244,6 +244,53 @@
     return { ok: true, playlist: pl, removed: removed };
   }
 
+  // 整体保序替换入口（Folia 桥 Task 5d 取证补）：
+  //   动机 —— addSong 是 unshift 语义、removeSong 只删不改序，二者组合表达不了「调用方给定的这套顺序」；
+  //   参照库 folia-host.js:726+ 的 setPlaylistTracks 要求「拖完的顺序原样落盘、原样读回」，
+  //   适配层原先只能 diff 写回（顺序不可控，Task 2 裁定 parked 的同一个缺口）。
+  //   语义与 addSong/removeSong 逐条对齐，不动既有链路：同一个 playlists 数组与同一批活对象身份
+  //   （06-track-detail-lyrics-actions.js:1684 一类按对象取用的消费方不受影响）、trackCount 重算、
+  //   updatedAt 盖章、persist() 落盘且失败回滚；userPlaylists 镜像仍只由 save() 承担（:274），此处不偷做。
+  //   去重按 songRef（与 addSong 的重复判定同一把尺），空数组＝清空歌单（合法的「全删」）。
+  function replaceSongs(id, songs) {
+    var pl = findById(id);
+    if (!pl) return { ok: false, error: 'PLAYLIST_NOT_FOUND', message: '没有找到该歌单' };
+    if (!Array.isArray(songs)) return { ok: false, error: 'NO_SONGS', message: '没有可以写入的歌曲列表' };
+    var next = [];
+    var seen = Object.create(null);
+    for (var i = 0; i < songs.length; i++) {
+      var song = songs[i];
+      if (!song || typeof song !== 'object') continue;
+      var ref = songRef(song);
+      if (!ref || seen[ref]) continue;
+      seen[ref] = true;
+      var stored;
+      try {
+        stored = typeof window.cloneSong === 'function' ? window.cloneSong(song) : JSON.parse(JSON.stringify(song));
+      } catch (e) {
+        stored = Object.assign({}, song);
+      }
+      next.push(stored);
+    }
+    if (next.length > MAX_SONGS) return { ok: false, error: 'PLAYLIST_LIMIT_REACHED', message: '单个歌单最多 ' + MAX_SONGS + ' 首歌曲' };
+    var previousSongs = Array.isArray(pl.songs) ? pl.songs : [];
+    var previousCount = pl.trackCount;
+    var previousCover = pl.cover;
+    var previousUpdatedAt = pl.updatedAt;
+    pl.songs = next;
+    pl.trackCount = next.length;
+    if (!pl.cover) pl.cover = next.length ? (next[0].cover || next[0].picUrl || '') : '';
+    pl.updatedAt = Date.now();
+    if (!persist()) {
+      pl.songs = previousSongs;
+      pl.trackCount = previousCount;
+      pl.cover = previousCover;
+      pl.updatedAt = previousUpdatedAt;
+      return { ok: false, error: 'PLAYLIST_SAVE_FAILED', message: '本地歌单保存失败' };
+    }
+    return { ok: true, replaced: true, count: next.length, playlist: pl };
+  }
+
   function resolveSongs(idOrPlaylist, library) {
     var pl = (idOrPlaylist && typeof idOrPlaylist === 'object') ? idOrPlaylist : findById(idOrPlaylist);
     var stored = pl && Array.isArray(pl.songs) ? pl.songs : [];
@@ -287,6 +334,7 @@
     remove: remove,
     addSong: addSong,
     removeSong: removeSong,
+    replaceSongs: replaceSongs,
     resolveSongs: resolveSongs,
     songRef: songRef,
     save: save,

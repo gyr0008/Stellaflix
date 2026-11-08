@@ -75,3 +75,16 @@ platform login chain, `qishui-api.js`, and the `qishui-auth-v6/` web security
 runtime were deleted, and the already-unreferenced `qishui-audio-decryptor/`
 packaging entries were removed, so no Qishui credentials are collected or
 stored. The record above is kept for provenance and license attribution only.
+
+## Folia 本地播放器界面（public/vendor/folia）
+
+- Upstream: Folia 0.7.16 — https://github.com/chthollyphile/folia-major
+- Reference revision: `d824c0b854e54d5411cb072092999823e9bd7071` (retrieved 2026-10-10; see `public/vendor/folia/MINERADIO-UPSTREAM.json`)
+- Declared license: `AGPL-3.0`
+- Port date: 2026-10-26
+- 中间母体: Mineradio 2.5.1 `public/vendor/folia/**`（其本地适配层源码在其 `vendor-src/folia/src/mineradio/`，随发版批次另包提供，不进安装包）
+- 本仓改动性质: 仅字符串字面量品牌改名 57 处（`mineradio`→`stellaflix` / `Mineradio`→`Stellaflix`，范围 = `index.html` + `assets/main-WF4G2cf5.js` + `assets/LocalPosterWall-Bo1kDepq.js`）。未重构建、未改文件名、未改逻辑字节。
+- 豁免未改: `local-player-build.json`（49 处，真实源码路径，改了即伪造出处）、`MINERADIO-UPSTREAM.json`、`LICENSE`、`THIRD-PARTY-LICENSES.txt`
+- 宿主桥接: `public/js/modules/12-folia/*`（协议见 Mineradio `docs/FOLIA_BRIDGE.md`，通道名改为 `stellaflix-folia`）
+
+Folia 部分保持 AGPL-3.0，不重新标记为本仓许可；AGPL 对应源码以另包形式随同批次分发。除上述品牌字面量外，产物字节未重构建，上游许可全文见 `public/vendor/folia/LICENSE` 与 `public/vendor/folia/THIRD-PARTY-LICENSES.txt`。
