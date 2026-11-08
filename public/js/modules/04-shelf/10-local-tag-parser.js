@@ -452,23 +452,6 @@ async function readLocalLyricText(file) {
   var bytes = await readLocalTextFileBytes(file);
   return bytes ? await decodeLyricFileBuffer(bytes) : '';
 }
-function readFileAsDataUrl(file) {
-  return new Promise(function(resolve){
-    if (!file) { resolve(''); return; }
-    var fullPath = localFullPath(file);
-    var api = desktopLocalMusicApi();
-    if (fullPath && api && typeof api.readLocalFileDataUrl === 'function') {
-      api.readLocalFileDataUrl(fullPath).then(function(result){
-        resolve(result && result.ok ? String(result.dataUrl || '') : '');
-      }).catch(function(){ resolve(''); });
-      return;
-    }
-    var reader = new FileReader();
-    reader.onload = function(){ resolve(String(reader.result || '')); };
-    reader.onerror = function(){ resolve(''); };
-    reader.readAsDataURL(file);
-  });
-}
 /**
  * 把主进程返回的 base64 分块直接写入唯一最终数组，避免整段 atob 二进制字符串峰值。
  * @param {Array<string>} chunks base64 字符串块。

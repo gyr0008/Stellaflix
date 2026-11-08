@@ -1812,7 +1812,27 @@
           </div>
         </div>
         <div class="btn-row">
+          <button id="local-listen-history-clear-btn" class="modal-btn ghost danger" type="button"
+            onclick="openListenHistoryClearModal()">清空播放记录</button>
+          <button id="local-backup-export-btn" class="modal-btn ghost" type="button"
+            onclick="exportStellaflixBackup()">导出备份</button>
+          <button id="local-backup-import-btn" class="modal-btn ghost" type="button"
+            onclick="importStellaflixBackup()">导入备份</button>
           <button class="modal-btn" onclick="closeUserModal()">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 清空最近播放记录确认模态（两档：仅最近 / 全部） -->
+    <div id="listen-history-clear-modal" class="modal-mask" role="dialog" aria-modal="true" aria-labelledby="listen-history-clear-title">
+      <div class="modal playlist-delete-modal">
+        <h2 id="listen-history-clear-title">清空播放记录？</h2>
+        <div id="listen-history-clear-name" class="playlist-delete-name">最近播放</div>
+        <div id="listen-history-clear-meta" class="playlist-delete-meta">0 条记录</div>
+        <div class="btn-row">
+          <button id="listen-history-clear-cancel" class="modal-btn" type="button" onclick="closeListenHistoryClearModal()">取消</button>
+          <button class="modal-btn danger" type="button" onclick="confirmListenHistoryClear('recent')">仅清最近</button>
+          <button class="modal-btn danger" type="button" onclick="confirmListenHistoryClear('all')">全部清空</button>
         </div>
       </div>
     </div>

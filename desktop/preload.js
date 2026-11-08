@@ -64,6 +64,12 @@ contextBridge.exposeInMainWorld('desktopWindow', {
   localLibraryDbStatus: () => ipcRenderer.invoke('stellaflix-local-library-db-status'),
   bumpLocalLibraryDbPlayStat: (payload) => ipcRenderer.invoke('stellaflix-local-library-db-bump-play', payload || {}),
   setLocalLibraryDbFavorite: (payload) => ipcRenderer.invoke('stellaflix-local-library-db-set-favorite', payload || {}),
+  readLocalLibraryDbStats: (payload) => ipcRenderer.invoke('stellaflix-local-library-db-read-stats', payload || {}),
+  clearLocalLibraryDbPlayStats: (payload) => ipcRenderer.invoke('stellaflix-local-library-db-clear-play', payload || {}),
+  restoreLocalLibraryDbStats: (payload) => ipcRenderer.invoke('stellaflix-local-library-db-restore-stats', payload || {}),
+  // 备份文件导出 / 导入：走主进程文件对话框，渲染层只传文本 / 收文本。
+  exportBackupFile: (payload) => ipcRenderer.invoke('stellaflix-export-backup-file', payload || {}),
+  importBackupFile: () => ipcRenderer.invoke('stellaflix-import-backup-file'),
   // 音乐文件夹自动监控：监控列表由渲染层的曲库根决定，主进程只负责把合并后的变更推回来。
   setLocalLibraryWatchRoots: (folders) => ipcRenderer.invoke('stellaflix-local-library-watch-set-roots', Array.isArray(folders) ? folders : []),
   getLocalLibraryWatchStatus: () => ipcRenderer.invoke('stellaflix-local-library-watch-status'),

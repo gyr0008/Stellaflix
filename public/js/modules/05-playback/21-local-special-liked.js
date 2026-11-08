@@ -124,8 +124,15 @@ function isSpecialLikedSong(song) {
 }
 function getSpecialLikedSongs() {
   var refs = readSpecialLikedSongRefs();
-  var source = localLibrarySongs && localLibrarySongs.length ? localLibrarySongs : (playQueue || []);
-  // 双池增量：导入歌单里的在线歌不在 localLibrarySongs 也不在队列里，由宿主注入曲池一并聚合。
+  // 曲池来源：mlib seam 的 seamAllTracks()（本地曲库 + 导入歌单里的在线歌统一归组）。
+  // 历史遗留的 localLibrarySongs 是未定义的宿主注入变量，裸引用会抛 ReferenceError；
+  // playQueue 仅作回退（队列里正在播的曲子可能还没进曲池）。
+  var source = [];
+  try {
+    if (typeof seamAllTracks === 'function') source = seamAllTracks() || [];
+  } catch (e) { source = []; }
+  if (!source.length) source = playQueue || [];
+  // 双池增量：导入歌单里的在线歌由 seamAllTracks() 一并聚合；宿主若另行注入曲池则追加。
   if (typeof localImportedSongPool === 'function') source = source.concat(localImportedSongPool() || []);
   var canCleanStaleRefs = !!(typeof localLibraryReady !== 'undefined' && localLibraryReady);
   var lookup = Object.create(null);

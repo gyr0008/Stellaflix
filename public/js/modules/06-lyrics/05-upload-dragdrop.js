@@ -41,12 +41,6 @@ function localSongFromAudioFile(file) {
     duration: 0
   });
 }
-function canUsePersistentLocalMusicLibrary() {
-  return !!(
-    window.desktopWindow &&
-    typeof window.desktopWindow.importLocalMusicFiles === 'function'
-  );
-}
 function canRemovePersistentLocalTracks() {
   return !!(
     window.desktopWindow &&
@@ -130,16 +124,6 @@ function removeLocalTrackFromLibraryAndQueue(song) {
     showToast('移除本地曲库失败');
     return false;
   });
-}
-async function importPersistentLocalAudioFiles(files) {
-  if (!canUsePersistentLocalMusicLibrary()) return null;
-  var selectedFiles = Array.prototype.slice.call(files || []);
-  if (!selectedFiles.length) return null;
-  var result = await window.desktopWindow.importLocalMusicFiles(selectedFiles);
-  if (!result || result.ok !== true || !Array.isArray(result.tracks) || !result.tracks.length) {
-    throw new Error(result && result.error || 'LOCAL_LIBRARY_IMPORT_FAILED');
-  }
-  return result;
 }
 // 批4-C2：新优先导入——选目录（主进程扫描落库）→ 新引擎水合+解析，失败回退旧拖入面板。
 async function importLocalMusicFolderViaEngine() {

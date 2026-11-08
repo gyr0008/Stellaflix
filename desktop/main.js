@@ -4809,6 +4809,62 @@ ipcMain.handle('stellaflix-local-library-db-set-favorite', async (event, payload
   return withLocalLibraryStore((store) => store.setFavorite(payload || {}));
 });
 
+// 读取播放统计镜像（song_stats 表）。空 keys 表示读全表，供备份负载使用。
+ipcMain.handle('stellaflix-local-library-db-read-stats', async (event, payload) => {
+  if (!isTrustedMainWindowIpc(event)) return { ok: false, error: 'UNTRUSTED_SENDER' };
+  return withLocalLibraryStore((store) => store.readStats(payload || {}));
+});
+
+// 清空播放统计镜像：'all' 归零全部统计列，'recent' 只清 last_played_at。
+// 与渲染层两档清空弹窗的 scope 一一对应；不动 favorite 列。
+ipcMain.handle('stellaflix-local-library-db-clear-play', async (event, payload) => {
+  if (!isTrustedMainWindowIpc(event)) return { ok: false, error: 'UNTRUSTED_SENDER' };
+  return withLocalLibraryStore((store) => store.clearPlayStats(payload || {}));
+});
+
+// 恢复播放统计镜像：把备份包里的 song_stats 行写回 SQLite（全量替换）。
+ipcMain.handle('stellaflix-local-library-db-restore-stats', async (event, payload) => {
+  if (!isTrustedMainWindowIpc(event)) return { ok: false, error: 'UNTRUSTED_SENDER' };
+  return withLocalLibraryStore((store) => store.restoreStats(payload || {}));
+});
+
+// 备份文件导出：把备份包文本写进用户选定的文件。
+ipcMain.handle('stellaflix-export-backup-file', async (event, payload) => {
+  if (!isTrustedMainWindowIpc(event)) return { ok: false, error: 'UNTRUSTED_SENDER' };
+  const targetWindow = requireTrustedMainWindowFromIpc(event);
+  const spec = payload || {};
+  const result = await dialog.showSaveDialog(targetWindow, {
+    title: '导出备份',
+    defaultPath: String(spec.defaultName || 'stellaflix.backup'),
+    filters: [{ name: 'Stellaflix 备份', extensions: ['backup', 'json'] }]
+  });
+  if (result.canceled || !result.filePath) return { ok: true, cancelled: true };
+  try {
+    await fsPromises.writeFile(result.filePath, String(spec.text || ''), 'utf8');
+    return { ok: true, filePath: result.filePath };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
+// 备份文件导入：读取用户选定的备份文件并返回文本。
+ipcMain.handle('stellaflix-import-backup-file', async (event) => {
+  if (!isTrustedMainWindowIpc(event)) return { ok: false, error: 'UNTRUSTED_SENDER' };
+  const targetWindow = requireTrustedMainWindowFromIpc(event);
+  const result = await dialog.showOpenDialog(targetWindow, {
+    title: '导入备份',
+    properties: ['openFile'],
+    filters: [{ name: 'Stellaflix 备份', extensions: ['backup', 'json'] }]
+  });
+  if (result.canceled || !result.filePaths || !result.filePaths.length) return { ok: true, cancelled: true };
+  try {
+    const text = await fsPromises.readFile(result.filePaths[0], 'utf8');
+    return { ok: true, text: text, filePath: result.filePaths[0] };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
 // 音乐文件夹监控：监控列表由渲染层的曲库根决定，主进程只负责把合并后的变更推回来。
 ipcMain.handle('stellaflix-local-library-watch-set-roots', async (event, folders) => {
   if (!isTrustedMainWindowIpc(event)) return { ok: false, error: 'UNTRUSTED_SENDER', roots: [] };
