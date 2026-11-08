@@ -692,6 +692,17 @@ function splashInputBlocked() {
   var s = document.getElementById('splash');
   if (!s) return false;
   if (s.classList.contains('hide') || s.classList.contains('exiting')) return false;
+  // Folia 界面已接管时，启动页遮罩被 folia-host.css 的
+  // `body.folia-interface-active #desktop-window-shell>:not(#folia-interface):
+  //  :not(#desktop-titlebar):not(#fullscreen-diy-zone){visibility:hidden!important}`
+  // 隐藏，但 splash-active class 仍可能残留（冷启动还原 Folia 界面时不走点击进入）。
+  // 此时下面的 splashInputGuard 会在 window 捕获阶段对
+  // pointerdown/mousedown/mouseup/click 全部 stopPropagation+preventDefault，
+  // 把 Folia 导航胶囊、右上角窗口按钮、播放层的点击全部吞掉 ——「hover 生效、
+  // document 捕获阶段一个事件都收不到、手工调 props.onClick 却能切换视图」。
+  // 参照库 Mineradio-2.5.1 没有启动页，也就没有这个全局护栏；Folia 激活等同于
+  // 启动页语义结束，必须放行输入。
+  if (document.body.classList.contains('folia-interface-active')) return false;
   return true;
 }
 

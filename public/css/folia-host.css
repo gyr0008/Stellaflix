@@ -14,6 +14,29 @@ body.desktop-shell.folia-interface-active #desktop-titlebar{background:transpare
 /* Idle auto-hide: the top chrome floats over the background and slides away when unused. */
 body.desktop-shell.folia-interface-active.folia-chrome-hidden #desktop-titlebar{opacity:0;transform:translateY(-100%);pointer-events:none!important}
 body.desktop-shell.folia-interface-active.folia-chrome-hidden #desktop-titlebar *{pointer-events:none!important}
+/* 窗口态 Folia：固定顶部导航栏常驻（主人早前选定的「方向 B」设计意图）。
+   真机 VM195 实测 body.class 长期带 folia-chrome-hidden + cursor-hidden：idle
+   auto-hide 一旦触发，上面 :15/16 会把整个标题栏（含 portal 进来的导航胶囊、
+   右上角窗口按钮）一起 opacity:0 + 上移 + pointer-events:none，于是「看不见/
+   点不动」。参照库也有 :15/16，但它的 revealChrome 唤醒链路正常；本仓在
+   Folia 播放层是 iframe、事件落在 iframe 文档时宿主 document 的
+   onHostPointerMove 收不到 mousemove，class 无法被唤醒 → 死锁。
+   注意：只反置两个交互区，#desktop-titlebar 自身仍沿用 index.css 的
+   pointer-events:none，避免整条 44px 栏吞掉播放层顶部交互。
+   作用域锁窗口态（排除全屏/壁纸态：那两种态导航在 iframe 内 .local-header）。 */
+body.desktop-shell:not(.desktop-fullscreen):not(.desktop-wallpaper-mode).folia-interface-active.folia-chrome-hidden #desktop-titlebar{opacity:1!important;transform:none!important}
+body.desktop-shell:not(.desktop-fullscreen):not(.desktop-wallpaper-mode).folia-interface-active.folia-chrome-hidden #desktop-titlebar .desktop-drag-region,
+body.desktop-shell:not(.desktop-fullscreen):not(.desktop-wallpaper-mode).folia-interface-active.folia-chrome-hidden #desktop-titlebar .desktop-window-controls{opacity:1!important;pointer-events:auto!important}
+body.desktop-shell:not(.desktop-fullscreen):not(.desktop-wallpaper-mode).folia-interface-active.folia-chrome-hidden #desktop-titlebar .desktop-drag-region *,
+body.desktop-shell:not(.desktop-fullscreen):not(.desktop-wallpaper-mode).folia-interface-active.folia-chrome-hidden #desktop-titlebar .desktop-window-controls *{pointer-events:auto!important}
+/* 回归参照库设计（2026-11-08）：此前所有「方向 B / z-index:460 / pointer-events 反置 /
+   -webkit-app-region:no-drag」补丁已整块删除。真因是 public/index.html 把
+   #folia-interface 放到了 body 直属、脱离 #desktop-window-shell 的堆叠上下文：
+   Folia 层 z-index:450 在根上下文绘制，而 shell（transform:translateZ(0)，无 z-index）
+   按 0 级绘制，整个 shell 连同内部 z-index:500 的标题栏被盖住。
+   参照库把 #folia-interface 作为 shell 的直接子元素，标题栏 500 与 Folia 450
+   同处一个堆叠上下文，500 > 450 天然成立，无需任何补丁、导航天然可见可点。
+   容器已移回 shell 内，故此处保持参照库原样（仅 :15/16 的 idle auto-hide）。 */
 #folia-floating-switch,#folia-floating-import{transition:opacity .3s cubic-bezier(.22,1,.36,1),transform .3s cubic-bezier(.22,1,.36,1),background .18s,color .18s,border-color .18s,box-shadow .18s}
 body.folia-interface-active.folia-chrome-hidden #folia-floating-switch,body.folia-interface-active.folia-chrome-hidden #folia-floating-import{opacity:0;transform:translateY(-12px);pointer-events:none!important}
 body.folia-interface-active.folia-chrome-hidden #fullscreen-diy-zone{opacity:0;pointer-events:none!important;transition:opacity .3s cubic-bezier(.22,1,.36,1)}
@@ -31,6 +54,10 @@ body.desktop-shell.folia-interface-active #folia-titlebar-controls{display:flex}
 #folia-titlebar-controls button svg{width:16px;height:16px;flex:0 0 auto}
 #folia-titlebar-controls .local-view-switch{display:flex;align-items:center;gap:2px;padding-right:5px;margin-right:1px;border-right:1px solid rgba(255,255,255,.12)}
 @media(max-width:1100px){#folia-titlebar-controls nav{gap:2px}#folia-titlebar-controls button{padding:0 8px}body.desktop-shell.folia-interface-active .desktop-window-controls{gap:4px}body.desktop-shell.folia-interface-active .desktop-mode-btn{min-width:0;padding:0 8px;letter-spacing:0;gap:4px}}
+/* 本仓独有窄屏档：主窗口最小宽度即 960px（desktop/main.js MIN_WINDOWED_WIDTH），
+   此时居中的 Folia 按钮组会与右侧窗口按钮组相接。参照库只有 ≤1100px 一档，
+   本仓按同款写法再收一档（只收紧间距，不隐藏任何按钮），保证 960px 下仍有明确间隙。 */
+@media(max-width:1000px){#folia-titlebar-controls nav{gap:1px}#folia-titlebar-controls button{padding:0 4px}body.desktop-shell.folia-interface-active .desktop-window-controls{gap:2px}body.desktop-shell.folia-interface-active .desktop-mode-btn{min-width:0;padding:0 6px;letter-spacing:0;gap:2px}}
 body.desktop-shell.desktop-fullscreen #folia-interface,html:fullscreen body.desktop-shell #folia-interface{top:0}
 html.folia-mode-preload #desktop-window-shell>:not(#folia-interface):not(#desktop-titlebar):not(#fullscreen-diy-zone),
 body.folia-interface-active #desktop-window-shell>:not(#folia-interface):not(#desktop-titlebar):not(#fullscreen-diy-zone){visibility:hidden!important;pointer-events:none!important}
