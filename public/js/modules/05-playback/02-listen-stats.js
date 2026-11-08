@@ -304,3 +304,78 @@ function homeListenSummary() {
   var totalPlays = Object.keys(listenStatsState.songs || {}).reduce(function (sum, key) { return sum + ((listenStatsState.songs[key] && listenStatsState.songs[key].plays) || 0); }, 0);
   return { recent: recent, topSong: topSong, topArtist: topArtist, totalPlays: totalPlays };
 }
+
+/* ── 清空播放记录（两档：仅最近 / 全部）────────────────────────────────────
+ * 权威源是 localStorage 的 listenStatsState；SQLite song_stats 只是镜像，
+ * 由 syncLocalLibraryDbListenHistoryClear 同步归零，避免清完本地后数据库还留着一份。
+ * scope 'recent'：清 history + 把 songs/artists 的 lastPlayedAt 归零（保留次数/时长）。
+ * scope 'all'：history 清空 + songs/artists 全删（次数/时长/断点全没）。
+ * ──────────────────────────────────────────────────────────────────────── */
+function listenHistoryClearCounts() {
+  var history = (listenStatsState.history || []).length;
+  var songs = Object.keys(listenStatsState.songs || {}).length;
+  var artists = Object.keys(listenStatsState.artists || {}).length;
+  return { history: history, songs: songs, artists: artists };
+}
+
+function openListenHistoryClearModal() {
+  var el = document.getElementById('listen-history-clear-modal');
+  if (!el) return;
+  var counts = listenHistoryClearCounts();
+  if (!counts.history && !counts.songs && !counts.artists) {
+    showToast('还没有播放记录');
+    return;
+  }
+  var nameEl = document.getElementById('listen-history-clear-name');
+  if (nameEl) nameEl.textContent = counts.history ? '最近播放 · ' + counts.history + ' 条' : '最近播放';
+  var metaEl = document.getElementById('listen-history-clear-meta');
+  if (metaEl) {
+    var parts = [];
+    if (counts.songs) parts.push(counts.songs + ' 首歌有统计');
+    if (counts.artists) parts.push(counts.artists + ' 位歌手有统计');
+    metaEl.textContent = parts.length ? parts.join(' · ') : '暂无播放统计';
+  }
+  openGsapModal(el);
+  setTimeout(function () {
+    var cancel = document.getElementById('listen-history-clear-cancel');
+    if (cancel) { try { cancel.focus(); } catch (e) {} }
+  }, 120);
+}
+
+function closeListenHistoryClearModal(afterClose) {
+  var el = document.getElementById('listen-history-clear-modal');
+  if (!el) { if (typeof afterClose === 'function') afterClose(); return; }
+  closeGsapModal(el, afterClose);
+}
+
+function confirmListenHistoryClear(scope) {
+  var mode = scope === 'all' ? 'all' : 'recent';
+  closeListenHistoryClearModal(function () { clearListenHistory(mode); });
+}
+
+function syncLocalLibraryDbListenHistoryClear(scope) {
+  Promise.resolve(callLocalLibraryDb('clearLocalLibraryDbPlayStats', { scope: scope === 'all' ? 'all' : 'recent' }))
+    .catch(function (e) { console.warn('[ListenHistoryClear]', e); });
+}
+
+function clearListenHistory(scope) {
+  var all = scope === 'all';
+  var stats = listenStatsState;
+  stats.history = [];
+  var key;
+  for (key in stats.songs) {
+    if (!Object.prototype.hasOwnProperty.call(stats.songs, key)) continue;
+    if (all) { delete stats.songs[key]; continue; }
+    if (stats.songs[key]) stats.songs[key].lastPlayedAt = 0;
+  }
+  for (key in stats.artists) {
+    if (!Object.prototype.hasOwnProperty.call(stats.artists, key)) continue;
+    if (all) { delete stats.artists[key]; continue; }
+    if (stats.artists[key]) stats.artists[key].lastPlayedAt = 0;
+  }
+  saveListenStatsState();
+  syncLocalLibraryDbListenHistoryClear(all ? 'all' : 'recent');
+  renderHomeDiscover();
+  if (emptyHomeActive) renderHomeDiscover();
+  showToast(all ? '已清空全部播放记录' : '已清空最近播放');
+}

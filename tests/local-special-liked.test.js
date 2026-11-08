@@ -42,7 +42,7 @@ function createContext(initialStorage = '[]', extra) {
     specialLikedSongRefs: null,
     specialLikedLookupCache: { refs: null, keys: null, paths: null },
     localLibraryReady: false,
-    localLibrarySongs: [],
+    seamAllTracks: () => [],
     playQueue: [],
     localStorage: { getItem: (key) => storage.get(key) || null },
     setPersistentLocalStorageItem: (key, value) => storage.set(key, value),
@@ -125,7 +125,7 @@ test('特别喜欢按保存引用顺序生成播放列表', () => {
   const songA = { type: 'local', localKey: 'a', localFilePathAbsolute: 'D:\\Music\\A.mp3', name: 'A' };
   const songB = { type: 'local', localKey: 'b', localFilePathAbsolute: 'D:\\Music\\B.mp3', name: 'B' };
   context.localLibraryReady = true;
-  context.localLibrarySongs = [songA, songB];
+  context.seamAllTracks = () => [songA, songB];
 
   const songs = context.api.getSpecialLikedSongs();
 
@@ -140,7 +140,7 @@ test('失效引用会清理，曲库未加载时不会误清理', () => {
   const { context, storage } = createContext(refs);
   const valid = { type: 'local', localKey: 'valid', localFilePathAbsolute: 'D:\\Music\\Valid.mp3', name: 'Valid' };
   context.localLibraryReady = true;
-  context.localLibrarySongs = [valid];
+  context.seamAllTracks = () => [valid];
 
   const restored = context.api.getSpecialLikedSongs();
   assert.equal(restored.length, 1);
@@ -150,7 +150,7 @@ test('失效引用会清理，曲库未加载时不会误清理', () => {
   assert.equal(cleanedRefs[0].key, 'local-key:valid');
 
   const unloaded = createContext(refs);
-  unloaded.context.localLibrarySongs = [];
+  unloaded.context.seamAllTracks = () => [];
   unloaded.context.playQueue = [];
   assert.equal(unloaded.context.api.getSpecialLikedSongs().length, 0);
   assert.equal(unloaded.storage.get('stellaflix-special-liked-playlist-v1'), refs);

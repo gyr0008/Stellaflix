@@ -70,6 +70,10 @@ const SHIMS_ANCHORED = [
 // 2026-11-08 Folia 并入 main 后按合并副本磁盘逐项重钉：main 侧 50 个提交让 9 处行号漂移
 // （06-track-detail-lyrics-actions.js 1731→1354 等）。重钉由脚本真回磁盘求「全局声明形状」
 // 所在行得到，25 个名字全部命中，未删改任何产品代码 —— 是行漂移，不是桥接符号丢失。
+// 二次合流（main 9cf4201：入库 23-backup-restore、改写 21-local-special-liked）再重钉
+// syncLocalLibraryDbFavorite 210→217；其余 24 项与三个陷阱行（116/707/1490）复核未变。
+// 注：行号锚属既有测试设计，main 每次改动这些文件都需同步重钉；若后续频繁漂移，
+// 宜按项目「断言是什么、不断言第几个」的铁律改为文件内名字锚，本轮合并暂不做此重构。
 const PINNED = {
   // —— 模块拼接层的既有全局（列 0 function / async function）——
   cloneSong: ['public/js/modules/05-playback/06-track-detail-lyrics-actions.js', 1354],
@@ -86,7 +90,7 @@ const PINNED = {
   writeSpecialLikedSongRefs: ['public/js/modules/05-playback/21-local-special-liked.js', 80],
   specialLikedSongKey: ['public/js/modules/05-playback/21-local-special-liked.js', 32],
   specialLikedSongRef: ['public/js/modules/05-playback/21-local-special-liked.js', 43],
-  syncLocalLibraryDbFavorite: ['public/js/modules/05-playback/21-local-special-liked.js', 210],
+  syncLocalLibraryDbFavorite: ['public/js/modules/05-playback/21-local-special-liked.js', 217],
   songCoverSrc: ['public/js/modules/05-playback/01-cover-custom-map.js', 241],
   getPlaybackDurationSeconds: ['public/js/modules/06-lyrics/04-progress-seek.js', 141],
   getPlaybackCurrentSeconds: ['public/js/modules/06-lyrics/04-progress-seek.js', 145],

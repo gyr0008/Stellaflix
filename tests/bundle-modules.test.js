@@ -57,20 +57,21 @@ test('② 孤儿扫描跳过 *_1.js 副本', () => {
   assert.deepStrictEqual(orphans, ['js/modules/00-state/99-unused-example.js']);
 });
 
-// 合流计数（11-08 Folia 并入 main）：基线取 main HEAD 的 124 模块 / 15 段，
-// 叠加 12-folia 三个连续同目录模块自成新段，并把原本相邻的两个 misc-root
-// 散文件劈成两段 ⇒ 124+3 = 127 模块 / 15+2 = 17 段（集成分支现场实算）。
-// 注意两侧旧断言都不可用：main 侧 124/15 未计 Folia；feature 侧 128/17 是拿
-// 它自己的 125/15 基线推的，合并后并非该数。
+// 合流计数（11-08 二次合流：main 9cf4201 + Folia）：基线取新 main 的 125 模块 / 15 段
+// （9cf4201 入库 05-playback/23-backup-restore.js，124→125）；叠加 12-folia 三个
+// 连续同目录模块自成新段，并把原本相邻的两个 misc-root 散文件劈成两段
+// ⇒ 125+3 = 128 模块 / 15+2 = 17 段（二次合并副本现场实算）。
+// 两侧旧断言都不可用：main 侧 125/15 未计 Folia；feature 侧 128/17 是拿它自己的
+// 125/15 基线推的（数字巧合相同，但基线含义不同）。
 // 历史：批 T13 111→113/15→17 段（基线双漂移，前者在计数断言即红）；16a +1→114；16d −5→109；
-// 11-01 合流 +1→123，补回通用弹窗函数 +1→124。
-test('本仓库现场：modulePaths 全部存在且分段为 17 段/127 模块', () => {
+// 11-01 合流 +1→123，补回通用弹窗函数 +1→124；05-playback/23-backup-restore.js（+1）⇒ 125。
+test('本仓库现场：modulePaths 全部存在且分段为 17 段/128 模块', () => {
   const paths = readModulePathsFromLoader();
   for (const p of paths) {
     assert.ok(fs.existsSync(path.join(APP_ROOT, 'public', p)), 'modulePaths 引用文件缺失: ' + p);
   }
   const runs = bundle.buildRuns(paths);
-  assert.strictEqual(paths.length, 127);
+  assert.strictEqual(paths.length, 128);
   assert.strictEqual(runs.length, 17);
 });
 
