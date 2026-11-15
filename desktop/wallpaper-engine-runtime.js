@@ -5,11 +5,13 @@ const fs = require('fs');
 const path = require('path');
 const childProcess = require('child_process');
 const { discoverSteamLibraries: defaultDiscoverSteamLibraries } = require('./wallpaper-engine-library');
+const { appendBounded, redactSensitiveText } = require('./diag-log-policy');
 
 // 诊断开关：设置 STELLAFLIX_WE_DIAG=1 时，把壁纸启动各阶段耗时与窗口层级
 // 事件逐行追加到用户目录下的 wallpaper-engine-diag.log，只写文件，
 // 不弹窗、不改窗口、不影响任何交互。用于用户正常使用时离线定位加载闪烁。
 const WE_DIAG_ENABLED = process.env.STELLAFLIX_WE_DIAG === '1';
+const WE_DIAG_MAX_BYTES = 512 * 1024;
 const weDiagState = { file: '', t0: 0 };
 function weDiag(event, fields = {}) {
   if (!WE_DIAG_ENABLED) return;
@@ -22,9 +24,19 @@ function weDiag(event, fields = {}) {
     }
     const t = Date.now() - (weDiagState.t0 || Date.now());
     const extra = Object.entries(fields)
-      .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+      .map(([k, v]) => {
+        const raw = typeof v === 'object' ? JSON.stringify(v) : String(v);
+        // B4：脱敏**值**而不是整行。字段名是本文件自有的结构；`sessionId` 是运行时
+        // 内部 id（不是凭证），必须保留才能把同一会话的 begin/ok/failed 事件关联起来，
+        // 整行脱敏会把它一并抹掉，日志就失去诊断价值。
+        // 值仍可能含 stderr / error.message / 渲染层字段里的隐私路径与媒体地址，逐个脱敏。
+        return `${k}=${redactSensitiveText(raw)}`;
+      })
       .join(' ');
-    fs.appendFileSync(weDiagState.file, `${new Date().toISOString()} +${t}ms ${event}${extra ? ' ' + extra : ''}\n`);
+    // B4：诊断日志也必须有字节上限，长时运行不得无限写盘。
+    // `event` 来自渲染层 IPC，字段名/值由本文件控制，但事件名仍统一过一遍脱敏。
+    const line = `${new Date().toISOString()} +${t}ms ${redactSensitiveText(String(event || ''))}${extra ? ' ' + extra : ''}`;
+    appendBounded(weDiagState.file, `${line}\n`, WE_DIAG_MAX_BYTES);
   } catch (_) { }
 }
 // 暴露给 main.js diag IPC 的渲染层事件入口：同一份日志、同一个开关。

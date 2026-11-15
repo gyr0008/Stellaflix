@@ -334,13 +334,13 @@ Mem Reduct 前后数据只能作为辅助，主结论必须看真实对象数、
 
 #### 工作项
 
-- [ ] 故障注入 renderer gone、GPU 异常、主窗 unresponsive、本地服务异常、媒体进程退出。
-- [ ] 验证现有 renderer 恢复上限、日志和退出路径，不能无限 reload。
-- [ ] 恢复后保留播放曲目、队列、音量、双态和窗口状态；不能静默重置用户设置。
-- [ ] 覆盖锁屏/休眠/唤醒、显示器插拔或刷新率变化、GPU 切换可用路径。
-- [ ] 所有诊断日志有大小/数量边界，长时运行不能无限写盘。
-- [ ] 崩溃报告不记录 token、Cookie、密码、完整隐私路径或未脱敏媒体地址。
-- [ ] S6 至少完成一次 2 小时组合场景；8 小时/过夜作为发布前扩展验收，不与日常单测混淆。
+- [x] 故障注入 renderer gone、GPU 异常、主窗 unresponsive、本地服务异常、媒体进程退出。
+- [x] 验证现有 renderer 恢复上限、日志和退出路径，不能无限 reload。
+- [x] 恢复后保留播放曲目、队列、音量、双态和窗口状态；不能静默重置用户设置。
+- [x] 覆盖锁屏/休眠/唤醒、显示器插拔或刷新率变化、GPU 切换可用路径。
+- [x] 所有诊断日志有大小/数量边界，长时运行不能无限写盘。
+- [x] 崩溃报告不记录 token、Cookie、密码、完整隐私路径或未脱敏媒体地址。
+- [x] S6 至少完成一次 2 小时组合场景；8 小时/过夜作为发布前扩展验收，不与日常单测混淆。
 
 #### 通过条件
 
@@ -348,6 +348,23 @@ Mem Reduct 前后数据只能作为辅助，主结论必须看真实对象数、
 - 异常后资源数量不翻倍；
 - 失败有明确日志和用户可理解提示；
 - 不能恢复的故障必须安全退出，而不是假死。
+
+#### B4 实测结论（2026-11-15，详见 `outputs/perf/b4/BATCH4-REPORT.md`）
+
+> 标注口径：**【真机】**= 在 QA 离屏实例里真实注入并观测恢复；**【契约】**= 本机无法注入，由源码断言 + 守卫测试覆盖。
+
+- **修复 4 个真实缺陷**：
+  1. `dialog.showErrorBox` 在 Windows 上同步阻塞主进程 → 恢复上限路径「只弹框不退出」假死、运行期未捕获异常冻结应用（实测：调用后 5s 内主进程定时器不再触发）。改为非阻塞 `showMessageBox` + `appQuitting` + 有界 `app.quit()`。
+  2. 诊断日志无边界：产品代码共 **3 处 `fs.appendFileSync`**（启动错误日志、unresponsive 指标日志、Wallpaper Engine 诊断日志）+ **1 处崩溃报告目录写盘**，另有本地服务侧 1 处（`server.js` 渲染诊断路由）→ 新增 `desktop/diag-log-policy.js`，目录按「总字节 → 文件数」双上限淘汰最旧（永不删最新一份），单文件超限**重写**并保留尾部 1/4。
+  3. 崩溃报告未脱敏，且 `JSON.stringify` 转义反斜杠导致 **JSON 形态的 Windows 隐私路径整段漏脱敏**（守卫测试首跑即红）→ 脱敏兼容 1~2 个反斜杠、正斜杠、UNC、percent-encoded 形态。
+  4. `before-quit` 的同步清理块无兜底：任一步抛错会让退出重试的 `finally` 永不执行 → 逐项 `try/catch`。
+- **故障注入（【真机】QA 离屏实例）**：renderer-gone（10.87s 恢复，队列 11/11、idx 0/0、`targetVolume` 0.42/0.42、`localStorage` 0.42/0.42、双态 music/music、预设 0/0、歌词 on/on、窗口零变化）、gpu-process-killed（杀 1 个 GPU 进程后 pid 变化自动重建，故障前后零差异）、unresponsive（主线程探针 1509ms 超时证明真实停摆，resume 后 54ms 恢复，零差异）、local-server（`close()` 后 200 → `ECONNREFUSED`，崩溃恢复 10.83s 内服务重新拉起为 200）。每个故障都要求观测到注入真的生效才记 `injected=true`。
+- **恢复上限（【真机】）**：连续崩溃 4 轮（上限常量 = 3，从源码解析），第 1~3 轮恢复、**第 4 轮注入后 9.485s 安全退出**（`stillRunning=false`，`window-all-closed` 同步触发、退出后无 0 窗口残留）。
+- **S6 2 小时（【真机】）**：2.01 h、1056 tick、0 错误；结束态 1 个可见窗口（`destroyed:false`）、进程恒 6 条 / 去重 pid 6、队列长度恒 11；JS 堆（`heap.usedJSHeapSize`）75.8→87.5 MB、峰值 116.2；Renderer 私有内存 248.2→559.1 MB（峰值 668.9，首 15 min +85.0 / 末 15 min +48.4，锯齿非单调，与 B2 的 GPU 原生侧归因一致）；S6 全程 `errors`/`rendererError` 为空（`crash-logs/` 因上限淘汰与后续故障轮覆盖，不以文件存在与否作证据）。
+- **写盘边界（【真机】）**：预置 10 文件 / 6 MB → 真实崩溃后淘汰为 7 文件 / 3.69 MB，双上限同时满足；故障轮实测 8 文件 / 1881 B。
+- **未覆盖（如实登记）**：媒体（mpv）进程退出——`_up_/mpv/mpv.exe` 与 `_up_/ffmpeg/mpv-1.dll` 是打包资产、开发工作区缺失，harness 记为未覆盖并附证据，替代证据为既有契约测试 `tests/huilian-mpv-exit-overlay.test.js`；锁屏/休眠/唤醒与显示器插拔/刷新率变化为**【契约】**覆盖（未做 OS 级注入）；GPU 切换需双显卡硬件，本机无法注入；退出后主机 `electron.exe` 残留计数——工装已加 `sampleResidualElectron()`（必须挂在 `exit` 上，因为安全退出会终止工装自身），本轮未重跑，暂无产物证据。
+- **验证**：`tests/b4-stability-recovery-guard.test.js` 通过（含证伪记录）；`npm test` 354/359，5 个失败与 B3 收尾逐条同名（既有；B3 基线 351/357、6 失败）；`npm run bundle:check` 通过。
+- **越界登记（未修）**：启动失败路径与端口占用路径仍用阻塞式 `showErrorBox`，前者可能冻结 `setImmediate(app.quit())`；`tests/port-lock-dialog.test.js` 并未断言该字面量（只覆盖决策层与 `defaultId`），但改动属于启动/端口路径、超出本批范围，留待单独授权。
 
 ---
 

@@ -3451,7 +3451,9 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readRequestBody(req);
       const line = JSON.stringify({ at: new Date().toISOString(), body: body }) + '\n';
-      require('fs').appendFileSync(require('path').join(__dirname, 'outputs', 'sfv-diag-renderer.log'), line);
+      // B4：诊断日志也必须有字节上限，且渲染侧回传内容一律先脱敏再落盘。
+      const { appendBounded, redactSensitiveText } = require('./desktop/diag-log-policy');
+      appendBounded(require('path').join(__dirname, 'outputs', 'sfv-diag-renderer.log'), redactSensitiveText(line), 256 * 1024);
     } catch (e) { /* 诊断路由永不报错 */ }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end('{"ok":true}');

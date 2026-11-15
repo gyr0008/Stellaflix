@@ -31,6 +31,15 @@ const { purgeStaleLoginCredentials } = require('./stale-login-credential-purge')
 const { createCoverWallpaperRuntime } = require('./cover-wallpaper-runtime');
 const { ensureTaskbarVisible, restoreTaskbarSync } = require('./desktop-taskbar-runtime');
 const { createMiniPlayerRuntime } = require('./mini-player-runtime');
+// B4：诊断日志边界与崩溃报告脱敏（纯策略模块，测试可直接 require）。
+const diagLogPolicy = require('./diag-log-policy');
+const {
+  redactSensitiveText,
+  redactSensitiveJson,
+  pruneLogFiles,
+  appendBounded,
+  DEFAULTS: DIAG_LOG_DEFAULTS,
+} = diagLogPolicy;
 const { autoUpdater } = require('electron-updater');
 
 registerWallpaperEngineScheme(protocol);
@@ -2315,7 +2324,8 @@ function writeStartupState(phase, detail = {}) {
     const file = path.join(app.getPath('userData'), STARTUP_STATE_FILE);
     const tempFile = `${file}.${process.pid}.tmp`;
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(tempFile, JSON.stringify(startupState, null, 2), 'utf8');
+    // startup-state.json 含 userData / sessionData / error 等隐私，落盘前统一脱敏
+    fs.writeFileSync(tempFile, redactSensitiveJson(startupState), 'utf8');
     fs.renameSync(tempFile, file);
     return true;
   } catch (error) {
@@ -2343,17 +2353,16 @@ function writeStartupErrorLog(context, code, error) {
     `platform=${process.platform}`,
     `arch=${process.arch}`,
     `pid=${process.pid}`,
-    `userData=${(() => { try { return app.getPath('userData'); } catch (_) { return ''; } })()}`,
+    // B4：完整用户数据路径属于隐私路径，报告里只保留末级目录。
+    `userData=${redactSensitiveText((() => { try { return app.getPath('userData'); } catch (_) { return ''; } })())}`,
     '',
-    detail,
+    redactSensitiveText(detail),
     '',
   ].join('\n');
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, payload, 'utf8');
-  } catch (e) {
-    console.warn('[StartupError] log write failed:', e.message);
-  }
+  // B4：启动错误日志是单文件追加，必须有字节上限，否则长时运行会无限写盘。
+  const wrote = appendBounded(file, payload, DIAG_LOG_DEFAULTS.startupErrorMaxBytes);
+  // B4：写盘失败必须有明确日志，否则调用方还会把无效路径告诉用户。
+  if (!wrote) console.warn(`[StartupError] log write failed: ${file}`);
   return { file, reportId };
 }
 
@@ -2417,15 +2426,16 @@ function bindStartupFailureHandlers() {
     const ts = new Date().toISOString().replace(/[:.]/g, '-');
     const lines = [];
     lines.push(`[CRASH-DIAG ${ts}] ==== ${tag} ====`);
+    // B4：崩溃报告不得记录 token / Cookie / 密码 / 完整隐私路径 / 未脱敏媒体地址。
     if (detail instanceof Error) {
-      lines.push('Error.message: ' + detail.message);
-      lines.push('Error.stack: ' + (detail.stack || '<no stack>'));
-      if (detail.code) lines.push('Error.code: ' + detail.code);
+      lines.push('Error.message: ' + redactSensitiveText(detail.message));
+      lines.push('Error.stack: ' + redactSensitiveText(detail.stack || '<no stack>'));
+      if (detail.code) lines.push('Error.code: ' + redactSensitiveText(detail.code));
     } else if (detail != null) {
-      try { lines.push('Detail: ' + JSON.stringify(detail)); } catch (e) { lines.push('Detail: ' + String(detail)); }
+      lines.push('Detail: ' + redactSensitiveJson(detail));
     }
     if (extras != null) {
-      try { lines.push('Extras: ' + JSON.stringify(extras)); } catch (e) { lines.push('Extras: ' + String(extras)); }
+      lines.push('Extras: ' + redactSensitiveJson(extras));
     }
     // 写入 stderr（PowerShell 终端可见）
     lines.forEach(l => process.stderr.write(l + '\n'));
@@ -2438,9 +2448,31 @@ function bindStartupFailureHandlers() {
       catch (e) { logDir = path.join(__dirname, '..', 'crash-logs'); }
       try { fs.mkdirSync(logDir, { recursive: true }); } catch (e) {}
       const logFile = path.join(logDir, `stellaflix-crash-${ts}.log`);
-      try { fs.writeFileSync(logFile, lines.join('\n') + '\n'); } catch (e) {
+      // B4：单份崩溃报告本身也必须有字节上限。pruneLogFiles 永远保留最新一份，
+      // 若单文件无上限，一个巨型 stack/extras 就能让 crash-logs/ 总量突破上限。
+      const body = Buffer.from(lines.join('\n') + '\n', 'utf8');
+      const maxFileBytes = DIAG_LOG_DEFAULTS.crashLogMaxFileBytes;
+      try {
+        if (body.length > maxFileBytes) {
+          const head = Buffer.from(`[truncated] 单份崩溃报告超过 ${maxFileBytes} B，仅保留尾部\n`, 'utf8');
+          const keep = Math.max(0, maxFileBytes - head.length);
+          fs.writeFileSync(logFile, Buffer.concat([head, body.subarray(body.length - keep)]));
+        } else {
+          fs.writeFileSync(logFile, body);
+        }
+      } catch (e) {
         process.stderr.write(`[CRASH-DIAG] cannot write log file: ${e && e.message}\n`);
       }
+      // B4：crash-logs 目录必须有文件数量与总字节上限，长时运行不得无限写盘。
+      try {
+        const removed = pruneLogFiles(logDir, {
+          maxFiles: DIAG_LOG_DEFAULTS.crashLogMaxFiles,
+          maxTotalBytes: DIAG_LOG_DEFAULTS.crashLogMaxTotalBytes,
+        });
+        if (removed.length) {
+          process.stderr.write(`[CRASH-DIAG] crash-logs 边界清理 ${removed.length} 个旧文件\n`);
+        }
+      } catch (e) { /* 清理失败不得影响崩溃取证 */ }
       process.stderr.write(`[CRASH-DIAG] 日志文件: ${logFile}\n`);
       return logFile;
     } catch (e) {
@@ -2448,6 +2480,10 @@ function bindStartupFailureHandlers() {
       return null;
     }
   }
+
+  // B4：运行期未捕获异常弹窗的去重状态（异常风暴下避免弹窗堆叠）
+  let lastUncaughtDialogKey = '';
+  let lastUncaughtDialogAt = 0;
 
   process.on('uncaughtException', (error) => {
     const callerStack = {};
@@ -2465,14 +2501,20 @@ function bindStartupFailureHandlers() {
     // 运行期未捕获异常：日志 + 弹窗提示用户，防止默默退出
     try {
       process.nextTick(() => {
-        try {
-          dialog.showErrorBox(
-            'Stellaflix 遇到未处理错误',
-            '错误信息：' + (error && error.message || String(error)) + '\n\n' +
-            '崩溃日志已保存至：\n' + (logFile || '(写入失败)') + '\n\n' +
-            '如果继续崩溃，请把此文件发给开发者排查。应用将尝试继续运行，若无法恢复会自动退出。'
-          );
-        } catch (e) {}
+        // B4：异常风暴下同一异常可能连续触发，弹窗会堆叠成一屏。同一消息 30s 内只提示一次。
+        const dedupeKey = String((error && error.message) || error);
+        const now = Date.now();
+        if (dedupeKey === lastUncaughtDialogKey && now - lastUncaughtDialogAt < 30000) return;
+        lastUncaughtDialogKey = dedupeKey;
+        lastUncaughtDialogAt = now;
+        // B4：showErrorBox 会阻塞主进程直到用户关闭，运行期未捕获异常将冻结整个应用；
+        // 改用非阻塞弹窗，保证提示可见的同时应用仍可响应。
+        showNonBlockingErrorDialog(
+          'Stellaflix 遇到未处理错误',
+          '错误信息：' + (error && error.message || String(error)) + '\n\n' +
+          '崩溃日志已保存至：\n' + (logFile || '(写入失败)') + '\n\n' +
+          '如果继续崩溃，请把此文件发给开发者排查。应用将尝试继续运行，若无法恢复会自动退出。'
+        );
       });
     } catch (e) {}
   });
@@ -2535,13 +2577,22 @@ function bindStartupFailureHandlers() {
   app.quit = function patchedQuit() {
     const capture = {};
     try { Error.captureStackTrace(capture); } catch (e) {}
-    _diag('APP-QUIT-CALLED', null, {
-      stack: capture.stack || '<unavailable>',
-      appQuitting: !!appQuitting,
-      startupCompleted: !!startupCompleted,
-      windowCount: BrowserWindow.getAllWindows().length,
-      uptimeSec: Number(process.uptime && process.uptime() || 0).toFixed(2),
-    });
+    // 正常退出不是崩溃：写独立的有界记录，不占用 crash-logs 配额（否则每次正常退出都会挤掉真实崩溃报告）
+    try {
+      appendBounded(
+        path.join(app.getPath('userData'), 'app-quit.log'),
+        // B4：主进程栈帧含完整用户目录路径，退出记录同样必须先脱敏再落盘。
+        redactSensitiveJson({
+          at: new Date().toISOString(),
+          stack: capture.stack || '<unavailable>',
+          appQuitting: !!appQuitting,
+          startupCompleted: !!startupCompleted,
+          windowCount: BrowserWindow.getAllWindows().length,
+          uptimeSec: Number(process.uptime && process.uptime() || 0).toFixed(2),
+        }) + '\n',
+        DIAG_LOG_DEFAULTS.startupErrorMaxBytes
+      );
+    } catch (e) {}
     return originalQuit();
   };
 }
@@ -6470,6 +6521,40 @@ function createTrustedMainDocumentReadySignal(win, expectedUrl) {
   };
 }
 
+// B4：dialog.showErrorBox 在 Windows 上是同步阻塞的（实测：调用后主进程定时器不再触发）。
+// 恢复失败路径若用它，会永远停在弹窗——既不退出也不留可用窗口，即"假死"。
+// 改用非阻塞的 showMessageBox，并给有界退出兜底，保证不能恢复的故障安全退出。
+// 注意：8000ms 只是「弹窗出现 → 触发退出」的等待；真实退出还要经过 before-quit 的有界清理
+// （清理超时上限 15s），所以最坏退出总时长会明显长于 8s。
+const RECOVERY_FAILURE_DIALOG_QUIT_MS = 8000;
+function showNonBlockingErrorDialog(title, message) {
+  try {
+    // 必须挂在存活的主窗口上：否则弹窗会被主窗/全屏窗口遮住，用户看不到「即将退出」的提示。
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const pending = parent
+      ? dialog.showMessageBox(parent, {
+        type: 'error',
+        title: String(title || APP_NAME),
+        message: String(message || ''),
+        buttons: ['确定'],
+        defaultId: 0,
+        noLink: true,
+      })
+      : dialog.showMessageBox({
+        type: 'error',
+        title: String(title || APP_NAME),
+        message: String(message || ''),
+        buttons: ['确定'],
+        defaultId: 0,
+        noLink: true,
+      });
+    Promise.resolve(pending).catch(() => {});
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 function recoverMainWindowAfterRendererGone(win, details = {}, cleanupPromise = null) {
   if (!win || win.isDestroyed() || win !== mainWindow || appQuitting) return Promise.resolve(false);
   if (String(details.reason || '') === 'clean-exit') return Promise.resolve(false);
@@ -6478,7 +6563,13 @@ function recoverMainWindowAfterRendererGone(win, details = {}, cleanupPromise = 
   if (!attempt) {
     const error = new Error('renderer recovery limit reached');
     const log = writeStartupErrorLog('Runtime renderer recovery', 'SF-RUNTIME-RENDERER-LOOP', error);
-    dialog.showErrorBox('Stellaflix 显示恢复失败', `前台界面连续异常退出，已停止自动重载。\n日志：${log.file}`);
+    // B4：达到恢复上限必须安全退出，而不是停在阻塞弹窗或留着死渲染进程的假死窗口。
+    appQuitting = true;
+    showNonBlockingErrorDialog(
+      'Stellaflix 显示恢复失败',
+      `前台界面连续异常退出，已停止自动重载。\n日志：${log.file}\n\n应用将自动退出，请重新启动。`
+    );
+    setTimeout(() => app.quit(), RECOVERY_FAILURE_DIALOG_QUIT_MS);
     return Promise.resolve(false);
   }
   const keepFullscreen = win.isFullScreen() || windowFullscreenActive;
@@ -6514,19 +6605,18 @@ function recoverMainWindowAfterRendererGone(win, details = {}, cleanupPromise = 
         try { win.show(); } catch (_) { }
       }
       if (attempt >= RENDERER_RECOVERY_MAX_ATTEMPTS) {
-        try {
-          dialog.showErrorBox(
-            'Stellaflix 显示恢复失败',
-            `前台界面无法重新加载，已达到最大恢复尝试次数 ${RENDERER_RECOVERY_MAX_ATTEMPTS} 次。\n` +
-            `为避免后台残留僵尸进程导致下次启动无法运行，应用将自动退出。\n\n` +
-            `崩溃日志：${log.file}\n\n` +
-            `请把日志内容发给开发者排查。`
-          );
-        } catch (_) {}
+        // B4：showErrorBox 会阻塞主进程，quit 永远等不到执行；改用非阻塞弹窗。
+        showNonBlockingErrorDialog(
+          'Stellaflix 显示恢复失败',
+          `前台界面无法重新加载，已达到最大恢复尝试次数 ${RENDERER_RECOVERY_MAX_ATTEMPTS} 次。\n` +
+          `为避免后台残留僵尸进程导致下次启动无法运行，应用将自动退出。\n\n` +
+          `崩溃日志：${log.file}\n\n` +
+          `请把日志内容发给开发者排查。`
+        );
         // ==== Fix: 恢复失败必须 quit，绝不能留下 0 窗口的僵尸进程，否则单实例锁永远被占用
         appQuitting = true;
-        // 稍后执行 quit（给 dialog 留出关闭时间），再走 patchedQuit 会自动留下诊断栈
-        setTimeout(() => app.quit(), 300);
+        // 有界延迟退出（让提示可读），再走 patchedQuit 会自动留下诊断栈
+        setTimeout(() => app.quit(), RECOVERY_FAILURE_DIALOG_QUIT_MS);
       }
     }
     return false;
@@ -6706,13 +6796,14 @@ async function createWindowOnce() {
         return '    [' + (m.type || '?') + '] pid=' + m.pid + ' mem=' + memMb + 'MB cpu=' + cpu + '%';
       });
       console.warn('[StartupWindow] app metrics (' + tag + ')\n' + lines.join('\n'));
-      // [临时诊断] 同步落盘一份，卡死后可直接读 outputs/sfv-diag-main.log（无需回传终端）
+      // 同步落盘一份，卡死后可直接读 outputs/sfv-diag-main.log（无需回传终端）。
+      // B4：该文件必须有字节上限（metricsMaxBytes），长时运行不得无限写盘。
       try {
         const diagFile = path.join(__dirname, '..', 'outputs', 'sfv-diag-main.log');
-        fs.appendFileSync(diagFile, JSON.stringify({
+        appendBounded(diagFile, JSON.stringify({
           at: new Date().toISOString(), tag,
           rows: metrics.map((m) => ({ type: m.type, pid: m.pid, memMB: m.memory ? Math.round((m.memory.workingSetSize || 0) / 1024) : 0, cpu: m.cpu ? Math.round((m.cpu.percentCPUUsage || 0) * 10) / 10 : 0 }))
-        }) + '\n');
+        }) + '\n', DIAG_LOG_DEFAULTS.metricsMaxBytes);
       } catch (_) {}
     } catch (e) {
       console.warn('[StartupWindow] app metrics failed:', (e && e.message) || e);
@@ -7133,17 +7224,19 @@ if (!_lock) {
     if (appQuitCleanupComplete) return;
     event.preventDefault();
     if (appQuitCleanupPromise) return;
-    clearWallpaperEngineCaptureGrant();
-    wallpaperEngineLibrary.dispose();
-    stopMemoryAutoTimer();
-    unregisterFullDesktopEscapeShortcut();
-    unregisterStellaflixGlobalHotkeys();
-    closeDesktopLyricsWindow();
-    miniPlayerRuntime.dispose();
+    // B4：这里是**同步**清理，任何一步抛错都会让后面的 finally（重试 app.quit）永远不执行，
+    // 进程就此吊住（正是“不能恢复的故障必须安全退出”要防的假死）。逐项兜底，互不影响。
+    try { clearWallpaperEngineCaptureGrant(); } catch (e) { console.warn('[Quit] capture grant:', e && e.message); }
+    try { wallpaperEngineLibrary.dispose(); } catch (e) { console.warn('[Quit] wallpaper library:', e && e.message); }
+    try { stopMemoryAutoTimer(); } catch (e) { console.warn('[Quit] memory auto timer:', e && e.message); }
+    try { unregisterFullDesktopEscapeShortcut(); } catch (e) { console.warn('[Quit] escape shortcut:', e && e.message); }
+    try { unregisterStellaflixGlobalHotkeys(); } catch (e) { console.warn('[Quit] global hotkeys:', e && e.message); }
+    try { closeDesktopLyricsWindow(); } catch (e) { console.warn('[Quit] desktop lyrics:', e && e.message); }
+    try { miniPlayerRuntime.dispose(); } catch (e) { console.warn('[Quit] mini player:', e && e.message); }
     // 监控句柄必须排在 SQLite 之前收：句柄不关会吊住进程退出，库没关又会丢 WAL。
-    closeLocalLibraryWatcher();
-    closeLocalLibraryStore();
-    if (localServer && localServer.close) localServer.close();
+    try { closeLocalLibraryWatcher(); } catch (e) { console.warn('[Quit] library watcher:', e && e.message); }
+    try { closeLocalLibraryStore(); } catch (e) { console.warn('[Quit] library store:', e && e.message); }
+    try { if (localServer && localServer.close) localServer.close(); } catch (e) { console.warn('[Quit] local server:', e && e.message); }
     if (tray) {
       try { tray.destroy(); } catch (e) {}
       tray = null;
