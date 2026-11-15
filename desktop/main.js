@@ -7224,8 +7224,7 @@ if (!_lock) {
     if (appQuitCleanupComplete) return;
     event.preventDefault();
     if (appQuitCleanupPromise) return;
-    // B4：这里是**同步**清理，任何一步抛错都会让后面的 finally（重试 app.quit）永远不执行，
-    // 进程就此吊住（正是“不能恢复的故障必须安全退出”要防的假死）。逐项兜底，互不影响。
+    // B4：同步清理逐项兜底，任一步抛错不阻断后续退出重试（假死防线）。
     try { clearWallpaperEngineCaptureGrant(); } catch (e) { console.warn('[Quit] capture grant:', e && e.message); }
     try { wallpaperEngineLibrary.dispose(); } catch (e) { console.warn('[Quit] wallpaper library:', e && e.message); }
     try { stopMemoryAutoTimer(); } catch (e) { console.warn('[Quit] memory auto timer:', e && e.message); }

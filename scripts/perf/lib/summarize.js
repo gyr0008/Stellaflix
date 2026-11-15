@@ -679,4 +679,15 @@ function buildSummary() {
   };
 }
 
-module.exports = { buildSummary, metricSource, metricImpact, HOTSPOT_SOURCE, IMPACT };
+module.exports = {
+  buildSummary,
+  metricSource,
+  metricImpact,
+  HOTSPOT_SOURCE,
+  IMPACT,
+  // B5 对比总表复用：单轮汇总 / 场景聚合 / 热点表（与 report.js 同一实现，避免口径分叉）
+  summarizeRun,
+  aggregateScenario,
+  hotspotTable,
+  collectLongTasks,
+};
