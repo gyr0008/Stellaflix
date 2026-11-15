@@ -3397,9 +3397,12 @@ class WallpaperEngineRuntime {
     return new Promise((resolve, reject) => {
       let child;
       let settled = false;
+      // Batch 3 · 进程治理：看门狗必须先声明，finish 才能清掉它。
+      let watchdog = null;
       const finish = (error) => {
         if (settled) return;
         settled = true;
+        if (watchdog) { clearTimeout(watchdog); watchdog = null; }
         if (error && error.code === 'WALLPAPER_ENGINE_START_SUPERSEDED') reject(error);
         else if (error) reject(runtimeError('WALLPAPER_ENGINE_CONTROL_FAILED'));
         else resolve();
@@ -3423,11 +3426,24 @@ class WallpaperEngineRuntime {
         finish(new Error('spawn failed'));
         return;
       }
+      // Batch 3 · 进程治理：控制进程必须有界退出与超时。
+      // 原实现只听 'error' 与 'spawn'：若子进程在 'spawn' 前后静默退出（非零码），
+      // Promise 会永久悬挂；这里补 'exit' 监听与超时，保证一定 settle。
       child.once('error', finish);
       child.once('spawn', () => {
         try { if (typeof child.unref === 'function') child.unref(); } catch (_) { }
         finish();
       });
+      child.once('exit', (code, signal) => {
+        if (settled) return;
+        if (code === 0 || signal) return; // 正常退出/被信号结束：'spawn' 路径已 resolve 或无需报错
+        finish(runtimeError('WALLPAPER_ENGINE_CONTROL_FAILED'));
+      });
+      watchdog = setTimeout(() => {
+        try { child.kill(); } catch (_) { }
+        finish(runtimeError('WALLPAPER_ENGINE_CONTROL_FAILED'));
+      }, 15000);
+      if (watchdog && typeof watchdog.unref === 'function') watchdog.unref();
     });
   }
 

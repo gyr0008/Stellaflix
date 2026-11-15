@@ -201,6 +201,8 @@ async function parseLocalTrackMetadata(song, folderPath) {
       if (coverUrl) { song.localCoverDataUrl = coverUrl; hasCover = true; }
     }
   } catch (_e2) { /* 封面失败不阻断 */ }
+  // 同 B3-3：歌词段与落库段也留归因 mark，用来把「长任务到底落在哪一段」钉死。
+  var __finLyric = localMetaPerfBegin('localMeta.lyrics');
   try {
     var lyric = await extractEmbeddedLyricsText(song.localFile, {});
     if (lyric) {
@@ -211,22 +213,27 @@ async function parseLocalTrackMetadata(song, folderPath) {
       song.lyricSource = song.lyricSource || 'embedded';
       hasLyric = true;
     }
+    // 旁挂歌词：同目录歌词文件走 readLocalLyricText（= 参照库 L33833 的旁挂入口，
+    // 内部按内容特征分 KRC/QRC 加密与明文，改后缀名也能认出来）。
+    if (!hasLyric && song.localLyricFile) {
+      try {
+        var sideText = await readLocalLyricText(song.localLyricFile);
+        if (sideText) {
+          song.localLyricText = sideText;
+          song.lyric = sideText;
+          song.hasLyric = true;
+          song.lyricSource = song.lyricSource || 'sidecar';
+          hasLyric = true;
+        }
+      } catch (_e3b) { /* 旁挂歌词读失败不阻断 */ }
+    }
   } catch (_e3) { /* 歌词失败不阻断 */ }
-  // 旁挂歌词：同目录歌词文件走 readLocalLyricText（= 参照库 L33833 的旁挂入口，
-  // 内部按内容特征分 KRC/QRC 加密与明文，改后缀名也能认出来）。
-  if (!hasLyric && song.localLyricFile) {
-    try {
-      var sideText = await readLocalLyricText(song.localLyricFile);
-      if (sideText) {
-        song.localLyricText = sideText;
-        song.lyric = sideText;
-        song.hasLyric = true;
-        song.lyricSource = song.lyricSource || 'sidecar';
-        hasLyric = true;
-      }
-    } catch (_e3b) { /* 旁挂歌词读失败不阻断 */ }
+  finally {
+    if (__finLyric) { try { __finLyric(); } catch (e) { } }
   }
+  var __finPersist = localMetaPerfBegin('localMeta.persist');
   try { await persistLocalTrackMetadata(folderPath, song); } catch (_e4) { /* 落库失败不阻断 */ }
+  finally { if (__finPersist) { try { __finPersist(); } catch (e) { } } }
   return { ok: true, changed: changed, hasCover: hasCover, hasLyric: hasLyric };
 }
 

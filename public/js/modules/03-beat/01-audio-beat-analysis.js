@@ -1,7 +1,13 @@
 async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
   options = options || {};
+  beatPerfCount('beat.analysis.enter');
   var analysisProfile = cinemaAnalysisProfileForSong(options.song);
   var softGrooveAnalysis = !!(analysisProfile && analysisProfile.softGroove);
+  if (!beatAnalysisAcquire(token)) {
+    beatPerfCount('beat.analysis.rejectConcurrency');
+    console.warn('beat analysis skipped: concurrency limit reached');
+    return null;
+  }
   try {
     beatMapBusy = true;
     if (options.prefetch) showBeatChip('预热下一首节奏…');
@@ -9,9 +15,16 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     await yieldToIdle(beatAnalysisYieldMs(options, 140, 760));
     if (token !== beatMapToken) { hideBeatChip(); beatMapBusy = false; return null; }
     showBeatChip('正在分析节奏…');
-    var resp = await fetch(audioUrl);
-    if (token !== beatMapToken) { hideBeatChip(); return null; }
+    // Batch 3：网络请求必须有超时与取消。token 失效时主动 abort，不再下载整首。
+    var fetchStart = beatPerfNow();
+    var req = fetchWithTimeout(audioUrl, null, BEAT_FETCH_TIMEOUT_MS);
+    var reqAbort = typeof req.__abort === 'function' ? req.__abort : null;
+    var resp = await req;
+    beatPerfMarkSince('fetch', fetchStart);
+    if (token !== beatMapToken) { if (reqAbort) reqAbort(); hideBeatChip(); return null; }
+    var abStart = beatPerfNow();
     var ab = await resp.arrayBuffer();
+    beatPerfMarkSince('arrayBuffer', abStart);
     if (token !== beatMapToken) { hideBeatChip(); return null; }
 
     // 用临时 AudioContext 解码 (我们不能复用 audioCtx 因为它可能 closed)
@@ -19,10 +32,14 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     if (!TmpCtx) { hideBeatChip(); return null; }
     var DecodeCtx = window.AudioContext || window.webkitAudioContext;
     var dc = new DecodeCtx();
-    var buffer = await new Promise(function (resolve, reject) {
-      dc.decodeAudioData(ab.slice(0), resolve, reject);
-    }).catch(function (e) { console.warn('decode failed:', e); return null; });
-    dc.close && dc.close();
+    var decodeStart = beatPerfNow();
+    var buffer = await decodeAudioDataWithTimeout(dc, ab.slice(0), BEAT_DECODE_TIMEOUT_MS)
+      .catch(function (e) {
+        console.warn('decode failed:', e && e.message ? e.message : e);
+        return null;
+      });
+    if (dc.close) { try { dc.close(); } catch (e) {} }
+    beatPerfMarkSince('decode', decodeStart);
     if (!buffer) { hideBeatChip(); return null; }
     if (token !== beatMapToken) { hideBeatChip(); return null; }
 
@@ -54,8 +71,14 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
       }
       node.connect(off.destination);
       src.start(0);
-      var renderedBand = await off.startRendering();
-      if (token !== beatMapToken) return null;
+      var renderStart = beatPerfNow();
+      var renderedBand = await withTimeout(off.startRendering(), BEAT_RENDER_TIMEOUT_MS, 'band render')
+        .catch(function (e) {
+          console.warn('band render failed:', e && e.message ? e.message : e);
+          return null;
+        });
+      beatPerfMarkSince('renderBand', renderStart);
+      if (!renderedBand || token !== beatMapToken) return null;
       await yieldToIdle(beatAnalysisYieldMs(options, 110, 620));
       return renderedBand.getChannelData(0);
     }
@@ -76,6 +99,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     // 帧化能量 (10ms 窗口)
     var winSize = Math.floor(sr * 0.010);
     async function makeFrameEnergy(pcm) {
+      var energyStart = beatPerfNow();
       var frames = Math.floor(pcm.length / winSize);
       var out = new Float32Array(frames);
       for (var f = 0; f < frames; f++) {
@@ -91,6 +115,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
           if (token !== beatMapToken) return null;
         }
       }
+      beatPerfMarkSince('frameEnergy', energyStart);
       return out;
     }
     var frameBands = [];
@@ -107,9 +132,15 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     var vocalEnergy = frameBands[2];
     var snapEnergy = frameBands[3];
     var nFrames = Math.min(energy.length, bodyEnergy.length, vocalEnergy.length, snapEnergy.length);
+    // Batch 3：原地数值拷贝后排序，避免 Array.prototype.slice.call 的类数组转换与比较函数开销。
+    // 语义不变（升序第 p 分位）；arr 可以是 Float32Array 或普通数组。
     function percentile(arr, p) {
-      var copy = Array.prototype.slice.call(arr).sort(function (a, b) { return a - b; });
-      return copy.length ? copy[Math.floor(copy.length * p)] : 0.001;
+      var n = arr ? arr.length : 0;
+      if (!n) return 0.001;
+      var copy = new Float32Array(n);
+      for (var i = 0; i < n; i++) copy[i] = arr[i];
+      copy.sort();
+      return copy[Math.floor(n * p)];
     }
     function bandAt(arr, f) {
       var a = arr[Math.max(0, f - 1)] || 0;
@@ -190,19 +221,28 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
       return weightTotal > 0 ? total / weightTotal : 0;
     }
 
-    function estimateSoftGrooveTempoOffset(times, step) {
+    // Batch 3：该循环为「偏移数 × 节拍点数 × 邻域评分」，此前全程无 yield，是主线程长任务源。
+    // 改为分批让出；取消时返回 0（调用方后续仍有 token 校验，不会误用结果）。
+    async function estimateSoftGrooveTempoOffset(times, step) {
       if (!softGrooveAnalysis || !times || times.length < 8 || !step) return 0;
       var maxOffset = Math.min(0.20, Math.max(0.075, step * 0.32));
+      var phaseStart = beatPerfNow();
       var baseScore = scoreSoftGrooveTempoOffset(times, 0, step);
       var bestOffset = 0;
       var bestScore = baseScore;
+      var offsetIndex = 0;
       for (var off = -maxOffset; off <= maxOffset + 0.0001; off += 0.010) {
         var score = scoreSoftGrooveTempoOffset(times, off, step);
         if (score > bestScore) {
           bestScore = score;
           bestOffset = off;
         }
+        if ((offsetIndex++ % 8) === 7) {
+          await yieldToPaint();
+          if (token !== beatMapToken) return 0;
+        }
       }
+      beatPerfMarkSince('softGroovePhase', phaseStart);
       if (Math.abs(bestOffset) < 0.014) return 0;
       return bestScore > baseScore * 1.055 ? Math.max(-maxOffset, Math.min(maxOffset, bestOffset)) : 0;
     }
@@ -216,7 +256,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
       return { time: point.time, score: point.score, base: point.base };
     }
 
-    function thinSoftGrooveCameraBeats(events, step, duration) {
+    async function thinSoftGrooveCameraBeats(events, step, duration) {
       if (!analysisProfile.sparseCamera || !events || events.length < 6) return events || [];
       step = Math.max(0.001, step || medianGap(events.map(function (b) { return b.time; }), 0.30, 1.20) || 0.82);
       function moodScore(b) {
@@ -336,7 +376,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
           introTimes: hits.slice(0, 10).map(function (row) { return row.beat.time; })
         };
       }
-      function buildIntroPatternBeats() {
+      async function buildIntroPatternBeats() {
         var pattern = learnIntroPattern();
         if (!pattern) return null;
         var selected = [];
@@ -360,12 +400,17 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
           t += pattern.gaps[gi % pattern.gaps.length];
           gi++;
           if (gi > 800) break;
+          // Batch 3：该构建循环此前无 yield（最多 800 次 × 邻域扫描），分批让出。
+          if ((gi & 15) === 0) {
+            await yieldToPaint();
+            if (token !== beatMapToken) return null;
+          }
         }
         for (var si = 0; si < selected.length; si++) delete selected[si]._sparseScore;
         console.log('soft-groove intro pattern camera:', selected.length, 'gaps:', pattern.gaps.map(function (v) { return v.toFixed(2); }).join('/'), 'anchor:', pattern.anchor.toFixed(2), 'introHits:', pattern.introHitCount);
         return selected.length >= 8 ? selected : null;
       }
-      var introPatternBeats = buildIntroPatternBeats();
+      var introPatternBeats = await buildIntroPatternBeats();
       if (introPatternBeats && introPatternBeats.length >= 8) return introPatternBeats;
 
       var railStep = step;
@@ -431,6 +476,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     var candidates = [];
     var lastKickFrame = -winN;
     var minIntervalFrames = 12;  // 120ms, 粒子可响应较密集的低频瞬态.
+    var scanStart = beatPerfNow();
     for (var f = winN; f < nFrames - 5; f++) {
       var sum = 0, sqSum = 0;
       for (var k = f - winN; k < f; k++) { sum += onset[k]; sqSum += onset[k] * onset[k]; }
@@ -458,6 +504,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
         if (token !== beatMapToken) { hideBeatChip(); return null; }
       }
     }
+    beatPerfMarkSince('candidateScan', scanStart);
 
     var scores = candidates.map(function (b) { return b.score; }).sort(function (a, b) { return a - b; });
     var p75 = scores.length ? scores[Math.floor(scores.length * 0.75)] : 1;
@@ -567,14 +614,16 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     }
 
     if (musicTempoBeats.length >= 4) {
+      var tempoPhaseStart = beatPerfNow();
       var musicTempoPhaseOffset = estimateTempoPhaseOffset(musicTempoBeats, beats, musicTempoGridStep || gridStep, buffer.duration);
+      beatPerfMarkSince('tempoPhaseOffset', tempoPhaseStart);
       if (musicTempoPhaseOffset) {
         musicTempoBeats = musicTempoBeats.map(function (t) { return t + musicTempoPhaseOffset; })
           .filter(function (t) { return isFinite(t) && t >= 0.05 && t < buffer.duration - 0.05; });
         console.log('music-tempo phase correction:', musicTempoPhaseOffset.toFixed(3), 's');
       }
       if (analysisProfile.phaseScan) {
-        var softGroovePhaseOffset = estimateSoftGrooveTempoOffset(musicTempoBeats, musicTempoGridStep || gridStep);
+        var softGroovePhaseOffset = await estimateSoftGrooveTempoOffset(musicTempoBeats, musicTempoGridStep || gridStep);
         if (softGroovePhaseOffset) {
           musicTempoBeats = musicTempoBeats.map(function (t) { return t + softGroovePhaseOffset; })
             .filter(function (t) { return isFinite(t) && t >= 0.05 && t < buffer.duration - 0.05; });
@@ -716,7 +765,9 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
       }
       if (tempoCameraBeats.length >= 4) {
         if (analysisProfile.sparseCamera) {
-          tempoCameraBeats = thinSoftGrooveCameraBeats(tempoCameraBeats, musicTempoGridStep || gridStep, buffer.duration);
+          var thinStart = beatPerfNow();
+          tempoCameraBeats = await thinSoftGrooveCameraBeats(tempoCameraBeats, musicTempoGridStep || gridStep, buffer.duration);
+          beatPerfMarkSince('thinCamera', thinStart);
         }
         cameraBeats = tempoCameraBeats;
         gridStep = musicTempoGridStep || gridStep;
@@ -756,6 +807,7 @@ async function analyzeAudioBeats(audioUrl, durationSec, token, options) {
     return null;
   } finally {
     beatMapBusy = false;
+    beatAnalysisRelease();
   }
 }
 

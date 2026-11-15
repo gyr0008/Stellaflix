@@ -836,8 +836,9 @@ function readWindowsSystemProxy() {
     return Promise.resolve(windowsProxyCache.result);
   }
   return new Promise((resolve) => {
+    // Batch 3 · 进程治理：注册表探测加超时，断网/卡死时按「无代理」降级而不是悬挂。
     execFile('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
-      { windowsHide: true }, (err, stdout) => {
+      { windowsHide: true, timeout: 8000, killSignal: 'SIGKILL' }, (err, stdout) => {
         const parsed = err ? { enabled: false, server: '' } : parseWindowsProxyQuery(stdout);
         windowsProxyCache = { at: Date.now(), result: parsed };
         resolve(parsed);
@@ -1301,9 +1302,10 @@ async function readUpdateManifest(ref) {
   const value = String(ref || '').trim();
   if (!value) throw new Error('UPDATE_MANIFEST_MISSING');
   if (/^https?:\/\//i.test(value)) {
-    const resp = await fetch(value, {
+    // Batch 3 · 网络治理：更新清单是唯一漏网的裸 fetch，断网会永久悬挂；统一走 fetchWithTimeout。
+    const resp = await fetchWithTimeout(value, {
       headers: { 'User-Agent': `Stellaflix/${APP_VERSION}` },
-    });
+    }, 12000);
     if (!resp.ok) throw new Error('Update manifest ' + resp.status);
     return resp.json();
   }

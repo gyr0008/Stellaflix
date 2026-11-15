@@ -86,6 +86,157 @@ function estimateTempoPhaseOffset(tempoBeats, beatCandidates, step, duration) {
 
 var musicTempoLoadPromise = null;
 var QUEUE_BEAT_AUDIO_PREFETCH_ENABLED = false;
+
+// ============================================================
+// Batch 3 · 任务治理共享件（本模块在 01-audio-beat-analysis 之前加载，函数为全局）
+//   fetchWithTimeout            —— 可超时、可外部中止的 fetch
+//   decodeAudioDataWithTimeout  —— decodeAudioData 的有界等待
+//   withTimeout                 —— 任意 Promise 的有界等待
+//   beatPerfNow/beatPerfMarkSince —— 有界 perf 归因（只记录，不改变渲染行为）
+// 红线：超时只表示「不再等待 + 中止网络请求」，绝不伪造成功结果。
+// ============================================================
+var BEAT_FETCH_TIMEOUT_MS = 20000;
+var BEAT_DECODE_TIMEOUT_MS = 30000;
+var BEAT_RENDER_TIMEOUT_MS = 30000;
+// 并发上限：全仓只有这一条节拍分析链（beatMapBusy 亦串行），这里做显式守卫，
+// 避免将来新增调用点时无声叠加出多个分析 Worker。
+var BEAT_ANALYSIS_MAX_CONCURRENCY = 1;
+var beatAnalysisInflight = 0;
+var beatAnalysisWorkerActive = false;
+
+function beatPerfNow() {
+  return (typeof performance !== 'undefined' && performance && performance.now)
+    ? performance.now()
+    : Date.now();
+}
+
+function beatPerfMarkSince(name, start) {
+  var probe = (typeof window !== 'undefined' && window.__stellaflixPerf) || null;
+  if (probe && typeof probe.markSince === 'function') {
+    try { return probe.markSince('beat-analysis.' + name, start); } catch (e) { return null; }
+  }
+  return null;
+}
+
+// 计数器与 mark 同样是有界的（probe 内部只累加数字），用于回答
+// 「分析链到底有没有被排到、有没有真正进入 analyzeAudioBeats」——
+// 缺 mark 只能证明没跑完，不能区分「没排到」与「排到但早期失败」。
+function beatPerfCount(name) {
+  var probe = (typeof window !== 'undefined' && window.__stellaflixPerf) || null;
+  if (probe && typeof probe.count === 'function') {
+    try { return probe.count(name); } catch (e) { return 0; }
+  }
+  return 0;
+}
+
+function combineAbortSignal(externalSignal, controller) {
+  if (!externalSignal) return;
+  if (externalSignal.aborted) {
+    try { controller.abort(); } catch (e) {}
+    return;
+  }
+  if (typeof externalSignal.addEventListener === 'function') {
+    externalSignal.addEventListener('abort', function () {
+      try { controller.abort(); } catch (e) {}
+    }, { once: true });
+  }
+}
+
+// 返回 Promise<Response>；超时/中止时 reject。返回值上挂 __abort()，供 token 失效时主动取消。
+function fetchWithTimeout(url, options, timeoutMs) {
+  var opts = options ? Object.assign({}, options) : {};
+  var timeout = Number(timeoutMs);
+  if (!isFinite(timeout) || timeout <= 0) timeout = BEAT_FETCH_TIMEOUT_MS;
+  var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  var timer = null;
+  if (ctrl) {
+    timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, timeout);
+    combineAbortSignal(opts.signal, ctrl);
+    opts.signal = ctrl.signal;
+  }
+  var clear = function () { if (timer) { clearTimeout(timer); timer = null; } };
+  var p;
+  try {
+    p = fetch(url, opts);
+  } catch (e) {
+    clear();
+    throw e;
+  }
+  var wrapped = p.then(function (resp) {
+    clear();
+    return resp;
+  }, function (err) {
+    clear();
+    throw err;
+  });
+  try {
+    wrapped.__abort = function () {
+      clear();
+      if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+    };
+  } catch (e) {}
+  return wrapped;
+}
+
+function decodeAudioDataWithTimeout(ctx, arrayBuffer, timeoutMs) {
+  var timeout = Number(timeoutMs);
+  if (!isFinite(timeout) || timeout <= 0) timeout = BEAT_DECODE_TIMEOUT_MS;
+  return new Promise(function (resolve, reject) {
+    var done = false;
+    var timer = setTimeout(function () {
+      if (done) return;
+      done = true;
+      reject(new Error('decodeAudioData timeout after ' + timeout + 'ms'));
+    }, timeout);
+    var finish = function (fn, arg) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      fn(arg);
+    };
+    try {
+      ctx.decodeAudioData(arrayBuffer, function (buf) { finish(resolve, buf); }, function (err) { finish(reject, err); });
+    } catch (e) {
+      finish(reject, e);
+    }
+  });
+}
+
+function withTimeout(promise, timeoutMs, label) {
+  var timeout = Number(timeoutMs);
+  if (!isFinite(timeout) || timeout <= 0) {
+    return Promise.resolve(promise);
+  }
+  return new Promise(function (resolve, reject) {
+    var done = false;
+    var timer = setTimeout(function () {
+      if (done) return;
+      done = true;
+      reject(new Error((label || 'task') + ' timeout after ' + timeout + 'ms'));
+    }, timeout);
+    promise.then(function (value) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(value);
+    }, function (err) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+function beatAnalysisAcquire(token) {
+  if (beatAnalysisInflight >= BEAT_ANALYSIS_MAX_CONCURRENCY) return false;
+  beatAnalysisInflight += 1;
+  return true;
+}
+
+function beatAnalysisRelease() {
+  if (beatAnalysisInflight > 0) beatAnalysisInflight -= 1;
+}
 function ensureMusicTempo() {
   if (window.MusicTempo) return Promise.resolve(window.MusicTempo);
   if (musicTempoLoadPromise) return musicTempoLoadPromise;
@@ -150,35 +301,44 @@ async function analyzeMusicTempoInWorker(buffer, token) {
         if (token !== beatMapToken) return null;
       }
     }
+    if (beatAnalysisWorkerActive) {
+      console.warn('music-tempo worker skipped: another tempo worker is still active');
+      return null;
+    }
+    beatAnalysisWorkerActive = true;
     var worker = new Worker(getMusicTempoWorkerUrl());
     return await new Promise(function (resolve) {
       var done = false;
-      var timer = setTimeout(function () {
+      var timer = null;
+      var tokenWatch = null;
+      function settle(result) {
         if (done) return;
         done = true;
-        worker.terminate();
-        resolve(null);
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (tokenWatch) { clearInterval(tokenWatch); tokenWatch = null; }
+        try { worker.terminate(); } catch (e) {}
+        beatAnalysisWorkerActive = false;
+        resolve(result);
+      }
+      timer = setTimeout(function () {
+        console.warn('music-tempo worker timeout');
+        settle({ ok: false, status: 'timeout', error: 'music-tempo worker timeout after 16000ms' });
       }, 16000);
+      tokenWatch = setInterval(function () {
+        if (token !== beatMapToken) settle(null);
+      }, 400);
       worker.onmessage = function (ev) {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        worker.terminate();
         var data = ev.data || {};
         if (!data.ok) {
           console.warn('music-tempo worker failed:', data.error);
-          resolve(null);
+          settle({ ok: false, status: 'error', error: data.error });
           return;
         }
-        resolve(data);
+        settle(data);
       };
       worker.onerror = function (err) {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        worker.terminate();
         console.warn('music-tempo worker error:', err && err.message ? err.message : err);
-        resolve(null);
+        settle({ ok: false, status: 'error', error: err && err.message ? err.message : String(err) });
       };
       worker.postMessage({
         mono: mono.buffer,
@@ -193,8 +353,10 @@ async function analyzeMusicTempoInWorker(buffer, token) {
 }
 
 function scheduleBeatAnalysis(songId, audioUrl, token, song) {
-  if (!songId || !audioUrl) return;
+  beatPerfCount('beat.schedule');
+  if (!songId || !audioUrl) { beatPerfCount('beat.schedule.skipNoUrl'); return; }
   if (djMode.active) {
+    beatPerfCount('beat.schedule.skipDj');
     cancelBeatAnalysisTimer();
     beatAnalysisStartedAt = 0;
     hideBeatChip();
@@ -205,27 +367,30 @@ function scheduleBeatAnalysis(songId, audioUrl, token, song) {
   hideBeatChip();
   beatAnalysisTimer = setTimeout(function waitForQuietStart() {
     beatAnalysisTimer = null;
-    if (token !== beatMapToken || !audio || audio.paused) return;
+    if (token !== beatMapToken || !audio || audio.paused) { beatPerfCount('beat.schedule.skipNotPlaying'); return; }
     var current = audio.currentTime || 0;
     if (current < beatAnalysisConfig.minPlaybackSec) {
       beatAnalysisTimer = setTimeout(waitForQuietStart, Math.max(500, (beatAnalysisConfig.minPlaybackSec - current) * 1000));
       return;
     }
     var startAnalysis = async function () {
-      if (token !== beatMapToken || !audio || audio.paused || beatMapCache[songId]) return;
+      if (token !== beatMapToken || !audio || audio.paused || beatMapCache[songId]) { beatPerfCount('beat.schedule.skipStale'); return; }
       var diskMap = await readBeatDiskCache(songId);
       if (diskMap) {
+        beatPerfCount('beat.schedule.diskHit');
         applyBeatMapCacheForCurrent(songId, diskMap, token, 'D盘节拍缓存命中:');
         return;
       }
-      if (token !== beatMapToken || !audio || audio.paused || beatMapCache[songId]) return;
+      if (token !== beatMapToken || !audio || audio.paused || beatMapCache[songId]) { beatPerfCount('beat.schedule.skipStale'); return; }
       if (beatMapBusy) {
+        beatPerfCount('beat.schedule.deferBusy');
         beatAnalysisTimer = setTimeout(function () {
           beatAnalysisTimer = null;
           scheduleAnalysisTask(startAnalysis, 260);
         }, 420);
         return;
       }
+      beatPerfCount('beat.analysis.start');
       beatAnalysisStartedAt = performance.now();
       analyzeAudioBeats(audioUrl, null, token, {
         skipMusicTempo: beatAnalysisConfig.skipMusicTempoWhilePlaying && !audio.paused,
@@ -235,6 +400,7 @@ function scheduleBeatAnalysis(songId, audioUrl, token, song) {
         if (token !== beatMapToken || !map) return;
         smoothBeatMapHandoff(songId, map, token, song || null);
       }).catch(function (err) {
+        beatPerfCount('beat.analysis.fail');
         console.warn('scheduled beat analysis failed:', err);
         hideBeatChip();
       });

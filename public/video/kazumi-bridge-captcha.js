@@ -49,6 +49,30 @@
   }
 
   /**
+   * Batch 3 · 网络治理：captcha 重查此前是裸 fetch——上游挂起时用户点「重试」
+   * 会无限等待，也没有取消手段。这里复用 KazumiHttpClient 的缺省超时件
+   * （拿不到就现场造一个 AbortController 定时器），保证重查一定有界。
+   *
+   * @param {AbortSignal|null} signal 调用方取消信号
+   * @returns {{signal: AbortSignal|null, dispose: function()}}
+   */
+  function withDefaultTimeout(signal) {
+    var http = global.KazumiHttpClient;
+    if (http && typeof http.withTimeout === 'function') return http.withTimeout(signal, null);
+    var controller = new AbortController();
+    var onAbort = function () { try { controller.abort(); } catch (e) { } };
+    if (signal) signal.addEventListener('abort', onAbort);
+    var timer = setTimeout(onAbort, (http && http.DEFAULT_TIMEOUT_MS) || 12000);
+    return {
+      signal: controller.signal,
+      dispose: function () {
+        clearTimeout(timer);
+        if (signal) { try { signal.removeEventListener('abort', onAbort); } catch (e) { } }
+      }
+    };
+  }
+
+  /**
    * 包裹 KazumiHttpClient，为重查注入 captcha cookie。
    * 关键：KazumiHttpClient.get/post 自建请求头且忽略外部 Cookie（http-client.js:67-117），
    * 故本包装器自行经 /api/proxy 发请求并带 Cookie 头，不委托原 get/post。
@@ -68,9 +92,14 @@
       var rule = options.rule || null;
       var cookie = (rule && rule.name && store[rule.name]) || null;
       var headers = proxyHeaders(rule, url, cookie);
-      var resp = await fetch(targetUrl, { method: 'GET', headers: headers, signal: options.signal || null });
-      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' (' + resp.statusText + ') for ' + String(url).slice(0, 100));
-      return resp.text();
+      var to = withDefaultTimeout(options.signal);
+      try {
+        var resp = await fetch(targetUrl, { method: 'GET', headers: headers, signal: to.signal });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status + ' (' + resp.statusText + ') for ' + String(url).slice(0, 100));
+        return await resp.text();
+      } finally {
+        to.dispose();
+      }
     }
     async function post(url, body, options) {
       options = options || {};
@@ -82,9 +111,14 @@
         headers['Content-Type'] = 'application/json';
         body = JSON.stringify(body);
       }
-      var resp = await fetch(targetUrl, { method: 'POST', headers: headers, body: body, signal: options.signal || null });
-      if (!resp.ok) throw new Error('HTTP ' + resp.status + ' for POST ' + String(url).slice(0, 100));
-      return resp.text();
+      var to = withDefaultTimeout(options.signal);
+      try {
+        var resp = await fetch(targetUrl, { method: 'POST', headers: headers, body: body, signal: to.signal });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status + ' for POST ' + String(url).slice(0, 100));
+        return await resp.text();
+      } finally {
+        to.dispose();
+      }
     }
     return {
       PROXY_BASE: base.PROXY_BASE, toProxyUrl: base.toProxyUrl, buildHeaders: base.buildHeaders,

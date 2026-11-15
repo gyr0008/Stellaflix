@@ -2836,10 +2836,20 @@ async function extractDsfEmbeddedLyricsText(file, opts) {
  * @param {{light?:boolean}=} opts 是否限制后台轻量扫描范围。
  * @returns {Promise<object>} 展示标签对象；无法解析时为空对象。
  */
+// Batch 3 · 解析任务取证（B3-3）：给本地标签/封面解析一个可有可无的耗时 mark。
+// 探针缺席时返回 null，调用点零额外开销；mark 名会进 perf.summary().topByTotal，
+// 用于判定「值不值得为它建 Worker」——不预设结论。
+function localMetaPerfBegin(name) {
+  var probe = (typeof window !== 'undefined' && window.__stellaflixPerf) || null;
+  if (!probe || typeof probe.begin !== 'function') return null;
+  try { return probe.begin(name); } catch (e) { return null; }
+}
+
 async function extractLocalMetadataTags(file, opts) {
-  if (!file) return {};
-  var name = String(file.name || '').toLowerCase();
+  var __fin = localMetaPerfBegin('localMeta.tags');
   try {
+    if (!file) return {};
+    var name = String(file.name || '').toLowerCase();
     var tags = null;
     if (/\.mp3$/.test(name)) tags = await extractMp3LocalMetadata(file);
     else if (/\.flac$/.test(name)) tags = await extractFlacLocalMetadata(file, opts);
@@ -2849,10 +2859,13 @@ async function extractLocalMetadataTags(file, opts) {
     else if (/\.ape$/.test(name)) tags = await extractApeLocalMetadata(file, opts);
     else if (/\.dsf$/.test(name)) tags = await extractDsfLocalMetadata(file, opts);
     if (tags) return finalizeLocalMetadataReplayGain(tags);
-  } catch (e) {
-    console.warn('[LocalMetadata]', file && file.name, e);
-  }
-  return {};
+    return {};
+    } catch (e) {
+      console.warn('[LocalMetadata]', file && file.name, e);
+      return {};
+    } finally {
+      if (__fin) { try { __fin(); } catch (e) { } }
+    }
 }
 function findFlacMetadataStart(bytes) {
   var pos = asciiFromBytes(bytes, 0, 4) === 'fLaC' ? 4 : -1;
@@ -3168,9 +3181,10 @@ async function extractFlacEmbeddedCoverSource(file, opts) {
  * @returns {Promise<Blob|null>} 找到的封面 Blob；没有封面时返回 null。
  */
 async function extractEmbeddedCoverSource(file, opts) {
-  if (!file) return null;
-  var name = String(file.name || '').toLowerCase();
+  var __fin = localMetaPerfBegin('localMeta.cover');
   try {
+    if (!file) return null;
+    var name = String(file.name || '').toLowerCase();
     if (/\.mp3$/.test(name)) return await extractMp3EmbeddedCoverSource(file);
     if (/\.flac$/.test(name)) return await extractFlacEmbeddedCoverSource(file, opts);
     if (/\.m4a$/.test(name)) return await extractM4aEmbeddedCoverSource(file, opts);
@@ -3178,10 +3192,13 @@ async function extractEmbeddedCoverSource(file, opts) {
     if (/\.wav$/.test(name)) return await extractWavEmbeddedCoverSource(file, opts);
     if (/\.ape$/.test(name)) return await extractApeEmbeddedCoverSource(file, opts);
     if (/\.dsf$/.test(name)) return await extractDsfEmbeddedCoverSource(file, opts);
-  } catch (e) {
-    console.warn('[LocalEmbeddedCover]', file && file.name, e);
-  }
-  return null;
+    return null;
+    } catch (e) {
+      console.warn('[LocalEmbeddedCover]', file && file.name, e);
+      return null;
+    } finally {
+      if (__fin) { try { __fin(); } catch (e) { } }
+    }
 }
 /**
  * 按音频格式提取内嵌歌词文本。

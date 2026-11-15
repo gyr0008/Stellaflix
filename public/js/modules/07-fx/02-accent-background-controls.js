@@ -890,9 +890,18 @@ function sonicWorkshopCssFromSample(sample, fallback) {
     return Math.round(clampRange(Number(sample[key]) || 0, 0, 255)).toString(16).padStart(2, '0');
   }).join('');
 }
+// Batch 3 · 图片处理取证（B3-3）：封面取色是全屏 getImageData + 逐像素分桶，
+// 是「要不要建 Worker」的唯一依据。探针缺席时零开销。
+function accentPalettePerfBegin(name) {
+  var probe = (typeof window !== 'undefined' && window.__stellaflixPerf) || null;
+  if (!probe || typeof probe.begin !== 'function') return null;
+  try { return probe.begin(name); } catch (e) { return null; }
+}
+
 function buildSonicWorkshopUiPaletteFromCanvas(canvas, key) {
-  if (!canvas || !canvas.width || !canvas.height) return null;
+  var __fin = accentPalettePerfBegin('coverPalette.build');
   try {
+    if (!canvas || !canvas.width || !canvas.height) return null;
     var ctx = canvas.getContext('2d', { willReadFrequently: true }) || canvas.getContext('2d');
     var w = canvas.width;
     var h = canvas.height;
@@ -962,9 +971,11 @@ function buildSonicWorkshopUiPaletteFromCanvas(canvas, key) {
       else if (palette.coverColors.indexOf(color) < 0) palette.coverColors.push(color);
     });
     return palette;
-  } catch (e) {
-    return null;
-  }
+    } catch (e) {
+      return null;
+    } finally {
+      if (__fin) { try { __fin(); } catch (e) { } }
+    }
 }
 function sonicWorkshopPaletteLooksCurrent(pal, key) {
   if (!pal) return false;

@@ -39,6 +39,39 @@
   }
 
   // ---- 网络请求（优先 http-client.js 的 KazumiHttpClient，降级 fetch） ----
+
+  /**
+   * 带缺省超时的 fetch 兜底（Batch 3 · 网络治理）。
+   *
+   * 规则仓库此前是裸 fetch：目标镜像挂起时既不能取消也没有上限，
+   * 用户在「规则」面板点一次刷新就会挂住等待。这里复用 KazumiHttpClient
+   * 的超时件；拿不到时现场构造 AbortController 定时器，保证一定有界。
+   *
+   * @param {string} target 请求地址
+   * @param {AbortSignal|null} [signal] 调用方取消信号
+   * @returns {Promise<Response>}
+   */
+  function fetchWithTimeout(target, signal) {
+    var http = global.KazumiHttpClient;
+    var scoped = (http && typeof http.withTimeout === 'function') ? http.withTimeout(signal, null) : null;
+    var controller = scoped ? null : new AbortController();
+    var timer = scoped ? null : setTimeout(function () {
+      try { controller.abort(); } catch (e) { }
+    }, (http && http.DEFAULT_TIMEOUT_MS) || 12000);
+    var linked = scoped ? scoped.signal : (controller.signal || signal || null);
+    var cleanup = function () {
+      if (scoped) { try { scoped.dispose(); } catch (e) { } return; }
+      clearTimeout(timer);
+    };
+    return fetch(target, { signal: linked }).then(function (resp) {
+      cleanup();
+      return resp;
+    }, function (err) {
+      cleanup();
+      throw err;
+    });
+  }
+
   async function getText(url) {
     // Electron 环境：经 /api/proxy 绕 CORS；浏览器直连则 fetch
     var proxied = '/api/proxy?url=' + encodeURIComponent(url);
@@ -56,10 +89,10 @@
     if (typeof fetch === 'function') {
       var resp;
       try {
-        resp = await fetch(proxied);
+        resp = await fetchWithTimeout(proxied);
       } catch (e) {
         // fetch 失败，可能是 file:// 协议下受限，尝试直连
-        try { resp = await fetch(url); }
+        try { resp = await fetchWithTimeout(url); }
         catch (e2) { throw new Error('[KazumiRulesRepo] 网络请求失败: ' + url + ' (' + e2.message + ')'); }
       }
       if (!resp.ok) throw new Error('[KazumiRulesRepo] HTTP ' + resp.status + ': ' + url);

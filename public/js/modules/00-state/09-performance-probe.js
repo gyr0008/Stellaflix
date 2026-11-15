@@ -105,6 +105,18 @@
     return out;
   }
 
+  // Batch 3 · B3-3：长任务只有 lastMark 时无法区分「mark 之外的主循环」与「帧间隙的渲染任务」，
+  // 而这两者的处置完全不同。这里把有界 mark 时间线一并交出去（只读，不新增写入点）。
+  function markTimelineSlice() {
+    var out = [];
+    var oldest = markTimelineCount < MAX_MARK_TIMELINE ? 0 : markTimelineHead;
+    for (var i = 0; i < markTimelineCount; i++) {
+      var m = markTimeline[(oldest + i) % MAX_MARK_TIMELINE];
+      if (m) out.push({ n: m.n, s: m.s, e: m.e });
+    }
+    return out;
+  }
+
   function installLongTaskAttribution() {
     if (typeof PerformanceObserver === 'undefined') return;
     try {
@@ -227,7 +239,8 @@
       counters: clonePlainMap(state.counters),
       topByTotal: metricsByTotal(MAX_TOP_METRICS),
       metrics: metrics,
-      longTasks: longTaskLogSlice()
+      longTasks: longTaskLogSlice(),
+      markTimeline: markTimelineSlice()
     };
   }
 

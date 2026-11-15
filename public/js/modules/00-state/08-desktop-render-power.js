@@ -35,6 +35,10 @@ var runtimePerfState = {
 };
 var runtimeGpuDiagnostics = null;
 var runtimeGpuDiagnosticsError = '';
+// Batch 3 · 订阅治理：窗口状态订阅必须可退订，且同一时刻只允许注册一套监听。
+var renderPowerHooksActive = false;
+var renderPowerDomHandlers = null;
+var desktopWindowStateUnsubscribe = null;
 
 // ── B2 · 2B 缓存字节预算 ─────────────────────────────────────────────────
 // 口径见 08a-bounded-cache.js：image/canvas 记 w*h*4（不含 mipmap），
@@ -550,6 +554,8 @@ function updateDesktopRuntimeState(state) {
   if (desktopRuntimeState.fullscreen !== wasFullscreen) scheduleMainRendererViewportRefresh('desktop-runtime-state');
 }
 function installRenderPowerHooks() {
+  if (renderPowerHooksActive) return; // 防重复注册：重复调用不得叠加监听器
+  renderPowerHooksActive = true;
   updateRenderPowerClasses();
   if (window.desktopWindow && typeof window.desktopWindow.getGpuDiagnostics === 'function') {
     window.desktopWindow.getGpuDiagnostics().then(function (info) {
@@ -559,30 +565,64 @@ function installRenderPowerHooks() {
       runtimeGpuDiagnosticsError = String(error && error.message || error || 'GPU_DIAGNOSTICS_FAILED');
     });
   }
-  document.addEventListener('visibilitychange', function () {
+  var onVisibility = function () {
     updateRenderPowerClasses();
     applyRendererPowerMode();
     if (typeof syncMiniPlayerPulseTimer === 'function') syncMiniPlayerPulseTimer();
     if (!isDeepBackgroundMode()) recoverVisualsAfterBackground('visibilitychange');
-  });
-  window.addEventListener('focus', function () {
+  };
+  var onFocus = function () {
     desktopRuntimeState.focused = true;
     updateRenderPowerClasses();
     applyRendererPowerMode();
     if (!isDeepBackgroundMode()) recoverVisualsAfterBackground('focus');
-  });
-  window.addEventListener('blur', function () {
+  };
+  var onBlur = function () {
     desktopRuntimeState.focused = false;
     updateRenderPowerClasses();
     applyRendererPowerMode();
-  });
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('focus', onFocus);
+  window.addEventListener('blur', onBlur);
+  renderPowerDomHandlers = { onVisibility: onVisibility, onFocus: onFocus, onBlur: onBlur };
   if (window.desktopWindow && typeof window.desktopWindow.onStateChange === 'function') {
-    window.desktopWindow.onStateChange(updateDesktopRuntimeState);
+    desktopWindowStateUnsubscribe = window.desktopWindow.onStateChange(updateDesktopRuntimeState) || null;
     if (typeof window.desktopWindow.getState === 'function') {
       window.desktopWindow.getState().then(updateDesktopRuntimeState).catch(function () { });
     }
   }
 }
+
+// Batch 3：显式退订——把 install 注册的 DOM 监听与 IPC 订阅全部摘掉，避免重复监听堆积。
+function disposeRenderPowerHooks() {
+  if (!renderPowerHooksActive) return false;
+  renderPowerHooksActive = false;
+  if (renderPowerDomHandlers) {
+    document.removeEventListener('visibilitychange', renderPowerDomHandlers.onVisibility);
+    window.removeEventListener('focus', renderPowerDomHandlers.onFocus);
+    window.removeEventListener('blur', renderPowerDomHandlers.onBlur);
+    renderPowerDomHandlers = null;
+  }
+  if (desktopWindowStateUnsubscribe) {
+    try { desktopWindowStateUnsubscribe(); } catch (e) { }
+    desktopWindowStateUnsubscribe = null;
+  }
+  return true;
+}
+
+function renderPowerHooksStatus() {
+  return {
+    active: !!renderPowerHooksActive,
+    domHandlers: !!renderPowerDomHandlers,
+    stateUnsubscribed: !!desktopWindowStateUnsubscribe
+  };
+}
+window.__stellaflixRenderPowerHooks = {
+  install: installRenderPowerHooks,
+  dispose: disposeRenderPowerHooks,
+  status: renderPowerHooksStatus
+};
 
 // ============================================================
 //  Three.js 场景

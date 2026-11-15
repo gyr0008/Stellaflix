@@ -228,8 +228,12 @@ test('⑦ 播放态广播点驱动脉冲计时与迷你状态推送（参照 app
 
 test('⑧ 桌面运行态与 visibilitychange 挂钩 syncMiniPlayerPulseTimer（参照 app.js:3159/3169）', () => {
   const src = read('public/js/modules/00-state/08-desktop-render-power.js');
+  // Batch 3 把匿名监听改成命名 handler（为了可退订），契约不变：
+  // visibilitychange 必须注册到那个会驱动脉冲计时器的 handler 上。
   const vis = src.slice(src.indexOf("document.addEventListener('visibilitychange'"));
-  assert.match(vis.slice(0, 400), /syncMiniPlayerPulseTimer/);
+  assert.match(vis.slice(0, 400), /onVisibility/);
+  const onVis = src.slice(src.indexOf('var onVisibility = function'));
+  assert.match(onVis.slice(0, onVis.indexOf('};')), /syncMiniPlayerPulseTimer/);
   const stateFn = src.slice(src.indexOf('desktopRuntimeState.minimized ='));
   assert.match(stateFn.slice(0, 700), /syncMiniPlayerPulseTimer/);
 });

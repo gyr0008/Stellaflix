@@ -379,8 +379,11 @@ async function analyzePodcastDjBeats(audioUrl, token, durationSec) {
     if (token !== djBeatMapToken || !djMode.active) { hideBeatChip(); return null; }
     durationSec = Math.max(0, Number(durationSec) || 0);
     var fetchAudioUrl = /^https?:\/\//i.test(audioUrl || '') ? ('/api/audio?url=' + encodeURIComponent(audioUrl)) : audioUrl;
-    var resp = await fetch(fetchAudioUrl);
-    if (token !== djBeatMapToken || !djMode.active) { hideBeatChip(); return null; }
+    // Batch 3：与音乐分析同轨——网络请求与解码都必须有超时和取消。
+    var req = fetchWithTimeout(fetchAudioUrl, null, BEAT_FETCH_TIMEOUT_MS);
+    var reqAbort = typeof req.__abort === 'function' ? req.__abort : null;
+    var resp = await req;
+    if (token !== djBeatMapToken || !djMode.active) { if (reqAbort) reqAbort(); hideBeatChip(); return null; }
     var ab = await resp.arrayBuffer();
     if (token !== djBeatMapToken || !djMode.active) { hideBeatChip(); return null; }
 
@@ -389,11 +392,10 @@ async function analyzePodcastDjBeats(audioUrl, token, durationSec) {
     var DecodeCtx = window.AudioContext || window.webkitAudioContext;
     if (!DecodeCtx) { hideBeatChip(); return null; }
     var dc = new DecodeCtx();
-    var buffer = await new Promise(function (resolve, reject) {
-      dc.decodeAudioData(ab, resolve, reject);
-    }).catch(function (e) { console.warn('podcast DJ decode failed:', e); return null; });
+    var buffer = await decodeAudioDataWithTimeout(dc, ab, BEAT_DECODE_TIMEOUT_MS)
+      .catch(function (e) { console.warn('podcast DJ decode failed:', e && e.message ? e.message : e); return null; });
     ab = null;
-    dc.close && dc.close();
+    if (dc.close) { try { dc.close(); } catch (e) {} }
     if (!buffer || token !== djBeatMapToken || !djMode.active) { hideBeatChip(); return null; }
     return await buildPodcastDjLowOnlyBeatMap(buffer, token);
 

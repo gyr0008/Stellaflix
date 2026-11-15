@@ -13,6 +13,14 @@
 
   var playlists = null;
 
+  // Batch 3 · 大型序列化取证（B3-3）：persist() 是整份歌单数组的 JSON.stringify，
+  // 也是本模块最重的同步写。探针缺席时零开销；mark 进 perf.summary().topByTotal。
+  function localPlaylistPerfBegin(name) {
+    var probe = (typeof window !== 'undefined' && window.__stellaflixPerf) || null;
+    if (!probe || typeof probe.begin !== 'function') return null;
+    try { return probe.begin(name); } catch (e) { return null; }
+  }
+
   function storage() {
     try {
       if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
@@ -62,6 +70,8 @@
   }
 
   function persist() {
+    var __fin = localPlaylistPerfBegin('playlist.persist');
+    try {
     var store = storage();
     if (!store) return false;
     try {
@@ -69,6 +79,9 @@
       return true;
     } catch (e) {
       return false;
+    }
+    } finally {
+      if (__fin) { try { __fin(); } catch (e) { } }
     }
   }
 

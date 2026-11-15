@@ -55,6 +55,39 @@
 
   // ---- CMS10 / API 模式直接解析（桥接层实现，绕过 engine 的 api 请求配置层级 bug，严格对齐 Kazumi 苹果CMS v10，零改动 kazumi/ 内部）----
 
+  /**
+   * 直连 /api/proxy 的兜底请求。
+   *
+   * Batch 3 · 网络治理：KazumiHttpClient 不可用时不能裸 fetch——目标站挂起时
+   * 既不能取消、也没有上限。这里复用 KazumiHttpClient 的缺省超时件
+   * （withTimeout），拿不到就现场构造一个 AbortController 定时器。
+   *
+   * @param {string} targetUrl 目标 URL（内部会转成 /api/proxy 形式）
+   * @param {string} [method] 请求方法，默认 GET
+   * @param {*} [signal] 调用方取消信号
+   * @returns {Promise<Response>} 未检查 ok 的原始响应
+   */
+  function fetchViaProxy(targetUrl, method, signal) {
+    var http = (getManager() && getManager().httpClient) || global.KazumiHttpClient;
+    var scoped = (http && typeof http.withTimeout === 'function') ? http.withTimeout(signal, null) : null;
+    var controller = scoped ? null : new AbortController();
+    var timer = scoped ? null : setTimeout(function () {
+      try { controller.abort(); } catch (e) { }
+    }, (http && http.DEFAULT_TIMEOUT_MS) || 12000);
+    var linked = scoped ? scoped.signal : (controller.signal || signal || null);
+    var cleanup = function () {
+      if (scoped) { try { scoped.dispose(); } catch (e) { } return; }
+      clearTimeout(timer);
+    };
+    return fetch('/api/proxy?url=' + encodeURIComponent(targetUrl), { method: method || 'GET', signal: linked }).then(function (resp) {
+      cleanup();
+      return resp;
+    }, function (err) {
+      cleanup();
+      throw err;
+    });
+  }
+
   /** 经 KazumiHttpClient（/api/proxy）发起 API 请求，返回原始文本 */
   async function fetchApi(url, req) {
     req = req || {};
@@ -64,12 +97,12 @@
     if (req.headers) opts.headers = req.headers;
     if (req.method && req.method.toUpperCase() === 'POST') {
       if (httpClient && typeof httpClient.post === 'function') return httpClient.post(url, req.body || null, opts);
-      var r = await fetch('/api/proxy?url=' + encodeURIComponent(url));
+      var r = await fetchViaProxy(url, 'POST');
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.text();
     }
     if (httpClient && typeof httpClient.get === 'function') return httpClient.get(url, opts);
-    var resp = await fetch('/api/proxy?url=' + encodeURIComponent(url));
+    var resp = await fetchViaProxy(url, 'GET');
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     return resp.text();
   }
@@ -125,7 +158,15 @@
       _manager.httpClient = SFV.kazumiBridgeCaptcha.makeCookieAwareHttpClient(
         global.KazumiHttpClient, SFV.kazumiBridgeCaptcha._store);
     }
-    _manager.load();
+    // Batch 3 · 规则解析取证（B3-3）：_manager.load() 会把 localStorage 里的规则
+    // 反序列化/校验一遍，是「规则解析」在这条链上的落点。探针缺席时零开销。
+    var __perf = global.__stellaflixPerf;
+    var __fin = (__perf && typeof __perf.begin === 'function') ? __perf.begin('kazumi.rulesLoad') : null;
+    try {
+      _manager.load();
+    } finally {
+      if (__fin) { try { __fin(); } catch (e) { } }
+    }
     return _manager;
   }
 
@@ -481,7 +522,7 @@
       if (httpClient && typeof httpClient.get === 'function') {
         rawHtml = await httpClient.get(episodePageUrl, { useProxy: true });
       } else {
-        var resp = await fetch('/api/proxy?url=' + encodeURIComponent(episodePageUrl));
+        var resp = await fetchViaProxy(episodePageUrl, 'GET');
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         rawHtml = await resp.text();
       }

@@ -82,14 +82,44 @@
     return (cfg.proxyBase || '') + '/api/proxy?url=' + encodeURIComponent(target);
   }
 
+  /**
+   * Batch 3 · 网络治理：弹幕匹配此前是裸 fetch，无超时无取消——
+   * 弹弹play 挂起时「按番名匹配弹幕」会一直转圈。这里给请求一个缺省上限，
+   * 并允许调用方注入 AbortSignal。
+   *
+   * @param {AbortSignal|null} signal 调用方取消信号
+   * @returns {{signal: AbortSignal|null, dispose: function()}}
+   */
+  function withRequestTimeout(signal) {
+    var http = global.KazumiHttpClient;
+    if (http && typeof http.withTimeout === 'function') return http.withTimeout(signal, null);
+    var controller = new AbortController();
+    var onAbort = function () { try { controller.abort(); } catch (e) { } };
+    if (signal) signal.addEventListener('abort', onAbort);
+    var timer = setTimeout(onAbort, 12000);
+    return {
+      signal: controller.signal,
+      dispose: function () {
+        clearTimeout(timer);
+        if (signal) { try { signal.removeEventListener('abort', onAbort); } catch (e) { } }
+      }
+    };
+  }
+
   // 统一请求入口：签名 → 走 /api/proxy → 解析 JSON
-  function request(apiPath, query) {
+  function request(apiPath, query, signal) {
     return makeAuthHeaders(apiPath).then(function (auth) {
       var url = buildProxyUrl(apiPath, query);
       var headers = Object.assign({ 'Accept': 'application/json' }, auth);
       if (!global.fetch) return Promise.reject(new Error('DANMAKU_NO_FETCH'));
-      return global.fetch(url, { headers: headers })
-        .then(function (resp) {
+      var to = withRequestTimeout(signal);
+      return global.fetch(url, { headers: headers, signal: to.signal }).then(function (resp) {
+        to.dispose();
+        return resp;
+      }, function (err) {
+        to.dispose();
+        throw err;
+      }).then(function (resp) {
           if (!resp.ok) {
             if (resp.status === 401 || resp.status === 403) {
               return resp.json().catch(function () { return {}; }).then(function (j) {

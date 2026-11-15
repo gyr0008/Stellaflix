@@ -601,7 +601,8 @@ function probePortFree(port) {
 
 function execText(command, args) {
   return new Promise((resolve) => {
-    execFile(command, args, { windowsHide: true, encoding: 'utf8' }, (err, stdout) => {
+    // Batch 3 · 进程治理：短命探测进程也必须有超时，避免异常系统状态下无限悬挂。
+    execFile(command, args, { windowsHide: true, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL' }, (err, stdout) => {
       resolve(err ? '' : String(stdout || ''));
     });
   });
@@ -617,7 +618,8 @@ async function describePortOccupier(port) {
 
 function taskkillPid(pid) {
   return new Promise((resolve) => {
-    execFile('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true }, (err) => resolve(!err));
+    // Batch 3 · 进程治理：kill 也必须有界，失败按未杀死处理，不悬挂。
+    execFile('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true, timeout: 10000, killSignal: 'SIGKILL' }, (err) => resolve(!err));
   });
 }
 

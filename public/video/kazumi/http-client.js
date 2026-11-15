@@ -13,6 +13,16 @@
   var PROXY_BASE = '/api/proxy?url=';
 
   /**
+   * 缺省请求超时（毫秒）。
+   *
+   * Batch 3 · 网络治理：渲染层直连 /api/proxy 的请求过去完全无超时，
+   * 目标站挂起时调用方既不能取消、也只能干等代理自身的 12s 上限，
+   * 切歌/换集时旧请求会一路悬挂。这里统一兜底一个与代理一致的上限；
+   * 调用方仍可用 options.timeoutMs 覆盖，显式传 0 保留「不超时」语义。
+   */
+  var DEFAULT_TIMEOUT_MS = 12000;
+
+  /**
    * 将目标 URL 编码为代理 URL
    * @param {string} targetUrl - 目标 URL
    * @returns {string} 代理 URL
@@ -55,18 +65,30 @@
   }
 
   /**
-   * 用 AbortController 在指定毫秒后中断请求；若调用方已传 signal 则保持原信号。
+   * 用 AbortController 在指定毫秒后中断请求；若调用方已传 signal 则把外部 abort 转发进内部控制器。
+   *
+   * timeoutMs 为 null/undefined 时回落到 DEFAULT_TIMEOUT_MS；显式 <= 0 才表示不超时。
+   * 外部 signal 的监听器在这里被持有，dispose() 时一并移除，避免调用方复用 signal 时泄漏监听。
+   *
+   * @param {AbortSignal|null} signal 调用方取消信号
+   * @param {number|null} [timeoutMs] 超时毫秒数；缺省走 DEFAULT_TIMEOUT_MS，<=0 表示不超时
+   * @returns {{signal: AbortSignal|null, dispose: function()}}
    */
   function withTimeout(signal, timeoutMs) {
-    if (!timeoutMs || timeoutMs <= 0) return { signal: signal || null, dispose: function () {} };
+    var effective = (timeoutMs == null) ? DEFAULT_TIMEOUT_MS : timeoutMs;
+    if (!effective || effective <= 0) return { signal: signal || null, dispose: function () {} };
     var controller = new AbortController();
-    if (signal) {
-      signal.addEventListener('abort', function () { controller.abort(); });
-    }
-    var timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+    var onAbort = function () { controller.abort(); };
+    if (signal) signal.addEventListener('abort', onAbort);
+    var timer = setTimeout(function () { controller.abort(); }, effective);
     return {
       signal: controller.signal,
-      dispose: function () { clearTimeout(timer); }
+      dispose: function () {
+        clearTimeout(timer);
+        if (signal) {
+          try { signal.removeEventListener('abort', onAbort); } catch (e) { }
+        }
+      }
     };
   }
 
@@ -78,7 +100,7 @@
    * @param {Object} [options.rule] - 规则对象（用于构造头）
    * @param {boolean} [options.useProxy=true] - 是否走代理
    * @param {AbortSignal} [options.signal] - 取消信号
-   * @param {number} [options.timeoutMs=0] - 超时毫秒数（0 表示无超时）
+   * @param {number} [options.timeoutMs] - 超时毫秒数（缺省 12s，显式 0 表示无超时）
    * @returns {Promise<string>} 响应文本
    */
   async function get(url, options) {
@@ -111,7 +133,7 @@
    * @param {string} url - 目标 URL
    * @param {Object|FormData|string} body - 请求体
    * @param {Object} [options] - 可选配置
-   * @param {number} [options.timeoutMs=0] - 超时毫秒数（0 表示无超时）
+   * @param {number} [options.timeoutMs] - 超时毫秒数（缺省 12s，显式 0 表示无超时）
    * @returns {Promise<string>} 响应文本
    */
   async function post(url, body, options) {
@@ -146,8 +168,10 @@
 
   return {
     PROXY_BASE: PROXY_BASE,
+    DEFAULT_TIMEOUT_MS: DEFAULT_TIMEOUT_MS,
     toProxyUrl: toProxyUrl,
     buildHeaders: buildHeaders,
+    withTimeout: withTimeout,
     get: get,
     post: post
   };
