@@ -274,7 +274,7 @@ function main() {
   }
 
   // S6 长时专项（各批口径不同，逐条标注）
-  lines.push('## S6 长时专项（口径注记：B4 为 2h 长轮，B5 为 20min 短轮 ×3）');
+  lines.push('## S6 长时专项（口径注记：b0/b2/b5 为 20min 短轮，b4 为 2h 长轮；跨窗口只比趋势不比绝对值）');
   lines.push('');
   lines.push('| 批次 | 轮次 | 时长 min | Tab 私有 起→末 (MB) | Tab 净增 | Tab 峰值 | GPU 私有 起→末 | Browser 起→末 | Utility 起→末 | JS 堆 起→末 | 队列集合 | tick 错误 | 崩溃 | deepSleep |');
   lines.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
