@@ -57,6 +57,71 @@
     counters: emptyMap()
   };
 
+  // Batch 1 扩展（有理由）：B0 基线只能给出长任务次数/时长，无法归因到具体 mark，
+  // 而「长任务 ≤ 5 次/90s」是 B1 硬验收。这里记录有界的 mark 时间线（环形缓冲，
+  // 不 shift、无无界数组），长任务回调只读取，不改变渲染行为。
+  // 红线：缓冲有上限（mark 240 条 / 长任务 120 条）；reset 时清空。
+  var MAX_MARK_TIMELINE = 240;
+  var MAX_LONG_TASKS = 120;
+  var markTimeline = new Array(MAX_MARK_TIMELINE);
+  var markTimelineHead = 0;
+  var markTimelineCount = 0;
+  var longTaskLog = new Array(MAX_LONG_TASKS);
+  var longTaskHead = 0;
+  var longTaskCount = 0;
+
+  function recordMarkTimeline(name, start, end) {
+    markTimeline[markTimelineHead] = { n: String(name), s: roundNumber(start, 3), e: roundNumber(end, 3) };
+    markTimelineHead = (markTimelineHead + 1) % MAX_MARK_TIMELINE;
+    if (markTimelineCount < MAX_MARK_TIMELINE) markTimelineCount += 1;
+  }
+
+  function recordLongTask(startTime, duration) {
+    var inFlight = null, lastDone = null;
+    var oldest = markTimelineCount < MAX_MARK_TIMELINE ? 0 : markTimelineHead;
+    for (var i = 0; i < markTimelineCount; i++) {
+      var m = markTimeline[(oldest + i) % MAX_MARK_TIMELINE];
+      if (!m) continue;
+      if (m.s <= startTime && startTime <= m.e) { inFlight = m; break; }
+      if (m.e <= startTime) lastDone = m;
+    }
+    longTaskLog[longTaskHead] = {
+      startTime: Math.round(startTime),
+      duration: Math.round(duration),
+      mark: inFlight ? inFlight.n : null,
+      lastMark: lastDone ? lastDone.n : null,
+      // 长任务开始时刻距上一 mark 结束时刻的毫秒数：≈0 表示紧跟上一帧末尾（帧间隙），
+      // 用于区分「整帧长任务」与「主循环之外的帧间隙任务」。
+      gapFromLastMarkMs: lastDone ? Math.round(startTime - lastDone.e) : null
+    };
+    longTaskHead = (longTaskHead + 1) % MAX_LONG_TASKS;
+    if (longTaskCount < MAX_LONG_TASKS) longTaskCount += 1;
+  }
+
+  function longTaskLogSlice() {
+    var out = [];
+    var oldest = longTaskCount < MAX_LONG_TASKS ? 0 : longTaskHead;
+    for (var i = 0; i < longTaskCount; i++) out.push(longTaskLog[(oldest + i) % MAX_LONG_TASKS]);
+    return out;
+  }
+
+  function installLongTaskAttribution() {
+    if (typeof PerformanceObserver === 'undefined') return;
+    try {
+      var po = new PerformanceObserver(function (list) {
+        var entries = list.getEntries() || [];
+        for (var i = 0; i < entries.length; i++) {
+          var e = entries[i];
+          var st = Number(e.startTime) || 0;
+          var dur = Number(e.duration) || 0;
+          if (dur <= 0) continue;
+          recordLongTask(st, dur);
+        }
+      });
+      po.observe({ entryTypes: ['longtask'] });
+    } catch (e) { /* 老内核不支持 longtask 时静默降级 */ }
+  }
+
   function metricFor(name) {
     var key = String(name || 'unknown');
     if (!state.metrics[key]) {
@@ -89,7 +154,10 @@
   }
 
   function markSince(name, start) {
-    return mark(name, readNow() - Number(start || 0));
+    var startMs = Number(start || 0);
+    var endMs = readNow();
+    recordMarkTimeline(name, startMs, endMs);
+    return mark(name, endMs - startMs);
   }
 
   function begin(name) {
@@ -158,7 +226,8 @@
       render: cloneRenderState(state.renderState),
       counters: clonePlainMap(state.counters),
       topByTotal: metricsByTotal(MAX_TOP_METRICS),
-      metrics: metrics
+      metrics: metrics,
+      longTasks: longTaskLogSlice()
     };
   }
 
@@ -177,6 +246,12 @@
   function reset() {
     state.metrics = emptyMap();
     state.counters = emptyMap();
+    markTimeline = new Array(MAX_MARK_TIMELINE);
+    markTimelineHead = 0;
+    markTimelineCount = 0;
+    longTaskLog = new Array(MAX_LONG_TASKS);
+    longTaskHead = 0;
+    longTaskCount = 0;
     state.lastResetAt = readNow();
     return summary();
   }
@@ -219,5 +294,6 @@
     registerRenderState: registerRenderState
   };
 
+  installLongTaskAttribution();
   window.__stellaflixPerf = api;
 })();

@@ -8,7 +8,10 @@ const path = require('path');
 const crypto = require('crypto');
 
 const ROOT = path.join(__dirname, '..', '..', '..');
-const OUT_ROOT = path.join(ROOT, 'outputs', 'perf', 'b0');
+// 允许用 STELLAFLIX_PERF_OUT 覆盖产物根目录（相对 ROOT 或绝对路径），
+// 便于 B1 及后续批次复测写入独立目录，不覆盖 B0 基线。默认仍是 b0。
+const PERF_OUT_ARG = process.env.STELLAFLIX_PERF_OUT || path.join('outputs', 'perf', 'b0');
+const OUT_ROOT = path.isAbsolute(PERF_OUT_ARG) ? PERF_OUT_ARG : path.join(ROOT, PERF_OUT_ARG);
 const RUNS_DIR = path.join(OUT_ROOT, 'runs');
 const INDEX_FILE = path.join(OUT_ROOT, 'index.json');
 const QA_DIR = path.join(OUT_ROOT, '_qa-userdata');

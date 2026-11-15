@@ -186,11 +186,14 @@
   }
 
   function rotateFrame(ts) {
+    // Batch 1（1A 离场任务）：自转关闭时不再无条件排帧空转；
+    // 重新开启由 setRotateState → startRotateLoop() 恢复。
+    if (!autoRotate) { rotateRaf = 0; return; }
     rotateRaf = requestAnimationFrame(rotateFrame);
     var now = typeof ts === 'number' ? ts : 0;
     var prev = rotateLastTs;
     rotateLastTs = now;
-    if (!autoRotate || dragging || !map ||
+    if (dragging || !map ||
         typeof map.jumpTo !== 'function' || typeof map.getCenter !== 'function') return;
     // 首帧只做时基（dt=0 不动相机）；掉帧/后台恢复钳制到 SPIN_MAX_DT_MS 防大跳
     if (!prev) return;

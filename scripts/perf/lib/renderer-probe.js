@@ -109,6 +109,8 @@ const SAMPLE_JS = `(function () {
     version: p.version, enabled: p.enabled, uptimeMs: p.uptimeMs, sinceResetMs: p.sinceResetMs,
     render: p.render, counters: p.counters, topByTotal: p.topByTotal,
   } : null;
+  // Batch 1 归因：长任务开始时所属/最近完成的 perf mark（有界，来自 __stellaflixPerf.longTasks）。
+  out.perfLongTasks = p && Array.isArray(p.longTasks) ? p.longTasks.slice(-40) : [];
   return JSON.stringify(out);
 })()`;
 

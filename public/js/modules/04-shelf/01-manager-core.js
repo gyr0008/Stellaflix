@@ -799,7 +799,11 @@ void main(){ vec4 t = texture2D(uDotTex, gl_PointCoord); if (t.a < 0.02) discard
         else {
           var pulseBucket = Math.round((bass + beatPulse * 0.85) * 10);
           var redrawInterval = playing ? 1.35 : 4.0;
-          if (pulseBucket !== lastCardPulseBucket || uniforms.uTime.value - lastCardRedrawAt > redrawInterval) {
+          // Batch 1（1B 重复计算）：中心卡纹理重绘（720×360 canvas + 1MB 纹素上传）偶发
+          // 40ms+ 峰值，是 S1 长任务的主要来源。pulse 桶 ±1（≈0.1 幅度）属节拍噪声，
+          // 用死区过滤；基准仍每帧跟进，大幅跳动与 1.35s 无条件重绘照常，动画不延迟、不变钝。
+          var pulseDue = Math.abs(pulseBucket - lastCardPulseBucket) >= 2;
+          if (pulseDue || uniforms.uTime.value - lastCardRedrawAt > redrawInterval) {
             lastCardPulseBucket = pulseBucket;
             lastCardRedrawAt = uniforms.uTime.value;
             cards.forEach(function (c) {

@@ -748,6 +748,9 @@ function animate() {
       renderPerfState.adaptivePressure = frameLoad.level;
     }
   }
-  if (perfProbe && perfProbe.mark) perfProbe.mark('frame.total', frameCostMs);
+  // 用 markSince 记录 frame.total，使其进入 Batch 1 归因时间线：长任务 startTime
+  // 若落在 [framePerfStart, 帧尾] 内即 mark='frame.total'（整帧长任务），
+  // 否则为帧间隙任务（主循环之外）。耗时语义不变。
+  if (perfProbe && perfProbe.markSince) perfProbe.markSince('frame.total', framePerfStart);
 }
 requestMainLoopAnimationFrame();
