@@ -304,6 +304,20 @@ function s6TickJs(tickIndex) {
     var mem = performance.memory;
     out.heapMB = mem ? Math.round(mem.usedJSHeapSize / 1048576) : null;
     out.domNodes = document.getElementsByTagName('*').length;
+    // B2 · 2B/2C：长时运行的 GPU 资源与缓存字节平台值（Renderer PB 由 samples.appMetrics 提供）
+    try {
+      var snap = window.__stellaflixPerfSnapshot ? window.__stellaflixPerfSnapshot() : null;
+      if (snap && snap.renderer) {
+        out.textures = snap.renderer.textures;
+        out.geometries = snap.renderer.geometries;
+        out.ledgerLive = snap.renderer.ledger ? snap.renderer.ledger.liveCount : null;
+        out.ledgerBytes = snap.renderer.ledger ? snap.renderer.ledger.liveBytes : null;
+      }
+      if (snap && snap.runtime) {
+        out.cacheCounts = snap.runtime.cacheCounts;
+        out.cacheBytes = snap.runtime.cacheBytes;
+      }
+    } catch (e) { /* ignore */ }
   } catch (e) { out.error = txt(e && e.message || e, 200); }
   return JSON.stringify(out);
 })()`;
@@ -382,6 +396,18 @@ const MEMBER_SNAPSHOT_JS = `(function () {
     out.textures = snap && snap.renderer ? snap.renderer.textures : null;
     out.deepSleep = snap ? !!snap.deepSleep : null;
     out.cacheCounts = snap && snap.runtime ? snap.runtime.cacheCounts : null;
+    // B2 · 2B：缓存字节平台值 / 字节预算执行结果 / 分批释放累计
+    out.cacheBytes = snap && snap.runtime ? snap.runtime.cacheBytes : null;
+    out.cacheBudget = snap && snap.runtime && snap.runtime.lastCacheBudget ? snap.runtime.lastCacheBudget : null;
+    out.batchedRelease = (window.__stellaflixBoundedCache && window.__stellaflixBoundedCache.batchedReleaseStats)
+      ? window.__stellaflixBoundedCache.batchedReleaseStats() : null;
+    out.lyricQuality = window.__stellaflixLyricQualityStats || null;
+    out.customCoverStats = (window.StellaflixVideo && window.StellaflixVideo.home && typeof window.StellaflixVideo.home.crossPosterUrlStats === 'function')
+      ? window.StellaflixVideo.home.crossPosterUrlStats() : null;
+    out.resourceLedger = (function () {
+      var l = snap && snap.renderer && snap.renderer.ledger;
+      return l ? { liveCount: l.liveCount, liveBytes: l.liveBytes, byKind: l.byKind, disposedTotal: l.disposedTotal, wrapped: l.wrapped } : null;
+    })();
   } catch (e) { out.error = txt(e && e.message || e, 200); }
   return JSON.stringify(out);
 })()`;
@@ -538,7 +564,19 @@ const SCENARIOS = {
       for (let i = 0; i < rounds; i += 1) {
         const r = await ctx.js(ROUND_JS, 30000);
         if (i % 5 === 0 || i === rounds - 1) {
-          out.rounds.push({ i, heapMB: r && r.heapMB, domNodes: r && r.domNodes, iframes: r && r.iframes, canvases: r && r.canvases, error: r && r.error || null });
+          out.rounds.push({
+            i,
+            heapMB: r && r.heapMB,
+            domNodes: r && r.domNodes,
+            iframes: r && r.iframes,
+            canvases: r && r.canvases,
+            textures: r && r.textures,
+            cacheCounts: r && r.cacheCounts,
+            cacheBytes: r && r.cacheBytes,
+            resourceLedger: r && r.resourceLedger,
+            batchedRelease: r && r.batchedRelease,
+            error: r && r.error || null,
+          });
         }
         ctx.sampler.setPhase('round-' + (i + 1));
         if (r && r.__error) break;
@@ -618,6 +656,10 @@ const SCENARIOS = {
         out.ticks.push({
           i: tick, at: Date.now(), heapMB: r && r.heapMB, domNodes: r && r.domNodes,
           playing: r && r.playing, idx: r && r.idx, preset: r && r.preset, space: r && r.space, error: r && r.error || null,
+          // B2 · 2C：长时增长必须能对应到具体对象/进程，逐 tick 留下 GPU 资源与缓存字节平台值
+          textures: r && r.textures, geometries: r && r.geometries,
+          ledgerLive: r && r.ledgerLive, ledgerBytes: r && r.ledgerBytes,
+          cacheCounts: r && r.cacheCounts, cacheBytes: r && r.cacheBytes,
         });
         ctx.sampler.setPhase((isLong ? 'long-run' : 'short-run') + ':' + tick);
         if (r && r.__error) break;

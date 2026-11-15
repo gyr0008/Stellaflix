@@ -662,7 +662,13 @@ function lyricQualityNowMs() {
   return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
 }
 
-function lyricQualityDisposeTexture(texture) {
+// B2 · 2B：歌词质量纹理由字节池统一记账，真实释放动作（GL dispose + Canvas 收缩）
+// 改为「突发时分批」——单次释放仍然同步（后台节流下也不会堆积），
+// 一次切歌 / 清空舞台时的成批释放则摊到多个 tick，避免当帧集中释放造成长帧。
+var LYRIC_QUALITY_DISPOSE_BURST_THRESHOLD = 2;
+var lyricQualityDisposePending = [];
+var lyricQualityDisposeScheduled = false;
+function lyricQualityDisposeTextureNow(texture) {
   if (!texture) return;
   if (typeof disposeOwnedLyricTexture === 'function') disposeOwnedLyricTexture(texture);
   else if (!texture.userData || !texture.userData.__stellaflixDisposed) {
@@ -674,6 +680,41 @@ function lyricQualityDisposeTexture(texture) {
     texture.image.width = 1;
     texture.image.height = 1;
   }
+}
+function lyricQualityDisposeTexture(texture) {
+  if (!texture) return;
+  if (lyricQualityDisposePending.length < LYRIC_QUALITY_DISPOSE_BURST_THRESHOLD) {
+    lyricQualityDisposeTextureNow(texture);
+    return;
+  }
+  lyricQualityDisposePending.push(texture);
+  if (lyricQualityDisposeScheduled) return;
+  lyricQualityDisposeScheduled = true;
+  var api = (typeof window !== 'undefined') ? window.__stellaflixBoundedCache : null;
+  if (api && typeof api.enqueueBatchedReleases === 'function') {
+    api.enqueueBatchedReleases(lyricQualityDisposePending, lyricQualityDisposeTextureNow);
+    lyricQualityDisposePending = [];
+    lyricQualityDisposeScheduled = false;
+    return;
+  }
+  var drain = function drainLyricQualityDisposeBatch() {
+    lyricQualityDisposeScheduled = false;
+    var batch = lyricQualityDisposePending;
+    lyricQualityDisposePending = [];
+    var startedAt = lyricQualityNowMs();
+    for (var i = 0; i < batch.length && i < 12; i++) {
+      lyricQualityDisposeTextureNow(batch[i]);
+      if (lyricQualityNowMs() - startedAt >= 4) {
+        lyricQualityDisposePending = batch.slice(i + 1);
+        if (lyricQualityDisposePending.length) {
+          lyricQualityDisposeScheduled = true;
+          setTimeout(drainLyricQualityDisposeBatch, 8);
+        }
+        break;
+      }
+    }
+  };
+  setTimeout(drainLyricQualityDisposeBatch, 0);
 }
 
 function lyricQualityResidentIndex(row) {
@@ -735,6 +776,7 @@ function updateLyricQualityStats(tier) {
   if (typeof window === 'undefined') return;
   var pending = 0;
   var targetWidth = 0;
+  var api = window.__stellaflixBoundedCache;
   for (var i = 0; i < lyricQualityState.residents.length; i++) {
     var row = lyricQualityState.residents[i];
     if (row && row.qualityPendingTexture) pending += 1;
@@ -748,7 +790,10 @@ function updateLyricQualityStats(tier) {
     rows: lyricQualityState.residents.length,
     pending: pending + lyricQualityState.queue.length,
     targetW: targetWidth,
-    lastBuildMs: Math.round(lyricQualityState.lastBuildMs * 100) / 100
+    lastBuildMs: Math.round(lyricQualityState.lastBuildMs * 100) / 100,
+    // B2 · 2B：分批释放的待处理数与累计释放数（观测用）
+    pendingDispose: lyricQualityDisposePending.length,
+    batchedRelease: (api && typeof api.batchedReleaseStats === 'function') ? api.batchedReleaseStats() : null
   };
 }
 

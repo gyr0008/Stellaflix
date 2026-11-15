@@ -42,8 +42,13 @@
     'js/modules/00-state/05-packaged-fx-archive.js',
     'js/modules/00-state/06-fx-runtime-layout.js',
     'js/modules/00-state/07-ui-playback-runtime.js',
+    // B2 · 2B：有界缓存必须先于 08 加载——08 在加载期就注册保护集 provider，
+    // 顺序颠倒会让 window.__stellaflixBoundedCache 尚不存在，provider 全部注册失败，
+    // enforceCacheBudget 恒为 blocked，字节预算形同虚设。
+    'js/modules/00-state/08a-bounded-cache.js',
     'js/modules/00-state/08-desktop-render-power.js',
     'js/modules/00-state/09-performance-probe.js',
+    'js/modules/00-state/09a-resource-ledger.js',
     'js/modules/00-state/10-frame-scheduler.js',
     'js/modules/00-state/11-system-memory-controls.js',
     'js/modules/00-state/12-modal-anim.js',

@@ -96,9 +96,23 @@ function setCoverDepthCache(raw, canvas, aiEnhanced) {
   if (idx >= 0) coverDepthCacheKeys.splice(idx, 1);
   coverDepthCacheKeys.push(id);
   coverDepthCache[id] = { canvas: canvas, ai: !!aiEnhanced, at: Date.now() };
-  while (coverDepthCacheKeys.length > 18) {
-    var drop = coverDepthCacheKeys.shift();
-    delete coverDepthCache[drop];
+  // B2 · 2B：条数上限由 08 的 CACHE_BYTE_BUDGET 统一给出（10，aggressive 4），
+  // 另加像素字节上限（w*h*4，不含 mipmap，8 MiB / aggressive 4 MiB）；
+  // 保护集 = 当前封面 / 可见纹理尺寸（provider 由 08 注册）；回收动作分批执行。
+  if (typeof enforceBoundedCache === 'function') {
+    enforceBoundedCache('coverDepth', coverDepthCache, {
+      byteOf: function (rec) {
+        return (typeof window !== 'undefined' && window.__stellaflixBoundedCache)
+          ? window.__stellaflixBoundedCache.estimateCanvasBytes(rec && rec.canvas) : 0;
+      },
+      orderKeys: coverDepthCacheKeys,
+      onEvict: (typeof releaseCoverDepthRecord === 'function') ? releaseCoverDepthRecord : null
+    });
+  } else {
+    while (coverDepthCacheKeys.length > 18) {
+      var drop = coverDepthCacheKeys.shift();
+      delete coverDepthCache[drop];
+    }
   }
 }
 

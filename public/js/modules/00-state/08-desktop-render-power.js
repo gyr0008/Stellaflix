@@ -35,6 +35,43 @@ var runtimePerfState = {
 };
 var runtimeGpuDiagnostics = null;
 var runtimeGpuDiagnosticsError = '';
+
+// ── B2 · 2B 缓存字节预算 ─────────────────────────────────────────────────
+// 口径见 08a-bounded-cache.js：image/canvas 记 w*h*4（不含 mipmap），
+// dataURL 记 base64 净载荷，texture 记 w*h*4*(mipmap?4/3:1)。
+// 保护集由 collectProtected*() 在淘汰瞬间提供；拿不到保护集时拒绝淘汰。
+var CACHE_BYTE_BUDGET = {
+  playlistCovers: { entries: 180, bytes: 96 * 1048576, aggressiveEntries: 72, aggressiveBytes: 48 * 1048576 },
+  coverDepth: { entries: 10, bytes: 8 * 1048576, aggressiveEntries: 4, aggressiveBytes: 4 * 1048576 },
+  beatMaps: { entries: 36, bytes: 8 * 1048576, aggressiveEntries: 12, aggressiveBytes: 4 * 1048576 },
+  djBeatMaps: { entries: 12, bytes: 4 * 1048576, aggressiveEntries: 4, aggressiveBytes: 2 * 1048576 }
+};
+function cacheBudgetFor(name, aggressive) {
+  var b = CACHE_BYTE_BUDGET[name];
+  if (!b) return null;
+  return aggressive
+    ? { maxEntries: b.aggressiveEntries, maxBytes: b.aggressiveBytes }
+    : { maxEntries: b.entries, maxBytes: b.bytes };
+}
+function estimateBeatMapBytes(rec) {
+  if (!rec || typeof rec !== 'object') return 0;
+  var bytes = 64;
+  var keys = Object.keys(rec);
+  for (var i = 0; i < keys.length; i++) {
+    var v = rec[keys[i]];
+    if (Array.isArray(v)) bytes += v.length * 8;
+  }
+  return bytes;
+}
+function registerCacheProtectionProviders() {
+  var api = (typeof window !== 'undefined') ? window.__stellaflixBoundedCache : null;
+  if (!api || typeof api.setProtectionProvider !== 'function') return;
+  api.setProtectionProvider('playlistCovers', collectProtectedCoverUrls);
+  api.setProtectionProvider('coverDepth', collectProtectedCoverDepthIds);
+  api.setProtectionProvider('beatMaps', collectProtectedBeatMapKeys);
+  api.setProtectionProvider('djBeatMaps', collectProtectedBeatMapKeys);
+}
+registerCacheProtectionProviders();
 var runtimeHardwareProfile = detectRuntimeHardwareProfile();
 function detectRuntimeHardwareProfile() {
   var nav = window.navigator || {};
@@ -237,6 +274,22 @@ function trimObjectCache(cache, keep, protectedKeys, skipRecord) {
   }
   return dropped;
 }
+// B2 · 2B：真实回收动作（释放 Canvas 后备存储 / 摘除 Image 引用）分批执行，
+// 不在切歌 / 关页当帧集中释放。
+function releaseCoverDepthRecord(rec) {
+  if (!rec) return;
+  if (rec.canvas && typeof rec.canvas.width === 'number') {
+    try { rec.canvas.width = 1; rec.canvas.height = 1; } catch (e) { /* ignore */ }
+  }
+  rec.canvas = null;
+  rec.ai = false;
+}
+function releasePlaylistCoverRecord(rec) {
+  if (!rec) return;
+  // Image 没有 dispose API；置空引用让解码后备字节可回收，加载中的记录不碰。
+  rec.img = null;
+  rec.waiters = [];
+}
 function trimCoverDepthCache(keep, protectedKeys) {
   if (!coverDepthCache || !coverDepthCacheKeys) return 0;
   var keys = coverDepthCacheKeys.filter(function (key) { return !!coverDepthCache[key]; });
@@ -260,6 +313,33 @@ function trimCoverDepthCache(keep, protectedKeys) {
   coverDepthCacheKeys = keys.filter(function (key) { return !!coverDepthCache[key]; });
   return dropped;
 }
+// B2 · 2B：条数 + 字节双上限淘汰。保护集优先，全部受保护时宁可不回收。
+function enforceBoundedCache(name, cache, options) {
+  var api = (typeof window !== 'undefined') ? window.__stellaflixBoundedCache : null;
+  if (!api || typeof api.enforceCacheBudget !== 'function') return { evicted: 0, bytes: 0, blocked: true };
+  var budget = cacheBudgetFor(name, options && options.aggressive);
+  if (!budget) return { evicted: 0, bytes: 0, blocked: true };
+  var byteOf = options && options.byteOf;
+  var result = api.enforceCacheBudget(cache, {
+    maxEntries: budget.maxEntries,
+    maxBytes: budget.maxBytes,
+    byteOf: byteOf,
+    orderKeys: options && options.orderKeys,
+    protectKey: name,
+    isProtected: options && options.isProtected,
+    onEvict: options && options.onEvict
+  });
+  runtimePerfState.lastCacheBudget = runtimePerfState.lastCacheBudget || {};
+  runtimePerfState.lastCacheBudget[name] = {
+    entries: result.entries,
+    bytes: result.bytes,
+    mb: Math.round(result.bytes / 1048576 * 100) / 100,
+    evicted: result.evicted,
+    blocked: result.blocked,
+    at: performance.now()
+  };
+  return result;
+}
 function collectRuntimePerfSnapshot(now) {
   now = now || performance.now();
   runtimePerfState.cacheCounts = {
@@ -269,6 +349,18 @@ function collectRuntimePerfSnapshot(now) {
     djBeatMaps: safeObjectKeys(djBeatMapCache).length,
     stageLyricTrack: (typeof stageLyricTrackCache !== 'undefined' && stageLyricTrackCache && stageLyricTrackCache.entries) ? stageLyricTrackCache.entries.length : 0
   };
+  // B2 · 2B：缓存字节平台值（口径见 08a-bounded-cache.js，均不含 mipmap）
+  var _bca = (typeof window !== 'undefined') ? window.__stellaflixBoundedCache : null;
+  if (_bca && typeof _bca.describeCache === 'function') {
+    runtimePerfState.cacheBytes = {
+      playlistCovers: _bca.describeCache(playlistCoverCache, function (rec) {
+        return (rec && rec.bytes) || (rec && rec.img ? _bca.estimateImageBytes(rec.img) : 0);
+      }),
+      coverDepth: _bca.describeCache(coverDepthCache, function (rec) { return _bca.estimateCanvasBytes(rec && rec.canvas); }),
+      beatMaps: _bca.describeCache(beatMapCache, estimateBeatMapBytes),
+      djBeatMaps: _bca.describeCache(djBeatMapCache, estimateBeatMapBytes)
+    };
+  }
   if (performance && performance.memory && now - runtimePerfState.lastHeapSampleAt > 12000) {
     runtimePerfState.lastHeapSampleAt = now;
     runtimePerfState.heapMB = Math.round((performance.memory.usedJSHeapSize || 0) / 1048576);
@@ -301,7 +393,11 @@ function collectRuntimePerfSnapshot(now) {
       geometries: renderer.info.memory && renderer.info.memory.geometries,
       textures: renderer.info.memory && renderer.info.memory.textures,
       calls: renderer.info.render && renderer.info.render.calls,
-      triangles: renderer.info.render && renderer.info.render.triangles
+      triangles: renderer.info.render && renderer.info.render.triangles,
+      // B2 · 2A 资源台账：活对象数/字节/按标签与模块归因（只读诊断）
+      ledger: (window.__stellaflixResourceLedger && window.__stellaflixResourceLedger.enabled)
+        ? window.__stellaflixResourceLedger.stats()
+        : null
     } : null,
     viewport: (typeof renderer !== 'undefined' && renderer && renderer.domElement) ? {
       width: innerWidth,
@@ -359,15 +455,30 @@ function requestBackgroundAppMemoryTrim(reason, delayMs) {
 }
 
 function trimRuntimeCaches(reason, aggressive) {
-  var protectedCovers = collectProtectedCoverUrls();
-  var protectedBeats = collectProtectedBeatMapKeys();
+  // B2 · 2B：四个缓存统一走「条数 + 字节」双上限；保护集由 provider 在淘汰瞬间采集。
   var dropped = 0;
-  dropped += trimObjectCache(playlistCoverCache, aggressive ? 72 : 180, protectedCovers, function (rec) {
-    return rec && rec.loading;
-  });
-  dropped += trimCoverDepthCache(aggressive ? 4 : 10, collectProtectedCoverDepthIds());
-  dropped += trimObjectCache(beatMapCache, aggressive ? 12 : 36, protectedBeats);
-  dropped += trimObjectCache(djBeatMapCache, aggressive ? 4 : 12, protectedBeats);
+  dropped += enforceBoundedCache('playlistCovers', playlistCoverCache, {
+    aggressive: aggressive,
+    byteOf: function (rec) {
+      return (rec && rec.bytes) || (rec && rec.img ? window.__stellaflixBoundedCache.estimateImageBytes(rec.img) : 0);
+    },
+    isProtected: function (rec) { return !!(rec && rec.loading); },
+    onEvict: releasePlaylistCoverRecord
+  }).evicted;
+  dropped += enforceBoundedCache('coverDepth', coverDepthCache, {
+    aggressive: aggressive,
+    byteOf: function (rec) { return window.__stellaflixBoundedCache.estimateCanvasBytes(rec && rec.canvas); },
+    orderKeys: coverDepthCacheKeys,
+    onEvict: releaseCoverDepthRecord
+  }).evicted;
+  dropped += enforceBoundedCache('beatMaps', beatMapCache, {
+    aggressive: aggressive,
+    byteOf: estimateBeatMapBytes
+  }).evicted;
+  dropped += enforceBoundedCache('djBeatMaps', djBeatMapCache, {
+    aggressive: aggressive,
+    byteOf: estimateBeatMapBytes
+  }).evicted;
   if (aggressive && typeof stageLyricTrackCache !== 'undefined' && stageLyricTrackCache) {
     stageLyricTrackCache = { key: '', entries: null, lineMap: null, start: 0, end: -1 };
   }

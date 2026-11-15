@@ -65,14 +65,30 @@ test('② 孤儿扫描跳过 *_1.js 副本', () => {
 // 125/15 基线推的（数字巧合相同，但基线含义不同）。
 // 历史：批 T13 111→113/15→17 段（基线双漂移，前者在计数断言即红）；16a +1→114；16d −5→109；
 // 11-01 合流 +1→123，补回通用弹窗函数 +1→124；05-playback/23-backup-restore.js（+1）⇒ 125。
-test('本仓库现场：modulePaths 全部存在且分段为 17 段/128 模块', () => {
+// 11-15 现场实算 128→133：其他会话新增 06-lyrics/14-metadata-probe.js、
+// 06-lyrics/15-metadata-backfill.js、12-folia/03-folia-focus-chrome.js（+3）；
+// B2 新增 00-state/09a-resource-ledger.js、00-state/08a-bounded-cache.js（+2）。
+// 分段仍为 17（新增模块都落在已有段内）。
+test('本仓库现场：modulePaths 全部存在且分段为 17 段/133 模块', () => {
   const paths = readModulePathsFromLoader();
   for (const p of paths) {
     assert.ok(fs.existsSync(path.join(APP_ROOT, 'public', p)), 'modulePaths 引用文件缺失: ' + p);
   }
   const runs = bundle.buildRuns(paths);
-  assert.strictEqual(paths.length, 128);
+  assert.strictEqual(paths.length, 133);
   assert.strictEqual(runs.length, 17);
+});
+
+// B2 · 2B 加载顺序守卫：08 在加载期就调用 registerCacheProtectionProviders()，
+// 依赖 window.__stellaflixBoundedCache；08a 必须排在 08 之前，否则 provider 全部
+// 注册失败 → enforceCacheBudget 恒 blocked → 字节预算淘汰一次都不会执行。
+test('B2 加载顺序：08a-bounded-cache 必须排在 08-desktop-render-power 之前', () => {
+  const paths = readModulePathsFromLoader();
+  const iBounded = paths.indexOf('js/modules/00-state/08a-bounded-cache.js');
+  const iRenderPower = paths.indexOf('js/modules/00-state/08-desktop-render-power.js');
+  assert.ok(iBounded >= 0 && iRenderPower >= 0, '两个模块都必须在 modulePaths 里');
+  assert.ok(iBounded < iRenderPower,
+    `08a(${iBounded}) 必须早于 08(${iRenderPower})，否则保护集 provider 注册不到，字节预算形同虚设`);
 });
 
 test('③ 原子性：语法坏的一段 → 非零退出且旧产物分毫不动', () => {

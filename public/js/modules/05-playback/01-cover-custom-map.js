@@ -149,8 +149,68 @@ function blobToDataUrl(blob) {
 }
 
 // ===== 内存热缓存（同步读取用） =====
-
+// B2 · 2B：原来是无上限 dict。现升级为「条数 + 字节」双上限：
+//   条数 48 条；字节 96 MiB，公式 = ceil((len - prefix) * 3 / 4)（base64 净载荷）。
+// 保护集：全局自定义封面 + 当前曲目。被淘汰的引用型条目进入 cold 集合，
+// 下次同步读取未命中时按需从 IDB 异步回填（不阻断同步路径，不删持久层）。
 var _coverDataUrlCache = {};
+var _coverDataUrlCold = Object.create(null);
+var COVER_DATAURL_CACHE_MAX_ENTRIES = 48;
+var COVER_DATAURL_CACHE_MAX_BYTES = 96 * 1048576;
+function coverDataUrlBytesOf(dataUrl) {
+  var api = (typeof window !== 'undefined') ? window.__stellaflixBoundedCache : null;
+  return api ? api.estimateDataUrlBytes(dataUrl) : 0;
+}
+function currentCustomCoverProtectSet() {
+  var keep = Object.create(null);
+  try { keep[String(GLOBAL_CUSTOM_COVER_KEY)] = true; } catch (e) { /* ignore */ }
+  try {
+    if (typeof currentCoverSong === 'function') {
+      var song = currentCoverSong();
+      var key = song ? songCustomCoverKey(song) : '';
+      if (key) keep[String(key)] = true;
+    }
+  } catch (e) { /* ignore */ }
+  return keep;
+}
+function enforceCoverDataUrlCacheBudget() {
+  var entries = Object.keys(_coverDataUrlCache);
+  var bytes = 0;
+  for (var i = 0; i < entries.length; i++) bytes += coverDataUrlBytesOf(_coverDataUrlCache[entries[i]]);
+  if (entries.length <= COVER_DATAURL_CACHE_MAX_ENTRIES && bytes <= COVER_DATAURL_CACHE_MAX_BYTES) return 0;
+  var keep = currentCustomCoverProtectSet();
+  // 插入序即近似 LRU（写入时间）；全局/当前曲目不淘汰。
+  var evicted = 0;
+  for (var j = 0; j < entries.length; j++) {
+    if (entries.length - evicted <= COVER_DATAURL_CACHE_MAX_ENTRIES &&
+        bytes <= COVER_DATAURL_CACHE_MAX_BYTES) break;
+    var key = entries[j];
+    if (keep[key]) continue;
+    var value = _coverDataUrlCache[key];
+    if (typeof value !== 'string' || !value) continue;
+    bytes -= coverDataUrlBytesOf(value);
+    delete _coverDataUrlCache[key];
+    _coverDataUrlCold[key] = true; // 标记为冷：下次读取按需回填
+    evicted += 1;
+  }
+  return evicted;
+}
+function rehydrateColdCustomCover(key) {
+  if (!key || !_coverDataUrlCold[key]) return;
+  _coverDataUrlCold[key] = false; // 只重试一次，避免读侧抖动
+  try {
+    if (_isCoverRef(customCoverMap[key]) && typeof coverIdbGet === 'function') {
+      coverIdbGet(key).then(function (entry) {
+        if (entry && entry.blob) {
+          return blobToDataUrl(entry.blob).then(function (dataUrl) {
+            _coverDataUrlCache[key] = dataUrl;
+            enforceCoverDataUrlCacheBudget();
+          });
+        }
+      }).catch(function () { /* ignore */ });
+    }
+  } catch (e) { /* ignore */ }
+}
 
 // ===== 核心 API =====
 
@@ -224,6 +284,8 @@ function getCustomCoverForSong(song) {
   if (key) {
     // 2. 内存热缓存（按歌曲 key）
     if (_coverDataUrlCache[key]) return _coverDataUrlCache[key];
+    // 2b. B2 · 2B：被淘汰的冷条目按需异步回填（不阻断本次同步读取）
+    if (_coverDataUrlCold[key]) rehydrateColdCustomCover(key);
     // 3. localStorage 索引
     var entry = customCoverMap[key];
     if (entry && _isDataUrl(entry)) return entry;
@@ -255,6 +317,8 @@ function saveCustomCoverBlob(key, dataUrl) {
 
   // 1. 同步：立即更新内存缓存和歌曲对象（确保后续同步读取命中）
   _coverDataUrlCache[key] = dataUrl;
+  delete _coverDataUrlCold[key];
+  enforceCoverDataUrlCacheBudget();
 
   // 2. 同步：更新 localStorage 索引为引用格式
   var blob = dataUrlToBlob(dataUrl);
@@ -292,6 +356,8 @@ function saveGlobalCustomCover(dataUrl) {
 
   // 1. 同步：立即更新内存热缓存（全局 key）
   _coverDataUrlCache[GLOBAL_CUSTOM_COVER_KEY] = dataUrl;
+  delete _coverDataUrlCold[GLOBAL_CUSTOM_COVER_KEY];
+  enforceCoverDataUrlCacheBudget();
 
   // 2. 同步：更新 localStorage 索引为引用格式
   var blob = dataUrlToBlob(dataUrl);
@@ -326,6 +392,7 @@ function deleteCustomCoverFully(key) {
 
   // 1. 同步：清内存缓存
   delete _coverDataUrlCache[key];
+  delete _coverDataUrlCold[key];
 
   // 2. 同步：清 localStorage 索引
   if (customCoverMap[key]) {
@@ -344,6 +411,7 @@ function deleteCustomCoverFully(key) {
 function deleteGlobalCustomCover() {
   // 1. 同步：清内存热缓存
   delete _coverDataUrlCache[GLOBAL_CUSTOM_COVER_KEY];
+  delete _coverDataUrlCold[GLOBAL_CUSTOM_COVER_KEY];
 
   // 2. 同步：清 localStorage 索引
   if (customCoverMap[GLOBAL_CUSTOM_COVER_KEY]) {
@@ -446,6 +514,8 @@ function _warmCacheFromIdb(keys) {
         if (entry && entry.blob) {
           return blobToDataUrl(entry.blob).then(function (dataUrl) {
             _coverDataUrlCache[key] = dataUrl;
+            delete _coverDataUrlCold[key];
+            enforceCoverDataUrlCacheBudget();
             return count + 1;
           });
         }
@@ -469,7 +539,22 @@ function getCustomCoverStats() {
     if (_isDataUrl(v)) { legacyCount++; totalSize += v.length; }
     else if (_isCoverRef(v)) { refCount++; totalSize += v.size || 0; }
   }
-  return { count: keys.length, totalSize: totalSize, idbCount: refCount, legacyCount: legacyCount };
+  var cacheEntries = Object.keys(_coverDataUrlCache).length;
+  var cacheBytes = 0;
+  for (var ck in _coverDataUrlCache) { if (_coverDataUrlCache[ck]) cacheBytes += coverDataUrlBytesOf(_coverDataUrlCache[ck]); }
+  return {
+    count: keys.length,
+    totalSize: totalSize,
+    idbCount: refCount,
+    legacyCount: legacyCount,
+    // B2 · 2B：内存热缓存自身的条数 / 字节平台值
+    cacheEntries: cacheEntries,
+    cacheBytes: cacheBytes,
+    cacheBytesMB: Math.round(cacheBytes / 1048576 * 100) / 100,
+    cacheMaxEntries: COVER_DATAURL_CACHE_MAX_ENTRIES,
+    cacheMaxBytesMB: COVER_DATAURL_CACHE_MAX_BYTES / 1048576,
+    coldEntries: Object.keys(_coverDataUrlCold).filter(function (k) { return _coverDataUrlCold[k]; }).length
+  };
 }
 
 /**
@@ -479,6 +564,7 @@ function getCustomCoverStats() {
 function clearAllCustomCovers() {
   // 同步清内存
   _coverDataUrlCache = {};
+  _coverDataUrlCold = Object.create(null);
   var keys = Object.keys(customCoverMap);
   for (var i = 0; i < keys.length; i++) {
     delete customCoverMap[keys[i]];

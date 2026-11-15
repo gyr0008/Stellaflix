@@ -34,6 +34,18 @@ function requestPlaylistCover(url, cb) {
   if (!/^(data|blob):/i.test(url)) img.crossOrigin = 'anonymous';
   img.onload = function () {
     rec.loaded = true; rec.loading = false; rec.img = img;
+    // B2 · 2B：记录解码字节（w*h*4，不含 mipmap）并在写入时执行「条数 + 字节」双上限。
+    rec.bytes = (typeof window !== 'undefined' && window.__stellaflixBoundedCache)
+      ? window.__stellaflixBoundedCache.estimateImageBytes(img)
+      : 0;
+    rec.at = Date.now();
+    if (typeof enforceBoundedCache === 'function') {
+      enforceBoundedCache('playlistCovers', playlistCoverCache, {
+        byteOf: function (r) { return (r && r.bytes) || 0; },
+        isProtected: function (r) { return !!(r && r.loading); },
+        onEvict: (typeof releasePlaylistCoverRecord === 'function') ? releasePlaylistCoverRecord : null
+      });
+    }
     rec.waiters.splice(0).forEach(function (fn) { setTimeout(function () { fn(img); }, 0); });
   };
   img.onerror = function () {

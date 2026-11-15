@@ -75,12 +75,19 @@ function createCdp(win) {
       const dbg = await attach();
       await send(dbg, 'DOM.enable');
       for (const selector of list) {
+        // B2 · 2A 测量修正：必须把 *目标对象本身* 求值成 remote object 再取 objectId。
+        // 旧实现返回的是 `{found:true}` 这个新对象，`getEventListeners` 查的是空对象，
+        // 于是 window/document 恒为 0（B0 基线里这个指标一直是空读数）。
         const expr = `(function () {
-          var target = ${selector};
+          var target = (${selector});
           if (!target) return 'MISSING';
-          return { found: true };
+          return target;
         })()`;
         const res = await send(dbg, 'Runtime.evaluate', { expression: expr, returnByValue: false });
+        if (res && res.exceptionDetails) {
+          targets[selector] = { ok: false, error: 'EVAL_EXCEPTION' };
+          continue;
+        }
         const objectId = res && res.result && res.result.objectId;
         if (!objectId) { targets[selector] = { ok: false, error: 'NO_OBJECT' }; continue; }
         const listeners = await send(dbg, 'DOMDebugger.getEventListeners', { objectId, depth: 0, pierce: true });

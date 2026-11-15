@@ -186,6 +186,77 @@ renderer.domElement.tabIndex = 0;
 document.getElementById('canvas-container').appendChild(renderer.domElement);
 
 // ============================================================
+//  B2 · 2C WebGL 上下文丢失 / 恢复
+//  Three.js r128 不会自动恢复：上下文恢复后旧 GL 对象句柄全部失效，
+//  继续用旧 renderer 只会黑屏。做法是换一个新 renderer 实例、复用同一张 canvas
+//  （DOM 事件 / 焦点 / 容器引用都不丢），场景与常驻对象不重建，
+//  几何与纹理由 JS 侧数据重新上传 —— 因此资源数量不会翻倍。
+var rendererContextLost = false;
+var rendererContextLostAt = 0;
+var rendererContextRestoredAt = 0;
+var rendererContextRecoveries = 0;
+function rendererContextState() {
+  return {
+    lost: rendererContextLost,
+    lostAt: rendererContextLostAt,
+    restoredAt: rendererContextRestoredAt,
+    recoveries: rendererContextRecoveries,
+  };
+}
+function restoreRendererAfterContextLoss() {
+  var old = renderer;
+  var canvas = old && old.domElement;
+  if (!canvas) return false;
+  var next = new THREE.WebGLRenderer({
+    canvas: canvas,
+    antialias: false,
+    alpha: true,
+    powerPreference: 'high-performance',
+  });
+  next.setClearColor(0x000000, 0);
+  next.setPixelRatio(getRenderPixelRatio());
+  next.setSize(window.innerWidth, window.innerHeight);
+  // 只释放旧实例的 JS/GL 缓存，不 forceContextLoss —— 那会把刚恢复的上下文再弄丢。
+  try { old.dispose(); } catch (e) { /* ignore */ }
+  renderer = next;
+  rendererContextLost = false;
+  rendererContextRestoredAt = Date.now();
+  rendererContextRecoveries += 1;
+  window.__stellaflixRendererContextLost = false;
+  window.__stellaflixRendererContextRestored = true;
+  if (typeof window.__foliaResumeMainRenderLoop === 'function') {
+    try { window.__foliaResumeMainRenderLoop('webgl-context-restored'); } catch (e) { /* ignore */ }
+  }
+  if (typeof handleRuntimeResume === 'function') {
+    try { handleRuntimeResume('context-restored'); } catch (e) { /* ignore */ }
+  }
+  return true;
+}
+function installRendererContextRecovery() {
+  var canvas = renderer && renderer.domElement;
+  if (!canvas || canvas.__stellaflixContextRecovery) return;
+  canvas.__stellaflixContextRecovery = true;
+  canvas.addEventListener('webglcontextlost', function (event) {
+    // preventDefault 是允许浏览器后续派发 webglcontextrestored 的前提。
+    if (event && event.preventDefault) event.preventDefault();
+    rendererContextLost = true;
+    rendererContextLostAt = Date.now();
+    window.__stellaflixRendererContextLost = true;
+    window.__stellaflixRendererContextRestored = false;
+    if (typeof window.__foliaSuspendMainRenderLoop === 'function') {
+      try { window.__foliaSuspendMainRenderLoop('webgl-context-lost'); } catch (e) { /* ignore */ }
+    }
+  });
+  canvas.addEventListener('webglcontextrestored', function () {
+    try { restoreRendererAfterContextLoss(); } catch (e) {
+      if (console && console.error) console.error('[renderer] context restore failed', e);
+    }
+  });
+  window.__stellaflixRendererContextState = rendererContextState;
+}
+installRendererContextRecovery();
+
+// ============================================================
 //  相机系统 v7.1 — 分离 user offset / cinema offset
 //   - userOrbit: 用户拖拽的目标 (永久保留, 不会被电影模式覆盖)
 //   - cinemaOffset: 电影模式的微偏移 (始终叠加, 即使用户在拖)

@@ -460,6 +460,43 @@
     video: null,    // 同上，影视态（读 posterStore）
   };
 
+  // ─────────────────────────────────────────────────────────────────────
+  // B2 · 2B：跨态海报 object URL 闭环
+  // 每次 _preCapturePosterSnapshot 都会为同一张海报新建 blob: URL，
+  // 旧 URL 在 render() 消费后无人 revoke（blob URL 存储在文档里直到显式 revoke
+  // 或文档销毁），30 次往返即可累积 30+ 个永久句柄与对应 Blob 字节。
+  // 治理：按 space 各保留最新 2 个，更早的一律 revoke。被 revoke 的 URL 已被
+  // 同 space 的新快照取代，不会造成黑闪。
+  var CROSS_POSTER_URL_KEPT = 2;
+  var _crossPosterUrlLedger = { music: [], video: [] };
+  function _revokeObjectUrl(url) {
+    if (!url) return;
+    try { (global.URL || global.webkitURL).revokeObjectURL(url); } catch (e) { /* ignore */ }
+  }
+  function trackCrossPosterUrl(space, url) {
+    if (!url || url.indexOf('blob:') !== 0) return url;
+    var list = _crossPosterUrlLedger[space] || (_crossPosterUrlLedger[space] = []);
+    if (list.indexOf(url) >= 0) return url;
+    list.push(url);
+    while (list.length > CROSS_POSTER_URL_KEPT) {
+      _revokeObjectUrl(list.shift());
+    }
+    return url;
+  }
+  function crossPosterUrlStats() {
+    return {
+      kept: CROSS_POSTER_URL_KEPT,
+      music: (_crossPosterUrlLedger.music || []).length,
+      video: (_crossPosterUrlLedger.video || []).length
+    };
+  }
+  function releaseCrossPosterUrls() {
+    Object.keys(_crossPosterUrlLedger).forEach(function (space) {
+      (_crossPosterUrlLedger[space] || []).forEach(_revokeObjectUrl);
+      _crossPosterUrlLedger[space] = [];
+    });
+  }
+
   // state.js 钩子：在 setSpace 改 spaceMode 之前被调用
   function _preCapturePosterSnapshot(fromSpace, toSpace) {
     try {
@@ -530,7 +567,7 @@
             if (meta && meta.blobKey === 'outer-music' && typeof outerPosterBlobGet === 'function') {
               result.blobPromise = outerPosterBlobGet('outer-music').then(function (entry) {
                 if (entry && entry.blob) {
-                  return (global.URL || global.webkitURL).createObjectURL(entry.blob);
+                  return trackCrossPosterUrl('music', (global.URL || global.webkitURL).createObjectURL(entry.blob));
                 }
                 return '';
               }).catch(function () { return ''; });
@@ -568,7 +605,7 @@
                       g.onsuccess = function () {
                         var rec = g.result;
                         if (rec && rec.blob) {
-                          try { resolve((global.URL || global.webkitURL).createObjectURL(rec.blob)); }
+                          try { resolve(trackCrossPosterUrl('music', (global.URL || global.webkitURL).createObjectURL(rec.blob))); }
                           catch (_eu) { resolve(''); }
                         } else { resolve(''); }
                       };
@@ -597,7 +634,7 @@
       if (!result.syncUrl && posterStore && posterStore.blobKey && typeof outerPosterBlobGet === 'function') {
         result.blobPromise = outerPosterBlobGet(posterStore.blobKey).then(function (entry) {
           if (entry && entry.blob) {
-            return (global.URL || global.webkitURL).createObjectURL(entry.blob);
+            return trackCrossPosterUrl('video', (global.URL || global.webkitURL).createObjectURL(entry.blob));
           }
           return '';
         }).catch(function () { return ''; });
@@ -1286,5 +1323,9 @@
     // T-跨态海报快照：state.js setSpace 钩子 + 读取
     _preCapturePosterSnapshot: _preCapturePosterSnapshot,
     getCrossPoster: getCrossPoster,
+    // B2 · 2B：object URL 闭环（诊断 / 测试用）
+    trackCrossPosterUrl: trackCrossPosterUrl,
+    crossPosterUrlStats: crossPosterUrlStats,
+    releaseCrossPosterUrls: releaseCrossPosterUrls,
   };
 })(typeof window !== 'undefined' ? window : this);
