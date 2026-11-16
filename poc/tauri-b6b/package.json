@@ -1,0 +1,9 @@
+{
+  "name": "stellaflix-tauri-b6b-probe",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Batch 6B Tauri Windows 原生可行性 PoC 的本地工具依赖（仅 @tauri-apps/cli）。不参与生产构建。",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.4"
+  }
+}

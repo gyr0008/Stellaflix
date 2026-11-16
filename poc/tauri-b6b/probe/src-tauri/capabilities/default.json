@@ -1,0 +1,32 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Stellaflix PoC B6B 探针能力：窗口与探针自定义命令（窗口用通配，覆盖动态创建的探针窗口）",
+  "windows": [
+    "*"
+  ],
+  "permissions": [
+    "core:default",
+    "allow-poc-probe-state",
+    "allow-poc-p2-frameless-window",
+    "allow-poc-p2-frameless-close",
+    "allow-poc-p2-multi-windows",
+    "allow-poc-p2-close-extra",
+    "allow-poc-p3-lyrics-show",
+    "allow-poc-p3-lyrics-close",
+    "allow-poc-p3-mini-show",
+    "allow-poc-p3-mini-close",
+    "allow-poc-p4-workerw-mount",
+    "allow-poc-p4-workerw-restore",
+    "allow-poc-p4-dwm-probe",
+    "allow-poc-p1-mpv-start",
+    "allow-poc-p1-mpv-command",
+    "allow-poc-p1-mpv-stop",
+    "allow-poc-p5-sqlite-run",
+    "allow-poc-p6-update-check",
+    "allow-poc-p6-update-install",
+    "allow-poc-p7-proc-spawn",
+    "allow-poc-p7-proc-list",
+    "allow-poc-p7-proc-kill-all"
+  ]
+}

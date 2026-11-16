@@ -430,13 +430,13 @@ Mem Reduct 前后数据只能作为辅助，主结论必须看真实对象数、
 
 只有 6A 通过才执行，逐项做技术探针，不接完整产品：
 
-- [ ] mpv `--wid` 或等价嵌入、硬解、音频/字幕/seek；
-- [ ] 无边框/透明窗口、托盘、全局热键、多窗口；
-- [ ] 桌面歌词和迷你播放器生命周期；
-- [ ] Wallpaper Engine、DWM、Windows 窗口句柄（HWND）重挂载等关键 Windows 能力；
-- [ ] 本地 HTTP 服务、SQLite、文件授权和 Range；
-- [ ] GitHub Releases 更新链路与镜像策略；
-- [ ] qBittorrent/外部进程启动、监控和退出回收。
+- [x] mpv `--wid` 或等价嵌入、硬解、音频/字幕/seek；
+- [x] 无边框/透明窗口、托盘、全局热键、多窗口；
+- [x] 桌面歌词和迷你播放器生命周期；
+- [x] Wallpaper Engine、DWM、Windows 窗口句柄（HWND）重挂载等关键 Windows 能力；
+- [x] 本地 HTTP 服务、SQLite、文件授权和 Range；
+- [x] GitHub Releases 更新链路与镜像策略；
+- [x] qBittorrent/外部进程启动、监控和退出回收。
 
 **任何关键能力只能以“牺牲现有功能”实现，都判 PoC 不通过。**
 
@@ -516,6 +516,7 @@ bundle / bundle:check：
 - [x] Batch 5 全量回归、收益复核与迁移决策闸门（`outputs/perf/b5/`，结论：继续 Electron）
 - [x] Batch 6A 单独授权（Tauri 基础 PoC，独立目录，不接生产）
 - [x] Batch 6A 交付：双变体（rust-host / sidecar）真机验证与 Electron 同机对比（`outputs/perf/b6a/`，报告 `BATCH6A-REPORT.md`；结论：PoC 通过、未触发停止条件，建议进 6B 但不迁移整仓）
-- [ ] Batch 6B 单独授权（Tauri Windows 原生可行性 PoC，仅 6A 通过后才执行）
+- [x] Batch 6B 单独授权（Tauri Windows 原生可行性 PoC，仅 6A 通过后才执行）
+- [x] Batch 6B 交付：7 项原生能力探针全部通过（`outputs/perf/b6b/`，报告 `BATCH6B-REPORT.md`；P1–P5/P7 单会话 73 项断言全过、P6 更新链路 10/10 全过；结论：未触发「只能牺牲现有功能实现」红线，但**不构成迁移授权**，B5 的「继续 Electron」结论不变）
 
-**当前状态（2026-11-16）：Batch 0–5 已完成；Batch 6A 已完成。** B0 基线 + B1–B4 治理 + B5 全量回归与决策闸门均已交付；B5 建议继续 Electron、不启动 Tauri PoC、不停止优化，6A 为可选验证，其结果不改变 B5 的「继续 Electron」结论，只提供宿主替换的量化证据与 6B 探针入口。剩余待办（S6 2h 复核、启动长任务专项、帧时长直方图工具）留给后续批次，需单独授权。
+**当前状态（2026-11-17）：Batch 0–5 已完成；Batch 6A、6B 已完成。** B0 基线 + B1–B4 治理 + B5 全量回归与决策闸门均已交付；B5 建议继续 Electron、不启动 Tauri PoC、不停止优化，6A 为可选验证，其结果不改变 B5 的「继续 Electron」结论，只提供宿主替换的量化证据与 6B 探针入口。剩余待办（S6 2h 复核、启动长任务专项、帧时长直方图工具）留给后续批次，需单独授权。
