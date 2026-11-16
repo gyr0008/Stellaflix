@@ -116,3 +116,9 @@ public/video/bundles/
 
 # SDD 计划工作区（账本/brief/报告，勿入库）
 .superpowers/
+
+# Tauri PoC（Batch 6A）构建产物与 QA userData（独立实验，不接生产）
+/poc/tauri-b6a/*/src-tauri/target/
+/poc/tauri-b6a/qa-userdata/
+/poc/tauri-b6a/node_modules/
+/poc/tauri-b6a/_install-probe/

@@ -514,6 +514,8 @@ bundle / bundle:check：
 - [x] Batch 4 单独授权
 - [x] Batch 5 单独授权
 - [x] Batch 5 全量回归、收益复核与迁移决策闸门（`outputs/perf/b5/`，结论：继续 Electron）
-- [ ] Tauri/GPUI 任何实验（默认不允许；B5 判定条件 3 证据不足、条件 4 未批准）
+- [x] Batch 6A 单独授权（Tauri 基础 PoC，独立目录，不接生产）
+- [x] Batch 6A 交付：双变体（rust-host / sidecar）真机验证与 Electron 同机对比（`outputs/perf/b6a/`，报告 `BATCH6A-REPORT.md`；结论：PoC 通过、未触发停止条件，建议进 6B 但不迁移整仓）
+- [ ] Batch 6B 单独授权（Tauri Windows 原生可行性 PoC，仅 6A 通过后才执行）
 
-**当前状态（2026-11-16）：Batch 0–5 已完成。** B0 基线 + B1–B4 治理 + B5 全量回归与决策闸门均已交付；B5 建议继续 Electron、不启动 Tauri PoC、不停止优化。剩余待办（S6 2h 复核、启动长任务专项、帧时长直方图工具）留给后续批次，需单独授权。
+**当前状态（2026-11-16）：Batch 0–5 已完成；Batch 6A 已完成。** B0 基线 + B1–B4 治理 + B5 全量回归与决策闸门均已交付；B5 建议继续 Electron、不启动 Tauri PoC、不停止优化，6A 为可选验证，其结果不改变 B5 的「继续 Electron」结论，只提供宿主替换的量化证据与 6B 探针入口。剩余待办（S6 2h 复核、启动长任务专项、帧时长直方图工具）留给后续批次，需单独授权。

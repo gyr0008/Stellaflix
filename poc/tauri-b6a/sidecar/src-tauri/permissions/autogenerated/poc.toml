@@ -1,0 +1,53 @@
+# Stellaflix Tauri PoC（Batch 6A）应用自定义命令权限。
+# 仅放行本 PoC 实际用到的桥命令；窗口/核心命令走 core:default。
+# 该文件属于 poc/ 独立实验目录，不进入生产打包。
+
+[[permission]]
+identifier = "allow-poc-app-version"
+description = "允许 PoC 读取版本号"
+commands.allow = ["poc_app_version"]
+
+[[permission]]
+identifier = "allow-poc-app-restart"
+description = "允许 PoC 重启应用"
+commands.allow = ["poc_app_restart"]
+
+[[permission]]
+identifier = "allow-poc-pick-folder"
+description = "允许 PoC 打开目录选择对话框"
+commands.allow = ["poc_pick_folder"]
+
+[[permission]]
+identifier = "allow-poc-pick-audio-files"
+description = "允许 PoC 打开文件选择对话框"
+commands.allow = ["poc_pick_audio_files"]
+
+[[permission]]
+identifier = "allow-poc-config-read"
+description = "允许 PoC 读取壳侧配置"
+commands.allow = ["poc_config_read"]
+
+[[permission]]
+identifier = "allow-poc-config-write"
+description = "允许 PoC 写入壳侧配置"
+commands.allow = ["poc_config_write"]
+
+[[permission]]
+identifier = "allow-poc-window-control"
+description = "允许 PoC 控制主窗口"
+commands.allow = ["poc_window_control"]
+
+[[permission]]
+identifier = "allow-poc-window-get-state"
+description = "允许 PoC 读取主窗口状态"
+commands.allow = ["poc_window_get_state"]
+
+[[permission]]
+identifier = "allow-poc-local-file-url"
+description = "允许 PoC 生成本地文件代理 URL"
+commands.allow = ["poc_local_file_url"]
+
+[[permission]]
+identifier = "allow-poc-read-file-range"
+description = "允许 PoC 读取授权范围内的本地文件字节范围"
+commands.allow = ["poc_read_file_range"]

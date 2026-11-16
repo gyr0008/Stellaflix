@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "stellaflix-poc-rust-host",
+  "version": "0.1.0",
+  "identifier": "com.stellaflix.poc.rusthost",
+  "build": {
+    "frontendDist": "../../../../public",
+    "devUrl": "http://127.0.0.1:3000",
+    "beforeDevCommand": "",
+    "beforeBuildCommand": ""
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    },
+    "trayIcon": null
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "shortDescription": "Stellaflix Tauri PoC (rust-host)",
+    "icon": ["icons/icon.ico"],
+    "publisher": "Stellaflix PoC"
+  }
+}
