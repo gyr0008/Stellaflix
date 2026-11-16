@@ -27,6 +27,7 @@ const { killProcessTree } = perfLib;
 const MUSIC_ROOT = process.env.POC_MUSIC_ROOT || 'C:/Users/Administrator/Music';
 const FIXED_FLAC = process.env.POC_FIXED_FLAC || path.join(MUSIC_ROOT, '东风破 - 周杰伦.flac');
 const FIXED_MP3 = process.env.POC_FIXED_MP3 || path.join(MUSIC_ROOT, 'Lighting (Deep inst) - Noevo.mp3');
+const FIXED_FLAC_NAME = path.basename(FIXED_FLAC);
 
 function parseArgs(argv) {
   const out = { variant: 'rust-host', scenario: 'S0', reps: 3, port: 3000, cdpPort: 9222, tag: '' };
@@ -88,6 +89,7 @@ function descendantPids(rootPid) {
 }
 
 async function sampleProcesses(pids) {
+  const startedAtMs = Date.now();
   const result = await perfLib.queryProcessMetrics(pids, { names: [] });
   const processes = Array.isArray(result.processes) ? result.processes : [];
   const alive = processes.filter((p) => !p.missing);
@@ -111,18 +113,35 @@ async function sampleProcesses(pids) {
     totalPrivateBytes: totalPrivate,
     totalUserMs: totalUserMs,
     totalKernelMs: totalKernelMs,
+    // 采样耗时已包含在时间差里（queryProcessMetrics 同步阻塞），
+    // 用它做 CPU 分母才不会把等待时间误算成「进程在忙」。
+    sampledAtMs: Date.now(),
+    queryMs: Date.now() - startedAtMs,
   };
 }
 
 // 启动前释放 PoC 自建端口：上一条 rep / 上一次超时中断可能留下孤儿 node 还在监听，
 // 它会让本轮 node 绑定失败（EADDRINUSE），页面由孤儿服务 → 本轮进程树漏算它的内存。
 function killPortListener(port) {
-  const raw = psSync(`Get-NetTCPConnection -State Listen -LocalPort ${Number(port)} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess`);
-  const pids = raw.split(/\r?\n/).map((l) => Number(String(l).trim())).filter((n) => Number.isFinite(n) && n > 0);
+  // 只回收「本机 PoC 自己起的监听者」：默认端口 3000 正是生产 dev server，
+  // 无归属校验会误杀无关进程树。判据：监听进程名属于 PoC 宿主或 node.exe。
+  const owned = /^stellaflix-poc-.*\.exe$|^node\.exe$/i;
+  const raw = psSync(
+    `Get-NetTCPConnection -State Listen -LocalPort ${Number(port)} -ErrorAction SilentlyContinue | ` +
+      'ForEach-Object { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" ; ' +
+      'if ($p) { "$($_.OwningProcess)|$($p.Name)" } }'
+  );
   const results = [];
-  for (const pid of pids) {
+  for (const line of raw.split(/\r?\n/)) {
+    const [pidText, name] = String(line).trim().split('|');
+    const pid = Number(pidText);
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    if (!owned.test(String(name || '').trim())) {
+      results.push({ pid, name, skipped: 'not-poc-listener' });
+      continue;
+    }
     const r = psSync(`taskkill /F /T /PID ${pid}`);
-    results.push({ pid, ok: /SUCCESS|成功/.test(r) || !/not find|找不到/.test(r) });
+    results.push({ pid, name, ok: /SUCCESS|成功/.test(r) || !/not find|找不到/.test(r) });
   }
   return results;
 }
@@ -256,21 +275,66 @@ const PERF_JS = `(function () {
   return JSON.stringify(out);
 })()`;
 
+// B5 基线队列（QA library.db，11 首：FLAC 10 + MP3 1）。必须与 Electron 侧同负载，
+// 否则内存/CPU 差可能部分来自「曲库大小」而非宿主。S0/S1 都先重建该队列。
+const FIXED_QUEUE = [
+  ['东风破 - 周杰伦.flac', 'flac'],
+  ['几分之几 - 卢广仲.flac', 'flac'],
+  ['罗生门（Follow） - 梨冻紧 & Wiz_H张子豪.flac', 'flac'],
+  ['那天下雨了 - 周杰伦.flac', 'flac'],
+  ['私奔 - 郑钧.flac', 'flac'],
+  ['天龙八部之宿敌 - 许嵩.flac', 'flac'],
+  ['Copines - Aya Nakamura.flac', 'flac'],
+  ['First Love - 宇多田ヒカル.flac', 'flac'],
+  ['i walk this earth all by myself - EKKSTACY.flac', 'flac'],
+  ['Lighting (Deep inst) - Noevo.mp3', 'mp3'],
+  ['Summertime Sadness - Lana Del Rey.flac', 'flac'],
+].map(function (item) {
+  return { name: item[0], format: item[1], path: MUSIC_ROOT + '/' + item[0] };
+});
+
+// 页面在空 userData 下队列为 0；重建与 B5 同构的 11 首队列（不自动播放）。
+const HYDRATE_JS = `(async function () {
+  var out = {};
+  var want = ${JSON.stringify(FIXED_QUEUE)};
+  try {
+    var q = Array.isArray(window.playQueue) ? window.playQueue : [];
+    out.before = q.length;
+    if (q.length !== want.length) {
+      window.playQueue = want.map(function (s) {
+        return {
+          name: s.name, title: s.name, artist: '', album: '',
+          type: 'local', source: 'local', localFormat: s.format, format: s.format,
+          localKey: 'poc-' + s.path, localFileId: 'poc-' + s.path,
+          localFilePathAbsolute: s.path, localPath: s.path, localUrl: '', cover: ''
+        };
+      });
+      out.rebuilt = true;
+    }
+    out.queueLength = window.playQueue.length;
+  } catch (e) { out.error = String(e && e.message || e).slice(0, 200); }
+  return JSON.stringify(out);
+})()`;
+
 const PLAY_JS = `(async function () {
   var out = {};
   try {
     var target = ${JSON.stringify(FIXED_FLAC)};
     var url = await window.__poc.localFileUrl(target);
     out.localUrl = String(url).slice(0, 200);
-    var song = {
-      name: '东风破', title: '东风破', artist: '周杰伦', album: '叶惠美',
-      type: 'local', source: 'local', localFormat: 'flac', format: 'flac',
-      localKey: 'poc-' + target, localFileId: 'poc-' + target,
-      localFilePathAbsolute: target, localPath: target, localUrl: url, cover: ''
-    };
-    window.playQueue = [song];
-    window.currentIdx = 0;
-    var r = window.playQueueAt(0, { manual: true });
+    // 队列保持与 B5 同负载（11 首），只把待播曲目切到固定 FLAC：
+    // 换掉整条队列会同时换掉「曲库规模」这个变量。
+    var idx = -1;
+    for (var i = 0; i < window.playQueue.length; i++) {
+      var s = window.playQueue[i] || {};
+      if (String(s.localFilePathAbsolute || s.localPath || '').indexOf('${FIXED_FLAC_NAME}') >= 0) { idx = i; break; }
+    }
+    if (idx < 0) { throw new Error('队列中找不到固定 FLAC: ${FIXED_FLAC_NAME}'); }
+    var cur = window.playQueue[idx];
+    cur.localUrl = url;
+    cur.localFormat = 'flac'; cur.format = 'flac';
+    window.currentIdx = idx;
+    var r = window.playQueueAt(idx, { manual: true });
     if (r && r.catch) r.catch(function () {});
     await new Promise(function (res) { setTimeout(res, 9000); });
     out.playing = !!window.playing;
@@ -315,6 +379,8 @@ async function runRep(opts, rep) {
     result.perfReadyAt = Date.now();
 
     await cdp.evaluate(client, SETUP_JS, { awaitPromise: true });
+    const hydrated = safeJson(await cdp.evaluate(client, HYDRATE_JS, { awaitPromise: true }), null);
+    result.hydrate = hydrated;
     // 预热：与 B0 同量级，等主循环与音频栈稳定
     await sleep(15000);
     result.warmupDoneAt = Date.now();
@@ -334,7 +400,9 @@ async function runRep(opts, rep) {
     const sample1 = await sampleProcesses(pids);
     await sleep(3000);
     const sample2 = await sampleProcesses(pids);
-    const elapsedMs = 3000;
+    // 用真实时间差，不用硬编码 3000ms：PowerShell CIM 查询本身耗时 ~0.6s，
+    // 分母偏小会把 CPU% 系统性高估 15-20%。
+    const elapsedMs = Math.max(1, sample2.sampledAtMs - sample1.sampledAtMs);
     const dUser = sample2.totalUserMs - sample1.totalUserMs;
     const dKernel = sample2.totalKernelMs - sample1.totalKernelMs;
     result.process = {
@@ -343,6 +411,7 @@ async function runRep(opts, rep) {
       totalPrivateBytes: sample2.totalPrivateBytes,
       cpuPercent: Number((((dUser + dKernel) / 1000) / (elapsedMs / 1000) / Math.max(1, os.cpus().length) * 100).toFixed(3)),
       cpuPercentRaw: Number((((dUser + dKernel) / 1000) / (elapsedMs / 1000) * 100).toFixed(3)),
+      cpuWindowMs: elapsedMs,
       processes: sample2.processes,
     };
 

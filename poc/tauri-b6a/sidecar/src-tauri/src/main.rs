@@ -327,24 +327,36 @@ fn poc_read_file_range(
     if !authorized(&state.music_roots, &target) {
         return RangeRead { ok: false, base64_chunks: vec![], byte_length: 0 };
     }
-    let Ok(bytes) = std::fs::read(&target) else {
+    // 先取长度再 seek 读切片：整文件读会让大 FLAC 出现「文件大小 ×2」的瞬时峰值
+    // （桥接层还要再 base64），与全进程内存口径直接相关。
+    let Ok(meta) = std::fs::metadata(&target) else {
         return RangeRead { ok: false, base64_chunks: vec![], byte_length: 0 };
     };
-    let total = bytes.len() as u64;
+    let total = meta.len();
     if total == 0 || start >= total {
         return RangeRead { ok: true, base64_chunks: vec![], byte_length: 0 };
     }
     let last = total - 1;
     let stop = end.unwrap_or(last).min(last).max(start);
-    let slice = &bytes[start as usize..=(stop as usize)];
-    if slice.len() as u64 > BRIDGE_MAX_BYTES {
+    let want = stop - start + 1;
+    if want > BRIDGE_MAX_BYTES {
         return RangeRead { ok: false, base64_chunks: vec![], byte_length: 0 };
     }
-    let chunks: Vec<String> = slice
+    let Ok(mut file) = std::fs::File::open(&target) else {
+        return RangeRead { ok: false, base64_chunks: vec![], byte_length: 0 };
+    };
+    if std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(start)).is_err() {
+        return RangeRead { ok: false, base64_chunks: vec![], byte_length: 0 };
+    }
+    let mut buf = vec![0u8; want as usize];
+    if std::io::Read::read_exact(&mut file, &mut buf).is_err() {
+        return RangeRead { ok: false, base64_chunks: vec![], byte_length: 0 };
+    }
+    let chunks: Vec<String> = buf
         .chunks(BASE64_CHUNK)
         .map(|chunk| BASE64.encode(chunk))
         .collect();
-    RangeRead { ok: true, base64_chunks: chunks, byte_length: slice.len() as u64 }
+    RangeRead { ok: true, base64_chunks: chunks, byte_length: buf.len() as u64 }
 }
 
 fn authorized(roots: &[String], target: &Path) -> bool {
@@ -352,10 +364,15 @@ fn authorized(roots: &[String], target: &Path) -> bool {
         return false;
     }
     let normalized = normalize(target);
-    roots.iter().any(|root| normalized.starts_with(&normalize(Path::new(root))))
+    roots
+        .iter()
+        .any(|root| normalized.starts_with(&normalize(Path::new(root))))
 }
 
-fn normalize(path: &Path) -> String {
+/// 组件级归一化：折叠 `.` / `..`，并统一大小写与分隔符。
+/// 关键：必须用 `Path::starts_with` 做组件级前缀比较，字符串前缀比较会让
+/// `C:\…\Music` 误命中 `C:\…\Music2`。
+fn normalize(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -364,10 +381,12 @@ fn normalize(path: &Path) -> String {
                 out.pop();
             }
             Component::CurDir => {}
-            other => out.push(other.as_os_str()),
+            Component::Normal(seg) => out.push(seg.to_string_lossy().to_lowercase()),
+            // 盘符 / 根也统一小写，避免 `C:` 与 `c:` 被判成不同根
+            other => out.push(other.as_os_str().to_string_lossy().to_lowercase()),
         }
     }
-    out.to_string_lossy().replace('\\', "/").to_lowercase()
+    out
 }
 
 fn percent_encode(input: &str) -> String {

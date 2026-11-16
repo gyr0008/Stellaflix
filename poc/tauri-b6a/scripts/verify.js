@@ -19,6 +19,10 @@ const ROOT = path.resolve(__dirname, '..', '..', '..');
 const MUSIC_ROOT = process.env.POC_MUSIC_ROOT || 'C:/Users/Administrator/Music';
 const FIXED_FLAC = process.env.POC_FIXED_FLAC || path.join(MUSIC_ROOT, '东风破 - 周杰伦.flac');
 const OUTSIDE_FILE = 'C:/Windows/win.ini';
+// 两类典型越权：同前缀兄弟目录（`Music2`）、以及用 `..` 折返到兄弟目录。
+// 字符串前缀比较会把 `Music` 误命中 `Music2`，必须固定成用例钉住。
+const OUTSIDE_SIBLING = 'C:/Users/Administrator/Music2/evil.flac';
+const OUTSIDE_TRAVERSAL = 'C:/Users/Administrator/Music/../Music2/evil.flac';
 
 function parseArgs(argv) {
   const out = { variant: 'rust-host', port: 3000, cdpPort: 9222, debug: false };
@@ -88,10 +92,24 @@ function killTree(rootPid) {
 // 启动前释放 PoC 自建端口：上一次运行 / 超时中断可能留下孤儿 node 还在监听，
 // 它会让本轮 node 绑定失败（EADDRINUSE），页面由孤儿服务而本轮不自知。
 function killPortListener(port) {
-  const raw = psSync(`Get-NetTCPConnection -State Listen -LocalPort ${Number(port)} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess`);
-  const pids = raw.split(/\r?\n/).map((l) => Number(String(l).trim())).filter((n) => Number.isFinite(n) && n > 0);
-  for (const pid of pids) psSync(`taskkill /F /T /PID ${pid}`);
-  return pids;
+  // 只回收 PoC 自己起的监听者：默认端口 3000 正是生产 dev server，
+  // 无归属校验会误杀无关进程树。判据：监听进程名属于 PoC 宿主或 node.exe。
+  const owned = /^stellaflix-poc-.*\.exe$|^node\.exe$/i;
+  const raw = psSync(
+    `Get-NetTCPConnection -State Listen -LocalPort ${Number(port)} -ErrorAction SilentlyContinue | ` +
+      'ForEach-Object { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" ; ' +
+      'if ($p) { "$($_.OwningProcess)|$($p.Name)" } }'
+  );
+  const killed = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const [pidText, name] = String(line).trim().split('|');
+    const pid = Number(pidText);
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+    if (!owned.test(String(name || '').trim())) continue;
+    psSync(`taskkill /F /T /PID ${pid}`);
+    killed.push(pid);
+  }
+  return killed;
 }
 
 function check(name, ok, detail) {
@@ -158,11 +176,19 @@ async function main() {
     // 5) 文件授权：错误 token / 越权路径 必须被拒
     const badTokenUrl = fileUrl.replace(/token=[^&]+/, 'token=wrong-token');
     const badToken = await httpGet(badTokenUrl);
-    const outsideUrl = await cdp.evaluate(client, `(async()=>await window.__poc.localFileUrl(${JSON.stringify(OUTSIDE_FILE)}))()`, { awaitPromise: true });
-    const outside = await httpGet(String(outsideUrl), { Range: 'bytes=0-15' });
-    results.push(check('file_authorization', badToken.status === 403 && outside.status === 403, {
-      wrongTokenStatus: badToken.status, outsidePathStatus: outside.status, outsidePath: OUTSIDE_FILE,
-    }));
+async function localFileStatus(p) {
+  const u = await cdp.evaluate(client, `(async()=>await window.__poc.localFileUrl(${JSON.stringify(p)}))()`, { awaitPromise: true });
+  const res = await httpGet(String(u), { Range: 'bytes=0-15' });
+  return res.status;
+}
+const outside = await localFileStatus(OUTSIDE_FILE);
+const sibling = await localFileStatus(OUTSIDE_SIBLING);
+const traversal = await localFileStatus(OUTSIDE_TRAVERSAL);
+results.push(check('file_authorization',
+badToken.status === 403 && outside === 403 && sibling === 403 && traversal === 403, {
+wrongTokenStatus: badToken.status, outsidePathStatus: outside, siblingStatus: sibling,
+traversalStatus: traversal, siblingPath: OUTSIDE_SIBLING, traversalPath: OUTSIDE_TRAVERSAL,
+}));
 
     // 6) 窗口控制
     const win = await cdp.evaluate(client, `(async()=>{

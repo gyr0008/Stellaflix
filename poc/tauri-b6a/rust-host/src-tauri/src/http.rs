@@ -9,6 +9,7 @@
 
 use std::io::{Read, Seek};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -18,20 +19,31 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use crate::POC_LOCAL_FILE_TOKEN;
 
 const INDEX_FILE: &str = "index.html";
+// Range 长度上限：仍保留防滥用，但不再一次性分配这公量内存（见下方流式写出）。
 const MAX_RANGE_BYTES: u64 = 512 * 1024 * 1024;
+// 并发连接上限：无上限时几十个并发 Range 足以把宿主内存打爆。
+const MAX_INFLIGHT: usize = 16;
 
 pub fn serve(root: PathBuf, port: u16) -> Result<(), String> {
     let addr = format!("127.0.0.1:{port}");
     let server = Server::http(&addr).map_err(|e| format!("http listen {addr} failed: {e}"))?;
     let server = Arc::new(server);
     let root = Arc::new(root);
+    let in_flight = Arc::new(AtomicUsize::new(0));
 
     loop {
         match server.try_recv() {
             Ok(Some(request)) => {
                 let root = Arc::clone(&root);
+                let in_flight = Arc::clone(&in_flight);
                 thread::spawn(move || {
+                    if in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_INFLIGHT {
+                        in_flight.fetch_sub(1, Ordering::SeqCst);
+                        let _ = respond_empty(request, 503, "text/plain", "Too Many Requests");
+                        return;
+                    }
                     let _ = handle(request, &root);
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
                 });
             }
             Ok(None) => thread::sleep(Duration::from_millis(2)),
@@ -79,9 +91,11 @@ fn handle(request: Request, root: &Path) -> Result<(), String> {
         respond_empty(request, 404, "text/plain", "Not Found")?;
         return Ok(());
     }
-    let bytes = std::fs::read(&file_path).map_err(|e| e.to_string())?;
     let mime = mime_guess::from_path(&file_path).first_or_octet_stream().to_string();
-    respond_bytes(request, 200, &mime, &bytes, None)
+    if method == Method::Head {
+        return respond_bytes(request, 200, &mime, &[], None);
+    }
+    respond_file_stream(request, &file_path, &mime)
 }
 
 // 只允许 public/ 根内的相对路径，拒绝任何形式的上跳。
@@ -156,6 +170,13 @@ fn handle_local_file(request: Request, query: &str) -> Result<(), String> {
     }
 
     let total = target.metadata().map(|m| m.len()).unwrap_or(0);
+    let mime = mime_guess::from_path(&target).first_or_octet_stream().to_string();
+    if total == 0 {
+        // 空文件：若继续走 Range 分支会算出 length=1，写出 0 字节却声明 1 字节，
+        // 媒体元素会一直等字节而挂住。
+        respond_bytes(request, 200, &mime, &[], None)?;
+        return Ok(());
+    }
     let range_header = request
         .headers()
         .iter()
@@ -193,13 +214,19 @@ fn handle_local_file(request: Request, query: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    let mut file = std::fs::File::open(&target).map_err(|e| e.to_string())?;
+    // 流式写出：先 seek 再 take(length)，内存峰值与 Range 长度无关，
+    // 否则 36 MB 的 FLAC 会同时存在「整文件 Vec + 响应 to_vec 副本」两份。
+    let Ok(mut file) = std::fs::File::open(&target) else {
+        respond_empty(request, 404, "text/plain", "Not Found")?;
+        return Ok(());
+    };
     file.seek(std::io::SeekFrom::Start(start)).map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; length as usize];
-    file.read_exact(&mut buf).map_err(|e| e.to_string())?;
 
-    let mime = mime_guess::from_path(&target).first_or_octet_stream().to_string();
-    respond_bytes(request, status, &mime, &buf, content_range.as_deref())
+    let mut headers = base_headers(&mime, content_range.as_deref());
+    headers.push(Header::from_bytes(&b"Content-Length"[..], length.to_string().as_bytes()).unwrap());
+    let reader = file.take(length);
+    let response = Response::new(StatusCode(status), headers, reader, usize::try_from(length).ok(), None);
+    request.respond(response).map_err(|e| e.to_string())
 }
 
 fn is_authorized(target: &Path) -> bool {
@@ -215,11 +242,14 @@ fn is_authorized(target: &Path) -> bool {
     let normalized_target = normalize(target);
     roots.iter().any(|root| {
         let root_path = normalize(Path::new(root));
-        normalized_target.starts_with(&root_path)
+        !root_path.as_os_str().is_empty() && normalized_target.starts_with(&root_path)
     })
 }
 
-fn normalize(path: &Path) -> String {
+/// 组件级归一化：折叠 `.` / `..` 并统一大小写。
+/// 必须用 `Path::starts_with` 做组件级前缀比较：字符串前缀比较会让
+/// `C:\…\Music` 误命中 `C:\…\Music2`，`Music/../Music2/x` 也会越权。
+fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
@@ -227,10 +257,11 @@ fn normalize(path: &Path) -> String {
                 out.pop();
             }
             Component::CurDir => {}
-            other => out.push(other.as_os_str()),
+            Component::Normal(seg) => out.push(seg.to_string_lossy().to_lowercase()),
+            other => out.push(other.as_os_str().to_string_lossy().to_lowercase()),
         }
     }
-    out.to_string_lossy().replace('\\', "/").to_lowercase()
+    out
 }
 
 fn parse_range(header: &str, total: u64) -> Option<(u64, u64)> {
@@ -279,6 +310,19 @@ fn parse_query(query: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+fn base_headers(mime: &str, content_range: Option<&str>) -> Vec<Header> {
+    let mut headers = vec![
+        Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap(),
+        Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap(),
+        Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap(),
+        Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]).unwrap(),
+    ];
+    if let Some(range) = content_range {
+        headers.push(Header::from_bytes(&b"Content-Range"[..], range.as_bytes()).unwrap());
+    }
+    headers
+}
+
 fn respond_empty(request: Request, status: u16, mime: &str, body: &str) -> Result<(), String> {
     respond_bytes(request, status, mime, body.as_bytes(), None)
 }
@@ -291,15 +335,21 @@ fn respond_bytes(
     content_range: Option<&str>,
 ) -> Result<(), String> {
     let mut response = Response::from_data(body.to_vec()).with_status_code(StatusCode(status));
-    response.add_header(Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap());
-    response.add_header(Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap());
-    response.add_header(Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).unwrap());
-    response.add_header(Header::from_bytes(
-        &b"Access-Control-Allow-Origin"[..],
-        &b"*"[..],
-    ).unwrap());
-    if let Some(range) = content_range {
-        response.add_header(Header::from_bytes(&b"Content-Range"[..], range.as_bytes()).unwrap());
+    for header in base_headers(mime, content_range) {
+        response.add_header(header);
     }
+    request.respond(response).map_err(|e| e.to_string())
+}
+
+// 静态资源也走流式，避免大 JS/CSS 出现双份内存。
+fn respond_file_stream(request: Request, path: &Path, mime: &str) -> Result<(), String> {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let Ok(file) = std::fs::File::open(path) else {
+        respond_empty(request, 404, "text/plain", "Not Found")?;
+        return Ok(());
+    };
+    let mut headers = base_headers(mime, None);
+    headers.push(Header::from_bytes(&b"Content-Length"[..], len.to_string().as_bytes()).unwrap());
+    let response = Response::new(StatusCode(200), headers, file, usize::try_from(len).ok(), None);
     request.respond(response).map_err(|e| e.to_string())
 }
