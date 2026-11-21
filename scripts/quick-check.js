@@ -1806,8 +1806,11 @@ async function checkProviderAuthCookiePathGuard() {
   if (!/async function loadMainWindowWithRetry\(win\)/.test(mainText) || !/const port = mainServerPort \|\| process\.env\.PORT \|\| 3000/.test(mainText) || !/win\.loadURL\(targetUrl\)/.test(mainText)) {
     fail('Main window navigation must use the configured server port through the bounded retry path');
   }
-  if (!/function reportWindowCreationFailure\(context, error\)/.test(mainText) || !/dialog\.showErrorBox\('Stellaflix 启动失败'/.test(mainText)) {
+  if (!/function reportWindowCreationFailure\(context, error\)/.test(mainText) || !/showNonBlockingErrorDialog\(`Stellaflix 启动失败/.test(mainText)) {
     fail('Main window startup failures must be surfaced instead of leaving a headless server process');
+  }
+  if (/dialog\.showErrorBox\(/.test(mainText)) {
+    fail('desktop/main.js 不得再使用同步阻塞的 dialog.showErrorBox（Windows 上会冻结主进程）');
   }
   if (!/function resolveStartupErrorCode\(context, error\)/.test(mainText) || !/STARTUP_ERROR_LOG_FILE/.test(mainText) || !/SF-BOOT-SERVER-PORT/.test(mainText) || !/SF-BOOT-WINDOW-LOAD/.test(mainText) || !/startup-error\.log/.test(mainText)) {
     fail('Startup failure dialog must include stable SF-BOOT error codes and write startup-error.log');

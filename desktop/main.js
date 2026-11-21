@@ -86,6 +86,9 @@ let mainWindowCloseFlushArmed = false;
 let tray = null;
 let startupCompleted = false;
 let startupErrorReported = false;
+// B5 §9：启动失败路径已安排「提示可读 → 有界退出」时置位；window-all-closed 见到它就
+// 不立刻 quit（否则 Windows 上窗口一销毁就退出，8s 提示窗口被瞬间收走）。
+let startupFailureQuitPending = false;
 let localServerStartPromise = null;
 let mainWindowCreatePromise = null;
 let mainWindowRendererRecoveryPromise = null;
@@ -648,7 +651,9 @@ async function acquireLockedPort(port) {
     if (!spec.killable) continue;   // 下标 0 = 「重试」，重新探测端口，不碰任何进程
     const killed = await taskkillPid(occupier.pid);
     if (!killed) {
-      dialog.showErrorBox('无法结束占用进程',
+      // B5 §9：showErrorBox 在 Windows 上同步阻塞主进程，会把端口锁循环冻在弹窗上；
+      // 改用非阻塞提示，循环继续探测/重试，用户仍能看到失败原因。
+      showNonBlockingErrorDialog('无法结束占用进程',
         `PID ${occupier.pid} 结束失败（可能权限不足或已退出）。\n请手动结束后重试，或退出应用。`);
     }
     await startupDelay(600);
@@ -2413,7 +2418,26 @@ function reportWindowCreationFailure(context, error) {
     if (failedWindow && !failedWindow.isDestroyed()) {
       try { failedWindow.destroy(); } catch (_) {}
     }
-    setImmediate(() => app.quit());
+    // B5 §9：showErrorBox 在 Windows 上同步阻塞主进程，会把随后的退出冻住，
+    // 变成「只弹框不退出」的假死。改用非阻塞提示 + 有界退出。
+    // 先摘掉父窗口再弹：否则提示挂在即将销毁的窗口上，会随窗口一起消失；
+    // startupFailureQuitPending 让 window-all-closed 不要立刻 quit，给提示留出可读时间。
+    if (!startupFailureQuitPending) {
+      startupFailureQuitPending = true;
+      try {
+        showNonBlockingErrorDialog(`Stellaflix 启动失败 (${code})`, buildStartupErrorMessage(context, code, logInfo, error));
+      } catch (_) {}
+      appQuitting = true;
+      setTimeout(() => app.quit(), STARTUP_FAILURE_DIALOG_QUIT_MS);
+    }
+    return;
+  }
+  if (!startupErrorReported) {
+    startupErrorReported = true;
+    try {
+      // B5 §9：同上，阻塞式 showErrorBox 会让用户看不到失败原因。
+      showNonBlockingErrorDialog(`Stellaflix 启动失败 (${code})`, buildStartupErrorMessage(context, code, logInfo, error));
+    } catch (_) {}
   }
 }
 
@@ -6527,6 +6551,8 @@ function createTrustedMainDocumentReadySignal(win, expectedUrl) {
 // 注意：8000ms 只是「弹窗出现 → 触发退出」的等待；真实退出还要经过 before-quit 的有界清理
 // （清理超时上限 15s），所以最坏退出总时长会明显长于 8s。
 const RECOVERY_FAILURE_DIALOG_QUIT_MS = 8000;
+// B5 §9：启动失败路径的非阻塞提示 → 有界退出等待（与恢复失败同口径，用户可读原因）。
+const STARTUP_FAILURE_DIALOG_QUIT_MS = 8000;
 function showNonBlockingErrorDialog(title, message) {
   try {
     // 必须挂在存活的主窗口上：否则弹窗会被主窗/全屏窗口遮住，用户看不到「即将退出」的提示。
@@ -7209,6 +7235,9 @@ if (!_lock) {
   });
 
   app.on('window-all-closed', () => {
+    // B5 §9：启动失败路径正在等待「提示可读 → 有界退出」，窗口销毁触发的
+    // window-all-closed 不能立刻 quit，否则提示留不住。
+    if (startupFailureQuitPending) return;
     if (process.platform !== 'darwin') app.quit();
   });
 

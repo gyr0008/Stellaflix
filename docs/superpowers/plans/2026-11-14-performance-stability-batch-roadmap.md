@@ -518,5 +518,12 @@ bundle / bundle:check：
 - [x] Batch 6A 交付：双变体（rust-host / sidecar）真机验证与 Electron 同机对比（`outputs/perf/b6a/`，报告 `BATCH6A-REPORT.md`；结论：PoC 通过、未触发停止条件，建议进 6B 但不迁移整仓）
 - [x] Batch 6B 单独授权（Tauri Windows 原生可行性 PoC，仅 6A 通过后才执行）
 - [x] Batch 6B 交付：7 项原生能力探针全部通过（`outputs/perf/b6b/`，报告 `BATCH6B-REPORT.md`；P1–P5/P7 单会话 73 项断言全过、P6 更新链路 10/10 全过；结论：未触发「只能牺牲现有功能实现」红线，但**不构成迁移授权**，B5 的「继续 Electron」结论不变）
+- [x] B5 §9 非 Tauri 遗留待办单独授权（4 项；明确不属于新 Batch，不提前实施 R1，不扩大重构范围）
+- [x] B5 §9 交付（2026-11-21，4/4）：
+  - ① S6 2h 三层内存归因：工具 `scripts/perf/lib/s6-memory-attribution.js` + `scripts/perf/s6-memory-attribution-report.js`（渲染堆 / 浏览器分区 / GPU 原生，含分时趋势与「局部最小后回升 ≥3%」锯齿口径）。真机 2h 单轮 120.7 min / 7170 样本：合计 +485012 KB；JS heap +19269 KB（锯齿，斜率 -4957.6 KB/h，基本持平）；浏览器分区 +283947 KB；GPU +241752 KB（0.33–1.59 GB 大幅振荡）；峰值占比 JS 4.9% / 分区 17.6% / GPU 64.2%。报告 `outputs/perf/b5s9/s6-memory-attribution/`。**单轮 2h 不足以判定泄漏**，需 3 轮 2h 复现（见「当前状态」剩余项）。
+  - ② 启动路径长任务专项：工具 `scripts/perf/lib/startup-longtask.js` + `scripts/perf/startup-longtask-report.js`（pre-mark / in-frame / frame-gap 三层归因，跨 sample 去重）。B5 真机 24 文件 / 8 场景：每轮 pre-mark（首帧前 / 库水合早期）长任务稳定出现，单轮最大 383–602 ms，splash 渲染间隙最大 561 ms，主循环帧间隙 ≤138 ms → 归因应用侧启动路径。报告 `outputs/perf/b5s9/startup-longtask/`。
+  - ③ 帧时长 p95/p99 直方图工具：`scripts/perf/lib/frame-histogram.js` + `scripts/perf/frame-histogram-report.js` + 注入层（`renderer-probe.js` 的 INSTALL/SAMPLE/FULL/RESET，含同 vsync 回调去重）。真机 S0/S1 各 1 rep：S0 p95=7.61 / p99=7.93，S1 p95=7.67 / p99=7.99；末段精确 p95=7.0 / p99=7.1；长帧（>34ms）占比 ≤0.17%。报告 `outputs/perf/b5s9/frame-histogram/`。
+  - ④ B4 越界登记修复：阻塞式 `dialog.showErrorBox` 改非阻塞 `showNonBlockingErrorDialog` + 有界退出（`desktop/main.js` 3 处调用 + `STARTUP_FAILURE_DIALOG_QUIT_MS`；`scripts/quick-check.js` 断言与 `dialog.showErrorBox(` 全局守卫）；守卫 `tests/startup-port-dialog-nonblocking.test.js` 7/7（含 window-all-closed 不得抢先退出）。
+  - 验证：`npm test` 358/363（失败 5 项与 B4/B5 收尾同名，无新增失败）；`npm run bundle:check` 通过；4 个新测试文件全过。已按双子代理评审修复：启动失败提示改无父窗口 + `startupFailureQuitPending` 守卫 `window-all-closed`；`--long-ms` 不再被探针固定 34ms 覆盖；`slopePerHourKB` 改用真实采样间隔；删除死字段 `jsHeapRatio`；去重键补 `gapFromLastMarkMs`。
 
-**当前状态（2026-11-17）：Batch 0–5 已完成；Batch 6A、6B 已完成。** B0 基线 + B1–B4 治理 + B5 全量回归与决策闸门均已交付；B5 建议继续 Electron、不启动 Tauri PoC、不停止优化，6A 为可选验证，其结果不改变 B5 的「继续 Electron」结论，只提供宿主替换的量化证据与 6B 探针入口。剩余待办（S6 2h 复核、启动长任务专项、帧时长直方图工具）留给后续批次，需单独授权。
+**当前状态（2026-11-21）：Batch 0–5 已完成；Batch 6A、6B 已完成；B5 §9 非 Tauri 遗留待办 4 项已交付。** B0 基线 + B1–B4 治理 + B5 全量回归与决策闸门均已交付；B5 建议继续 Electron、不启动 Tauri PoC、不停止优化，6A/6B 为可选验证，其结果不改变 B5 的「继续 Electron」结论。剩余：**S6 长时内存的泄漏判定需 3 轮 2h 复现**（本批只跑 1 轮 2h + 引用 B5 3×20min 复验，结论仍偏向 GPU 原生侧，但不足以按 §2.3 口径判定泄漏）；R1（gpui-fast 单页样例）未开工，需单独授权。后续批次需单独授权。
