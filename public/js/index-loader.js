@@ -203,7 +203,7 @@
   //   → try/catch 仍在最外层包裹：单模块 sync 异常统一 catch + 记录 [Startup FATAL]
   //   → try 块末尾写 `__stellaflixStartupFailSafeDone = true`：正常启动成功时 splash
   //     failsafe 定时器看到标记就跳过，不再 2.5s 必强退 logo
-  // ==== B1: bundle 模式（默认）— 15 个连续段 bundle 替代 112 次逐文件 XHR。 ====
+  // ==== B1: bundle 模式（默认）— 17 个连续段 bundle 替代 133 次逐文件 XHR。 ====
   // 读 js/bundles/bundle-manifest.json（构建产物，scripts/bundle-modules.js 生成）。
   // ?dev=1 强制走原逐文件模式（开发改模块后无需先重建 bundle）。
   // 任一环节失败（manifest 缺失 / JSON 损坏 / 某段 404）→ 自动回退原逐文件模式，绝不半途硬崩。
@@ -214,36 +214,83 @@
   //       这里判定不一致就回退逐文件，功能永远跟最新源码走。
   var modulesSource = '';
   var bundleModeUsed = false;
+  var combinedModeUsed = false;
+  var forceDevModules = false;
+  try { forceDevModules = /[?&]dev=1\b/.test(window.location.search); } catch (e) {}
+
+  // ==== B5 §9 待办②：单文件合并载荷（首选）====
+  // 旧版把 133 个模块（约 3.5MB）拆成 17 段 + manifest，用 **18 次同步 XHR** 取回再拼成
+  // 一个内联 <script> 同步求值。这 18 次同步 XHR 与随后的模块求值全部落在同一个主线程
+  // 解析器任务里（Chrome 对动态插入的内联脚本在插入者脚本内同步求值，见下方 Annex B.3
+  // 说明），是首帧前启动路径上最长的一个任务。
+  // 合并成单文件后只需 2 次同步 XHR（manifest + 载荷）。
+  //
+  // 实测（CDP Tracing，同机同产物交错 A/B，仅切换本开关）：
+  //   index-loader.js 解析任务 中位 403ms → 357ms（−46ms，4/4 对为负）；
+  //   冷启动（重置 QA 用户数据）2 对：−24ms / −81ms；
+  //   内嵌模块求值本身不变（312ms vs 321ms）—— 省掉的只是逐请求取数开销。
+  //
+  // 为什么不能把 133 个模块拆成多个 <script> 分任务求值（那样才能「消除」而不是「搬运」长任务）：
+  // 代码库在加载期大量依赖 Annex B.3 跨模块提升——早期模块顶层就调用/读取后期模块才声明的
+  // 函数与 var（例：00-state/02-preferences-ui-modes.js 顶层调用声明在
+  // 05-playback/01-cover-custom-map.js 的 readCustomCoverMap）。单脚本内提升使其成立，
+  // 拆成独立 <script> 后提升失效 → ReferenceError/TypeError。静态分析（esprima）显示
+  // 132 个候选切点里只有尾部 20 个安全，无法把头部主体拆开；而「动态 createElement
+  // 插入的内联脚本」仍属同一任务，拆不开。因此保留单脚本形态，只优化取数环节。
+  // 回退链：合并产物缺失/过期/读取失败 → 17 段 bundle → 逐文件模式。
+  // ?dev=1 是读 manifest **之前**的强制开关（开发改模块后免重建 bundle），不是回退的结果。
   try {
-    var forceDevModules = false;
-    try { forceDevModules = /[?&]dev=1\b/.test(window.location.search); } catch (e) {}
     if (!forceDevModules) {
       var bundleManifest = JSON.parse(readModule('js/bundles/bundle-manifest.json'));
-      var bundleGroups = bundleManifest && Array.isArray(bundleManifest.groups) ? bundleManifest.groups : [];
-      var bundleModules = [];
-      for (var gIdx = 0; gIdx < bundleGroups.length; gIdx++) {
-        var gModules = bundleGroups[gIdx] && bundleGroups[gIdx].modules;
-        if (Array.isArray(gModules)) bundleModules = bundleModules.concat(gModules);
-      }
-      var bundleModulesMatch = bundleGroups.length > 0 &&
-        bundleModules.length === modulePaths.length &&
-        bundleModules.every(function (m, i) { return m === modulePaths[i]; });
-      if (!bundleModulesMatch) {
-        try { console.warn('[Startup] Bundle 产物与 modulePaths 不一致（过期？跑 npm run bundle 重建），回退逐文件模式。'); } catch (e) {}
-      } else {
-        // bundle 段用 manifest.builtAt 作版本而不是 Date.now：重建产物才换 URL，
-        // 同一版本内多次刷新/重开窗口才可能命中缓存（manifest 本身仍每次取最新）。
-        var bundleVersion = String(bundleManifest.builtAt || moduleCacheBust);
-        for (var bundleIdx = 0; bundleIdx < bundleGroups.length; bundleIdx++) {
-          modulesSource += readModuleAt(bundleGroups[bundleIdx].file, bundleVersion) + '\n';
+      // bundle 产物统一用 manifest.builtAt 作版本而不是 Date.now：重建产物才换 URL，
+      // 同一版本内多次刷新/重开窗口才可能命中缓存（manifest 本身仍每次取最新）。
+      var bundleVersion = String(bundleManifest.builtAt || moduleCacheBust);
+      var combined = bundleManifest && bundleManifest.combined;
+      var combinedModules = combined && Array.isArray(combined.modules) ? combined.modules : null;
+      var combinedMatch = !!(combined && typeof combined.file === 'string' && combined.file &&
+        combinedModules && combinedModules.length === modulePaths.length &&
+        combinedModules.every(function (m, i) { return m === modulePaths[i]; }));
+      if (!combinedMatch) {
+        // 区分「manifest 根本没有 combined 字段（旧产物，正常）」与「有但清单对不上（过期）」。
+        if (combined) {
+          try { console.warn('[Startup] 合并产物与 modulePaths 不一致（过期？跑 npm run bundle 重建），回退分段 bundle。'); } catch (e) {}
         }
-        bundleModeUsed = true;
+      } else {
+        // 单独兜 readModuleAt：合并文件 404 / 读失败时只放弃合并模式，仍尝试 17 段 bundle，
+        // 不要直接掉到 133 次逐文件 XHR（public/js/bundles 是生成物，部署漏传就是这种）。
+        try {
+          modulesSource = readModuleAt(combined.file, bundleVersion) + '\n';
+          combinedModeUsed = true;
+          bundleModeUsed = true;
+        } catch (combinedReadErr) {
+          try { console.warn('[Startup] 合并载荷读取失败，回退分段 bundle:', combinedReadErr && combinedReadErr.message ? combinedReadErr.message : combinedReadErr); } catch (e) {}
+        }
+      }
+      if (!combinedModeUsed) {
+        var bundleGroups = bundleManifest && Array.isArray(bundleManifest.groups) ? bundleManifest.groups : [];
+        var bundleModules = [];
+        for (var gIdx = 0; gIdx < bundleGroups.length; gIdx++) {
+          var gModules = bundleGroups[gIdx] && bundleGroups[gIdx].modules;
+          if (Array.isArray(gModules)) bundleModules = bundleModules.concat(gModules);
+        }
+        var bundleModulesMatch = bundleGroups.length > 0 &&
+          bundleModules.length === modulePaths.length &&
+          bundleModules.every(function (m, i) { return m === modulePaths[i]; });
+        if (!bundleModulesMatch) {
+          try { console.warn('[Startup] Bundle 产物与 modulePaths 不一致（过期？跑 npm run bundle 重建），回退逐文件模式。'); } catch (e) {}
+        } else {
+          for (var bundleIdx = 0; bundleIdx < bundleGroups.length; bundleIdx++) {
+            modulesSource += readModuleAt(bundleGroups[bundleIdx].file, bundleVersion) + '\n';
+          }
+          bundleModeUsed = true;
+        }
       }
     }
   } catch (bundleErr) {
     try { console.warn('[Startup] Bundle mode unavailable, falling back to per-file modules:', bundleErr && bundleErr.message ? bundleErr.message : bundleErr); } catch (e) {}
     modulesSource = '';
     bundleModeUsed = false;
+    combinedModeUsed = false;
   }
   if (!bundleModeUsed) {
     try {
@@ -253,6 +300,7 @@
     }
   }
   try { window.__stellaflixBundleMode = bundleModeUsed; } catch (e) {}
+  try { window.__stellaflixCombinedMode = combinedModeUsed; } catch (e) {}
   const script = document.createElement('script');
   script.text =
     'try {\n' +
