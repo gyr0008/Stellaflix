@@ -76,6 +76,139 @@ function fetchLxLyricPayload(songOrId, options) {
   }, options));
 }
 
+// 批-青听：封面跨源兜底，与歌词同款消费形态。
+// 青听网关只取链，封面无 lyric/pic action → 经 /api/lx-source/pic 向其它已启用源借图。
+// 请求体契约与歌词完全一致：{ source, musicInfo }（由 lxLyricSourceForSong/lxLyricMusicInfo 构造）；
+// 无 lx 源映射（汽水/Spotify/本地/lx 自定义源）lxLyricSourceForSong 返回 '' → 不发网络，直接 null。
+// 返回借到的封面 URL 字符串；失败/无图返回 null（调用方据此不回填）。
+function fetchLxCoverUrl(songOrId, options) {
+  options = options || {};
+  var sourceName = lxLyricSourceForSong(songOrId);
+  if (!sourceName) return Promise.resolve(null);
+  return apiJson('/api/lx-source/pic', Object.assign({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source: sourceName, musicInfo: lxLyricMusicInfo(songOrId) }),
+    timeoutMs: 15000
+  }, options)).then(function (r) {
+    return (r && r.ok && r.url) ? r.url : null;
+  }).catch(function () { return null; });
+}
+
+// 批-青听/源无关补齐：用歌名+歌手在已启用 LX 源聚合搜索，挑最佳匹配，再走既有取词/取图通道。
+// 触发前提：歌曲非本地、且有歌名（无歌名无法搜索）。本地歌按现状不联网。
+// 匹配严格：歌名归一后必须相等（避免乱配），歌手命中给加分；无歌名匹配则返回 null（宁可留白也不错配）。
+function lxMatchNorm(t) {
+  return String(t == null ? '' : t).toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/[_\-·・、，。.!！?？()（）\[\]【】"'“”]/g, '')
+    .replace(/\(.*?\)|（.*?）/g, '');
+}
+function pickBestSearchMatch(songs, song) {
+  if (!Array.isArray(songs) || !songs.length || !song) return null;
+  var wantName = lxMatchNorm(song.name || song.title);
+  var wantArtist = lxMatchNorm(song.artist || song.singer);
+  if (!wantName) return null;
+  var best = null, bestScore = -1;
+  for (var i = 0; i < songs.length; i++) {
+    var c = songs[i];
+    if (!c) continue;
+    var cn = lxMatchNorm(c.name || c.title || '');
+    if (cn !== wantName) continue; // 歌名必须精确匹配
+    var ca = lxMatchNorm(c.singer || c.artist || '');
+    var score = 0;
+    if (wantArtist && ca === wantArtist) score += 2;
+    else if (wantArtist && ca && (ca.indexOf(wantArtist) >= 0 || wantArtist.indexOf(ca) >= 0)) score += 1;
+    if (score > bestScore) { bestScore = score; best = c; }
+  }
+  return best;
+}
+
+// 精确匹配候选：按源去重（每源取歌手得分最高的条目）后按分数降序，供取词逐个尝试。
+// LX 源间歌词覆盖差异大（tx/kw/kg/mg 有条目却空词、wy 有词），只试最佳会漏词；
+// 同源重复条目再多也没意义，去重后每源一个代表即可。
+var LYRIC_SEARCH_CANDIDATE_MAX = 5;
+function rankLyricSearchCandidates(songs, song) {
+  if (!Array.isArray(songs) || !songs.length || !song) return [];
+  var wantName = lxMatchNorm(song.name || song.title);
+  var wantArtist = lxMatchNorm(song.artist || song.singer);
+  if (!wantName) return [];
+  var bySource = Object.create(null);
+  var order = [];
+  for (var i = 0; i < songs.length; i++) {
+    var c = songs[i];
+    if (!c) continue;
+    if (lxMatchNorm(c.name || c.title || '') !== wantName) continue;
+    var ca = lxMatchNorm(c.singer || c.artist || '');
+    var score = 0;
+    if (wantArtist && ca === wantArtist) score += 2;
+    else if (wantArtist && ca && (ca.indexOf(wantArtist) >= 0 || wantArtist.indexOf(ca) >= 0)) score += 1;
+    var srcKey = String(c.source || '').trim() || '_';
+    if (!bySource[srcKey]) { bySource[srcKey] = { song: c, score: score }; order.push(srcKey); }
+    else if (score > bySource[srcKey].score) bySource[srcKey] = { song: c, score: score };
+  }
+  return order.map(function (k) { return bySource[k]; })
+    .sort(function (a, b) { return b.score - a.score; })
+    .map(function (item) { return item.song; });
+}
+async function fetchLxLyricViaSearch(songOrId) {
+  var song = (songOrId && typeof songOrId === 'object') ? songOrId : null;
+  if (!song) return null;
+  // 主人 11-08 裁定「拉源补齐适配本地」：这里原本把本地歌一刀切排除（return null），
+  // 导致本地歌无内嵌词时永远「暂无歌词」。现拆闸：本地歌与在线歌同走歌名+歌手聚合搜索，
+  // 严格匹配器 pickBestSearchMatch（歌名归一必须相等）原样生效，宁可留白也不错配。
+  // 调用频率安全：本函数只被当前播放曲的 fetchLyric 兜底链与批补引擎（串行+节流）调用。
+  var name = String(song.name || song.title || '').trim();
+  var artist = String(song.artist || song.singer || '').trim();
+  if (!name) return null;
+  var query = (name + ' ' + artist).trim();
+  var search;
+  try {
+    search = await apiJson('/api/lx-source/search?q=' + encodeURIComponent(query) + '&limit=12&sources=wy,tx,kw,kg,mg&t=' + Date.now(), { timeoutMs: 12000 });
+  } catch (_) { return null; }
+  if (!search || !Array.isArray(search.songs) || !search.songs.length) return null;
+  var candidates = typeof rankLyricSearchCandidates === 'function'
+    ? rankLyricSearchCandidates(search.songs, song)
+    : (pickBestSearchMatch(search.songs, song) ? [pickBestSearchMatch(search.songs, song)] : []);
+  if (!candidates.length) return null;
+  if (typeof fetchLxLyricPayload !== 'function') return null;
+  // 最佳候选无词（LX 源歌词覆盖参差）时依次尝试次优，最多 LYRIC_SEARCH_CANDIDATE_MAX 个，避免请求放大。
+  var tryCount = Math.min(candidates.length, LYRIC_SEARCH_CANDIDATE_MAX);
+  for (var ci = 0; ci < tryCount; ci++) {
+    var payload = await fetchLxLyricPayload(candidates[ci]);
+    if (payload && payload.lyric && String(payload.lyric).trim()) return payload;
+  }
+  return null;
+}
+
+// 封面搜索补齐：同上，但走取图通道（复用 pickBestSearchMatch / lxMatchNorm）。
+async function fetchLxCoverViaSearch(songOrId) {
+  var song = (songOrId && typeof songOrId === 'object') ? songOrId : null;
+  if (!song) return null;
+  // 主人 11-08 裁定「拉源补齐适配本地」：与 fetchLxLyricViaSearch 同步拆本地闸。
+  // 防风暴不在这里：maybeFetchLxCover 侧只放行「当前播放的本地曲」（列表渲染不触发），
+  // 批补引擎自己串行+节流。此处保持纯通道语义：给谁搜都能搜。
+  var name = String(song.name || song.title || '').trim();
+  var artist = String(song.artist || song.singer || '').trim();
+  if (!name) return null;
+  var query = (name + ' ' + artist).trim();
+  var search;
+  try {
+    search = await apiJson('/api/lx-source/search?q=' + encodeURIComponent(query) + '&limit=12&sources=wy,tx,kw,kg,mg&t=' + Date.now(), { timeoutMs: 12000 });
+  } catch (_) { return null; }
+  if (!search || !Array.isArray(search.songs) || !search.songs.length) return null;
+  if (typeof pickBestSearchMatch !== 'function') return null;
+  var best = pickBestSearchMatch(search.songs, song);
+  if (!best) return null;
+  // 优先用搜索结果自带的封面直链（best.pic）：LX 源脚本只实现 lyric、未实现 pic action，
+  // /api/lx-source/pic 对 wy/tx/kw/kg/mg 恒返空；而搜索结果的 pic 字段已是命中源的封面 URL，最可靠。
+  var pic = (best && typeof best.pic === 'string') ? best.pic.trim() : '';
+  if (pic && /^https?:\/\//i.test(pic)) return pic;
+  // 兜底：极少数源若 pic 字段缺失，再退回 pic action（对 LX 源通常仍为空，但保留通道）。
+  if (typeof fetchLxCoverUrl !== 'function') return null;
+  return fetchLxCoverUrl(best);
+}
+
 function persistentLyricCacheKey(song) {
   song = song || {};
   var provider = typeof songProviderKey === 'function' ? songProviderKey(song) : (song.source || song.provider || 'netease');
@@ -159,12 +292,26 @@ async function runQueueLyricPrefetch(fromIndex, token) {
 function applyFetchedLyricResponse(song, token, response, options) {
   options = options || {};
   if (token !== trackSwitchToken) return null;
+  // 先 Snapshot「应用前」状态：本地曲是否已有词。parseLyricResponseToOriginalState 可能就地写 song.lyric，
+  // 之后就没法区分「内嵌词」和「这条联网补来的词」了。
+  var songHadLyricBefore = !!(song && (song.lyric || song.localLyricText));
   var mergedResponse = mergeInlineLyricResponseForSong(song, response || {});
   cancelPendingTrackFallbackLyrics();
   var state = parseLyricResponseToOriginalState(song, mergedResponse);
   setOriginalLyricsState(state.lines, state.hasNativeKaraoke, state.timingSource, state.translationLines, state.translationSource);
   applyPreferredLyricsForCurrent(true);
   if (state.usableLyric && options.persist !== false) writePersistentLyricCache(song, mergedResponse);
+  // 本地曲联网补词落库（主人 11-08 裁定③）：本地歌原本无词、这条是搜索补来的且应用成功
+  // → 写回本地曲库 SQLite（owner=window.stellaMetaBackfill），重启后不必再联网。
+  // 内嵌词路径（applyLocalTrackLyricOnDemand）带 persist:false 且应用前已有 localLyricText，不会进这里。
+  if (state.usableLyric && options.persist !== false && !songHadLyricBefore && song
+    && (song.type === 'local' || song.source === 'local' || song.localKey || song.localUrl)) {
+    var lyricText = String((mergedResponse && mergedResponse.lyric) || '').trim();
+    var backfillApi = (typeof window !== 'undefined') ? window.stellaMetaBackfill : null;
+    if (lyricText && backfillApi && typeof backfillApi.persistLocalLyric === 'function') {
+      backfillApi.persistLocalLyric(song, lyricText);
+    }
+  }
   return state;
 }
 
@@ -288,9 +435,14 @@ async function fetchLyric(songOrId, token, attempt) {
         return;
       }
     }
-    // 无 lx 源映射（汽水/Spotify/本地/lx 自定义源）：不发网络，直接落「暂无歌词」标题兜底。
     var lxSourceName = lxLyricSourceForSong(song || songOrId);
     if (!lxSourceName) {
+      // 无 lx 源映射（汽水/Spotify/自定义源/未识别）→ 用歌名+歌手在已启用 LX 源聚合搜索补齐歌词
+      var searched = await fetchLxLyricViaSearch(song || songOrId);
+      if (searched) {
+        var sState = applyFetchedLyricResponse(song, token, searched);
+        if (sState && sState.usableLyric) return;
+      }
       if (token !== trackSwitchToken) return;
       cancelPendingTrackFallbackLyrics();
       setOriginalLyricsState(withLyricFallbackForSong(song || currentLyricSong(), []), false, 'fallback', [], 'none');
@@ -298,10 +450,25 @@ async function fetchLyric(songOrId, token, attempt) {
       return;
     }
     var r = await fetchLxLyricPayload(song || songOrId);
-    if (!r) return;
+    if (!r) {
+      // 取词失败（含无映射）→ 搜索补齐
+      var s1 = await fetchLxLyricViaSearch(song || songOrId);
+      if (s1) {
+        var st1 = applyFetchedLyricResponse(song, token, s1);
+        if (st1 && st1.usableLyric) return;
+      }
+      return;
+    }
     var state = applyFetchedLyricResponse(song, token, r);
     if (!state) return;
-    if (!state.usableLyric && shouldRetryStartupLyricFetch(song, token, attempt)) scheduleStartupLyricFetchRetry(song, token, attempt);
+    if (state.usableLyric) return;
+    // 取到但空白 → 搜索补齐（填补没有的空白）
+    var s2 = await fetchLxLyricViaSearch(song || songOrId);
+    if (s2) {
+      var st2 = applyFetchedLyricResponse(song, token, s2);
+      if (st2 && st2.usableLyric) return;
+    }
+    if (shouldRetryStartupLyricFetch(song, token, attempt)) scheduleStartupLyricFetchRetry(song, token, attempt);
   } catch (e) {
     if (token !== trackSwitchToken) return;
     cancelPendingTrackFallbackLyrics();

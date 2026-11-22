@@ -232,6 +232,7 @@
       { label: '本地文件夹', small: '批量扫描子目录', action: 'local-folder' },
       { label: 'LX 歌单', small: '导入 .lxmc 文件', action: 'lxmc' },
       { label: 'LX 桌面版', small: '直读已装落雪曲库', action: 'lx-db' },
+      { label: 'TXT 歌单', small: '路径 / 歌名-歌手 清单', action: 'txt-list' },
     ].map(function (entry) {
       return '<button class="sf-ppi-btn sf-ppi-entry-btn" data-entry="' + entry.action + '" type="button"><span>' + entry.label + '</span><small>' + entry.small + '</small></button>';
     }).join('');
@@ -288,6 +289,7 @@
         else if (action === 'local-folder' && typeof global.openHomeLocalImport === 'function') global.openHomeLocalImport();
         else if (action === 'lxmc') openLxPlaylistImport();
         else if (action === 'lx-db') importLxDatabases();
+        else if (action === 'txt-list' && typeof global.openTxtPlaylistImport === 'function') global.openTxtPlaylistImport();
       });
     });
     dialogState.source = 'tx';

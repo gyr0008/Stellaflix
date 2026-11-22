@@ -697,32 +697,17 @@ function playAlbumGaplessNextOnEnded(token) {
 
 function applyLocalTrackLyricOnDemand(song, token) {
   if (typeof cancelPendingTrackFallbackLyrics === 'function') cancelPendingTrackFallbackLyrics();
-  if (song && song.lyric) {
-    applyFetchedLyricResponse(song, token, { lyric: song.lyric }, { persist: false });
+  // 本地曲歌词两处来源：① 内存解析态 song.lyric（parseLocalTrackMetadata 写入）；
+  // ② 持久化资产回填的 song.localLyricText（hydrateLocalLibraryRoot 从 SQLite 读回，只置 localLyricText，
+  //    不置 lyric）。重启后走 ②，原实现只看 song.lyric → 明明有歌词却显示「暂无歌词」。
+  // 这里把 localLyricText 也认作同源歌词（二者内容一致，见 parseLocalTrackMetadata 的并列写入）。
+  var localLyric = song && (song.lyric || song.localLyricText);
+  if (song && localLyric) {
+    applyFetchedLyricResponse(song, token, { lyric: localLyric }, { persist: false });
     return;
   }
   setOriginalLyricsState(withLyricFallback([]), false, 'fallback');
   applyPreferredLyricsForCurrent(true);
-  if (
-    !song
-    || !song.hasLyric
-    || !song.localFileId
-    || !window.desktopWindow
-    || typeof window.desktopWindow.readLocalMusicLyric !== 'function'
-  ) return;
-  window.desktopWindow.readLocalMusicLyric(song.localFileId).then(function (result) {
-    if (
-      token !== trackSwitchToken
-      || !currentLocalSong
-      || queueItemKey(currentLocalSong) !== queueItemKey(song)
-      || !result
-      || result.ok !== true
-      || !result.lyric
-    ) return;
-    song.lyric = result.lyric;
-    song.lyricSource = result.lyricSource || song.lyricSource || '';
-    applyFetchedLyricResponse(song, token, { lyric: result.lyric }, { persist: false });
-  }).catch(function () { });
 }
 
 async function playLocalQueueSong(song, idx, token, firstVisualPlay, opts, resumeAt) {
@@ -1659,6 +1644,15 @@ async function playQueueAt(idx, opts) {
           (typeof songRequiresVip === 'function' && songRequiresVip(Object.assign({}, song, data)))
         );
         if (typeof updateControlTrackInfo === 'function') updateControlTrackInfo(song);
+        // 导入类曲目（TXT / sp·qs·am 参考源）起播这一刻还没有 cover，封面要等二级跨平台
+        // 匹配成功后才回填（:950 resolveCrossPlatformPlaybackFallback）；而 :1517 的起播封面
+        // 渲染发生在此之前、拿到的是空值。这里在解析成功后补渲染一次，避免当前播放封面空白。
+        if (typeof songCoverSrc === 'function' && typeof loadCoverFromUrl === 'function') {
+          var coverAfterResolve = songCoverSrc(song, 400);
+          if (coverAfterResolve) {
+            loadCoverFromUrl(coverAfterResolve, Object.assign({}, coverOpts, { source: 'cross-platform-match' }));
+          }
+        }
         if (isKugouPlayback && typeof applyKugouPlaybackStatusEvidence === 'function') applyKugouPlaybackStatusEvidence(data);
         if (isQQPlayback && typeof applyQQPlaybackStatusEvidence === 'function') applyQQPlaybackStatusEvidence(data, song);
       }
