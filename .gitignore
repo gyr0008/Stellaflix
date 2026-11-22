@@ -130,3 +130,6 @@ public/video/bundles/
 /poc/tauri-b6b/keys/
 /poc/tauri-b6b/_install-probe/
 /poc/tauri-b6b/*.png
+
+# gpui-fast PoC（R1 单页样例）构建产物（独立实验，不接生产；与 6A/6B 同口径只入库源码）
+/poc/gpui-r1/target/
