@@ -25,7 +25,7 @@ function printUsage() {
     '  --interval-ms <n>         采样间隔（默认 1000）',
     '  --max-samples <n>         采样上限（默认 9000）',
     '  --win-proc-every <n>      每 N 次采样查一次 Windows 进程指标（默认 10）',
-    '  --s6-ms <n>                仅试跑：覆盖 S6 时长',
+    '  --s6-ms <n>                仅试跑：覆盖 S6 时长；>=2h 时该轮按 long-run 记相位',
   ].join('\n'));
   console.log('固定参数: ' + JSON.stringify(FIXED));
 }

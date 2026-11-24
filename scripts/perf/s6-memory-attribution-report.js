@@ -69,13 +69,61 @@ const LAYER_TITLES = {
   totalPrivate: '全部进程私有内存合计',
 };
 
-function formatMarkdown(report) {
+function localDate(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || !(n > 0)) return '—';
+  const d = new Date(n);
+  const pad = (v) => String(v).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+    + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+// 运行环境摘要：Chrome 把驱动版本挂在显示器控制器上，主 GPU 取有刷新率/分辨率的控制器。
+function summarizeEnvironment(run) {
+  const e = (run && run.environment) || {};
+  const controllers = (e.refresh && Array.isArray(e.refresh.controllers)) ? e.refresh.controllers : [];
+  const primary = controllers.find((c) => Number(c.currentRefreshRate) > 0)
+    || controllers.find((c) => Number(c.currentHorizontalResolution) > 0) || null;
+  return {
+    commit: (e.app && e.app.buildGitCommit) || null,
+    startedAt: Number(run && run.startedAt) > 0 ? Number(run.startedAt) : null,
+    electronVersion: (e.electron && e.electron.version) || null,
+    gpuDriverVersion: (primary && primary.driverVersion) || null,
+    gpuDeviceString: (primary && (primary.videoProcessor || primary.name)) || null,
+    refreshControllers: controllers.filter((c) => Number(c.currentRefreshRate) > 0)
+      .map((c) => String(c.name || 'display') + ':' + Number(c.currentRefreshRate || 0) + 'Hz').join(', ') || null,
+  };
+}
+
+function formatMarkdown(report, envByRep) {
   const lines = [];
   lines.push('# S6 长时内存三层归因报告（B5 §9 待办 1）');
   lines.push('');
   lines.push('- 生成时间：' + new Date(report.generatedAt).toISOString());
   lines.push('- 三层口径：渲染堆 = 主渲染进程 JS heap；浏览器分区 = Tab privateBytes − JS heap；GPU 原生 = GPU 进程 privateBytes。');
   lines.push('- 形状判断（平稳/锯齿/单调增长）只用于描述，斜率不单独证明泄漏。');
+  if (Array.isArray(envByRep) && envByRep.length) {
+    lines.push('- 代码态与环境（按轮）：');
+    for (const item of envByRep) {
+      const env = item.env || {};
+      const parts = [];
+      if (env.commit) parts.push('commit `' + String(env.commit).slice(0, 10) + '`');
+      if (env.startedAt) parts.push('启动 ' + localDate(env.startedAt));
+      if (env.electronVersion) parts.push('Electron ' + env.electronVersion);
+      if (env.gpuDriverVersion) {
+        parts.push('驱动 ' + env.gpuDriverVersion + (env.gpuDeviceString ? '（' + env.gpuDeviceString + '）' : ''));
+      }
+      if (env.refreshControllers) parts.push('刷新率 ' + env.refreshControllers);
+      lines.push('  - rep ' + item.rep + '：' + (parts.join('；') || '—'));
+    }
+    const commits = [...new Set(envByRep.map((item) => item.env && item.env.commit).filter(Boolean))];
+    if (commits.length > 1) {
+      lines.push('- 跨 commit 提示：各轮代码态不一致（'
+        + commits.map((c) => '`' + String(c).slice(0, 10) + '`').join('、')
+        + '），绝对内存水平不可直接对齐，比较以形状与相对量级为准。');
+    }
+  }
+  lines.push('- 限制：只做进程级 privateBytes / JS heap 三层拆分，未细分 Chromium 分区内部；结论仅对 S6 场景（1080p60 循环 + WebGL 星云 + DOM 弹幕）负责。');
   lines.push('');
   for (const scenario of report.scenarios) {
     lines.push('## ' + scenario.scenario);
@@ -169,10 +217,11 @@ async function main() {
     return;
   }
   const report = buildReport(entries, {});
+  const envByRep = entries.map((entry) => ({ rep: entry.rep, file: entry.file, env: summarizeEnvironment(entry.run) }));
   const outDir = path.resolve(args.out || path.join(ROOT, 'outputs', 'perf', 'b5s9', 's6-memory-attribution'));
   ensureDir(outDir);
   writeJson(path.join(outDir, 'report.json'), report);
-  fs.writeFileSync(path.join(outDir, 'report.md'), formatMarkdown(report), 'utf8');
+  fs.writeFileSync(path.join(outDir, 'report.md'), formatMarkdown(report, envByRep), 'utf8');
   console.log('S6_MEMORY files=' + files.length + ' scenarios=' + report.scenarios.length + ' -> ' + outDir);
   for (const scenario of report.scenarios) {
     console.log('  ' + scenario.scenario + ' reps=' + scenario.reps

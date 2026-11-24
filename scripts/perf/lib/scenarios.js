@@ -640,9 +640,12 @@ const SCENARIOS = {
     estimatedMinutes: 200,
     fixed: { longMs: FIXED.s6.longMs, tickMs: FIXED.s6.tickMs },
     async run(ctx, repIndex) {
-      const isLong = repIndex === 0;
-      const durationMs = Number(ctx.meta && ctx.meta.s6Ms) > 0
-        ? Number(ctx.meta.s6Ms)
+      // B5 §9 待办①：显式 --s6-ms 覆盖为长轮（>= longMs）时同样按 long-run 记相位，
+      // 否则补跑的第 2/3 轮 2h 会被标成 short-run（默认仅 rep1 是长轮）。
+      const forcedMs = Number(ctx.meta && ctx.meta.s6Ms) > 0 ? Number(ctx.meta.s6Ms) : 0;
+      const isLong = repIndex === 0 || forcedMs >= FIXED.s6.longMs;
+      const durationMs = forcedMs > 0
+        ? forcedMs
         : (isLong ? FIXED.s6.longMs : FIXED.s6.shortMs);
       const out = { long: isLong, durationMs, ticks: [] };
       await ctx.step('warmup', 40000, SETUP_JS, { timeoutMs: 120000 });
