@@ -74,6 +74,15 @@ const SHIMS_ANCHORED = [
 // syncLocalLibraryDbFavorite 210→217；其余 24 项与三个陷阱行（116/707/1490）复核未变。
 // 注：行号锚属既有测试设计，main 每次改动这些文件都需同步重钉；若后续频繁漂移，
 // 宜按项目「断言是什么、不断言第几个」的铁律改为文件内名字锚，本轮合并暂不做此重构。
+// FF 合入 main 后按主仓工作区（含另一工作线 100 项未提交改动）再重钉两处：
+// playQueueAt 1369→1349（本地删掉 20 行歌词按需加载块）、songCoverSrc 241→318
+// （本地插入「封面跨源借图」段）；陷阱行 116/707/1490、savePlaybackSession 399 未变。
+// 2026-11-14 另一工作线再动这两个文件，按磁盘逐项回读重钉：
+// playQueueAt 1349→1354（声明是列 0 `async function playQueueAt(idx, opts)`，1334 那行是 typeof 读）、
+// songCoverSrc 318→346（声明是列 0 `function songCoverSrc(song, size)`，318 已是「封面延迟」注释）；
+// 陷阱行 116/707/1490 与 savePlaybackSession 399 复核未变。
+// 2026-11-15 该工作线继续改 01-cover-custom-map.js（09:55），songCoverSrc 346→408 再重钉。
+// 2026-11-25 LX_COVER_PIC_EMPTY_SOURCES 声明从段首迁到 maybeFetchLxCover 之前，songCoverSrc 408→409 再重钉。
 const PINNED = {
   // —— 模块拼接层的既有全局（列 0 function / async function）——
   cloneSong: ['public/js/modules/05-playback/06-track-detail-lyrics-actions.js', 1354],
@@ -82,7 +91,7 @@ const PINNED = {
   nextTrack: ['public/js/modules/05-playback/14-player-controls.js', 628],
   prevTrack: ['public/js/modules/05-playback/14-player-controls.js', 652],
   togglePlay: ['public/js/modules/05-playback/14-player-controls.js', 539],
-  playQueueAt: ['public/js/modules/05-playback/13-playback-start-audio.js', 1369],
+  playQueueAt: ['public/js/modules/05-playback/13-playback-start-audio.js', 1354],
   setVolume: ['public/js/modules/05-playback/08-audio-graph-controls.js', 612],
   getSpecialLikedSongs: ['public/js/modules/05-playback/21-local-special-liked.js', 125],
   isSpecialLikedSong: ['public/js/modules/05-playback/21-local-special-liked.js', 118],
@@ -91,7 +100,7 @@ const PINNED = {
   specialLikedSongKey: ['public/js/modules/05-playback/21-local-special-liked.js', 32],
   specialLikedSongRef: ['public/js/modules/05-playback/21-local-special-liked.js', 43],
   syncLocalLibraryDbFavorite: ['public/js/modules/05-playback/21-local-special-liked.js', 217],
-  songCoverSrc: ['public/js/modules/05-playback/01-cover-custom-map.js', 241],
+  songCoverSrc: ['public/js/modules/05-playback/01-cover-custom-map.js', 409],
   getPlaybackDurationSeconds: ['public/js/modules/06-lyrics/04-progress-seek.js', 141],
   getPlaybackCurrentSeconds: ['public/js/modules/06-lyrics/04-progress-seek.js', 145],
   playbackDurationFromSong: ['public/js/modules/06-lyrics/04-progress-seek.js', 137],
@@ -271,6 +280,6 @@ test('守卫自检：两个真实陷阱行必须被分类器拒判，正向样�
 
   // 正向样本：列 0 函数 / 列 0 async 函数 / 带缩进的 window 赋值，三种合法形状都要放行。
   assert.equal(isGlobalDeclaration(readRepoLine('public/js/modules/05-playback/14-player-controls.js', 628), 'nextTrack'), true);
-  assert.equal(isGlobalDeclaration(readRepoLine('public/js/modules/05-playback/13-playback-start-audio.js', 1369), 'playQueueAt'), true);
+  assert.equal(isGlobalDeclaration(readRepoLine('public/js/modules/05-playback/13-playback-start-audio.js', 1354), 'playQueueAt'), true);
   assert.equal(isGlobalDeclaration(readRepoLine('public/js/agent-adapter.js', 399), 'savePlaybackSession'), true);
 });

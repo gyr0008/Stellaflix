@@ -309,7 +309,7 @@ function readModulePathsFromLoader() {
   return [...m[1].matchAll(/'((?:[^'\\]|\\.)*)'/g)].map((x) => x[1]);
 }
 
-test('② bundle 现场计数在 bundle-modules.test.js 内同步重数（二次合流 125+3=128 模块/17 段）', () => {
+test('② bundle 现场计数在 bundle-modules.test.js 内同步重数（11-15 重数 128→133 模块/17 段）', () => {
   const bundleTest = read('tests/bundle-modules.test.js');
   const paths = readModulePathsFromLoader();
   const lenM = bundleTest.match(/assert\.strictEqual\(paths\.length, (\d+)\)/);
@@ -323,7 +323,9 @@ test('② bundle 现场计数在 bundle-modules.test.js 内同步重数（二次
   // 段数按主侧重排后的装载器实算为 15（08-account 段仍在，段内是分支新增的 07-local-profile.js）。
   // Folia 并入（11-08 二次合流）：12-folia 三个连续同目录模块自成新段，并把相邻两个
   // misc-root 散文件劈成两段 ⇒ 125+3 = 128 模块 / 15+2 = 17 段（二次合并副本现场实算）。
-  assert.equal(paths.length, 128, 'Folia 合流后 modulePaths 应为 128');
+  // 11-15 现场重数 128→133：新增 06-lyrics/14-metadata-probe.js、06-lyrics/15-metadata-backfill.js、
+  // 12-folia/03-folia-focus-chrome.js（+3）与 00-state/09a-resource-ledger.js、00-state/08a-bounded-cache.js（+2）。
+  assert.equal(paths.length, 133, '11-15 重数后 modulePaths 应为 133');
   assert.equal(runM[1], '17', '分段数以合并树装载器实算为准');
 });
 

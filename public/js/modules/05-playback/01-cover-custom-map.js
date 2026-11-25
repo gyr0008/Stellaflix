@@ -300,10 +300,123 @@ function hydrateCustomCover(song) {
   if (custom) song.customCover = custom;
   return song;
 }
+// ===== 封面跨源借图（青听等只取链音源，song 自身无 cover 时兜底）=====
+// 触发点：songCoverSrc 判定无自定义封面且 song.cover 为空时，异步向 /api/lx-source/pic 借图，
+// 回填 song.cover 并触发一次轻量重绘（仅当前播放曲的 #thumb-cover；其余渲染点下次自然重绘读到回填值）。
+// 守卫：按 songCustomCoverKey 去重，避免书架/队列批量渲染时重复发请求或重绘风暴。
+// 注意：本文件在 index-loader 的 try 块内，fetchLxCoverUrl/lxLyricSourceForSong 定义在 06-lyrics 模块，
+// 运行时（播放态）必定已加载；加载期若尚未就绪，下面的 typeof 守卫会安全跳过借图，不报错。
+var _lxCoverInflight = Object.create(null);
+var _lxCoverResolved = Object.create(null);
+var _lxCoverRefreshHooks = [];
+
+function registerLxCoverRefreshHook(fn) {
+  if (typeof fn === 'function' && _lxCoverRefreshHooks.indexOf(fn) < 0) _lxCoverRefreshHooks.push(fn);
+}
+
+function triggerLxCoverRefresh(song) {
+  // 封面异步回填后，当前播放曲的全部封面渲染点都要立即重绘：
+  // ① 悬浮 now-playing 条缩略图 (#thumb-cover)；② 底部导航「专辑详情」容器 (#control-cover)；
+  // ③ now-playing 主背景 (WebGL 涟漪封面)。任一渲染点缺省（空串）都会回退到占位/留白，
+  // 与专辑详情弹窗（额外从专辑 API 拉真实封面）表现不一致，所以这里统一刷新。
+  try {
+    if (typeof currentCoverSong === 'function') {
+      var cur = currentCoverSong();
+      if (cur && song === cur) {
+        var src = (typeof songCoverSrc === 'function') ? songCoverSrc(song, 400) : '';
+        // ① 缩略图
+        var thumbEl = document.getElementById && document.getElementById('thumb-cover');
+        if (thumbEl) {
+          if (src) thumbEl.src = src;
+          else if (thumbEl.removeAttribute) thumbEl.removeAttribute('src');
+        }
+        // ② 底部导航「专辑详情」容器
+        if (typeof setControlCoverSrc === 'function') {
+          try { setControlCoverSrc(src); } catch (_) {}
+        }
+        // ③ now-playing 主背景（WebGL 涟漪封面）：用回填后的真实封面重绘纹理
+        if (src && typeof loadCoverFromUrl === 'function') {
+          var tk = (typeof trackSwitchToken !== 'undefined') ? trackSwitchToken : undefined;
+          try { loadCoverFromUrl(src, { deferHeavy: true, noCoverTransition: true, trackToken: tk }); } catch (_) {}
+        }
+      }
+    }
+  } catch (_) {}
+  for (var i = 0; i < _lxCoverRefreshHooks.length; i++) {
+    try { _lxCoverRefreshHooks[i](song); } catch (_) {}
+  }
+}
+
+// 借图入口：同步调用、异步回填。必须在 songCoverSrc 判定无 cover 后调用，且本函数体内不再递归
+// 调用 songCoverSrc，避免重入风暴（回填 song.cover 后 songCoverSrc 会走 cover 分支直接返回）。
+// 三级兜底：直接取（含跨源借）→ 搜索补齐（歌名+歌手在已启用 LX 源聚合搜索）。
+// 本地曲放行口径（主人 11-08 裁定「拉源补齐适配本地」）：只有**当前播放曲**才联网补——
+// songCoverSrc 会在书架/队列/Folia 列表批量渲染时被逐曲调用，若本地曲全放行，
+// 一次列表渲染就是一次搜索风暴；收窄到当前曲后，懒补时机=播到哪补到哪，
+// 批量补齐走视觉控制台的串行引擎（15-metadata-backfill.js），不经过这里。
+function metaBackfillIsCurrentLocalSong(song) {
+  try {
+    if (!song) return false;
+    if (typeof window !== 'undefined' && window.currentLocalSong === song) return true;
+    var queue = (typeof window !== 'undefined' && window.playQueue) || [];
+    var idx = typeof window !== 'undefined' ? window.currentIdx : -1;
+    if (Array.isArray(queue) && typeof idx === 'number' && idx >= 0 && queue[idx] === song) return true;
+  } catch (_e) { /* 非播放态一律视为非当前 */ }
+  return false;
+}
+
+// 已知 pic action 恒返空的 LX 源（00-lyrics-fetch-parse.js:163 明载；服务端 lx-source-host.js
+// getPic 对这些源仍会串行遍历其它源，整轮空转）。青听等「只取链」音源不在表内，保留借图路径。
+var LX_COVER_PIC_EMPTY_SOURCES = { wy: 1, tx: 1, kw: 1, kg: 1, mg: 1 };
+
+function maybeFetchLxCover(song) {
+  if (!song || typeof song !== 'object') return;
+  var key = songCustomCoverKey(song);
+  if (!key) return;
+  if (_lxCoverResolved[key] !== undefined) return; // 已借到(非空)或借取失败(空)，不再重试
+  if (_lxCoverInflight[key]) return;               // 正在借，避免重复请求
+  var isLocalSong = song.type === 'local' || song.source === 'local' || song.localUrl || song.localKey;
+  if (isLocalSong && !metaBackfillIsCurrentLocalSong(song)) { _lxCoverResolved[key] = ''; return; }
+  _lxCoverInflight[key] = true;
+  // 主人 2026-11-14「封面延迟」：对 pic 恒返空的源跳过第一阶段，直接进搜索补齐，
+  // 把串行 T1+T2 压成 T2；青听等只取链音源仍走 fetchLxCoverUrl 跨源借图。
+  var coverSource = String(song.source || song.provider || '').toLowerCase();
+  var skipDirectPic = !!LX_COVER_PIC_EMPTY_SOURCES[coverSource];
+  Promise.resolve(!skipDirectPic && typeof fetchLxCoverUrl === 'function' ? fetchLxCoverUrl(song) : null)
+    .then(function (url) {
+      if (url) return url;
+      // 直接取不到（无映射源 / 空）→ 搜索补齐封面
+      return typeof fetchLxCoverViaSearch === 'function' ? fetchLxCoverViaSearch(song) : null;
+    })
+    .then(function (url) {
+      _lxCoverInflight[key] = false;
+      _lxCoverResolved[key] = url || '';
+      if (url) {
+        song.cover = url;                  // 回填，后续同步 songCoverSrc 命中
+        triggerLxCoverRefresh(song);
+        // 本地曲借图命中 → 落 SQLite（owner=15-metadata-backfill.js），重启后不必再联网
+        if (isLocalSong && typeof window !== 'undefined' && window.stellaMetaBackfill
+          && typeof window.stellaMetaBackfill.persistLocalCover === 'function') {
+          window.stellaMetaBackfill.persistLocalCover(song, url);
+        }
+      }
+    }).catch(function () {
+      _lxCoverInflight[key] = false;
+      _lxCoverResolved[key] = '';
+    });
+}
+
 function songCoverSrc(song, size) {
   var custom = getCustomCoverForSong(song);
   if (custom) return custom;
-  return song && song.cover ? coverUrlWithSize(song.cover, size) : '';
+  if (song && song.cover) return coverUrlWithSize(song.cover, size);
+  // 本地曲库引擎态 song 把内嵌封面放在 localCoverDataUrl（不是 cover）。播放队列恢复、
+  // 快照回填等路径可能直接把引擎态对象送进渲染；本地歌又被排除联网借图，若不认这个字段
+  // 就会永远落到灰色占位。这里做 O(1) 字段回退，覆盖所有渲染点（弹窗/缩略图/主背景）。
+  if (song && song.localCoverDataUrl) return coverUrlWithSize(song.localCoverDataUrl, size);
+  // 无封面 → 跨源借图（青听等只取链音源在此补封面），回填后由渲染点重绘
+  if (song && typeof song === 'object') maybeFetchLxCover(song);
+  return '';
 }
 
 /**
