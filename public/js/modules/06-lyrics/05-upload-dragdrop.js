@@ -228,6 +228,13 @@ async function restorePersistedLocalLibrary() {
     try {
       tracks = (getLocalLibraryTracks() || []).map(function (song) {
         var copy = hydrateCustomCover(Object.assign({}, song));
+        // 引擎态 song 的封面/歌词字段是 localCoverDataUrl / localLyricText，而播放态只认
+        // song.cover（songCoverSrc）与 song.lyric（applyLocalTrackLyricOnDemand），且本地歌被
+        // maybeFetchLxCover 明确排除联网补图。这里是「引擎态 → 播放态」的唯一装配点：
+        // 不补齐这两个字段，重启恢复的队列会永远灰封面、空歌词（资料库专辑弹窗却正常，
+        // 因为它读的是 seam track 的 cover）。
+        if (!copy.cover) copy.cover = String((song && song.localCoverDataUrl) || '');
+        if (!copy.lyric) copy.lyric = String((song && (song.lyric || song.localLyricText)) || '');
         copy.localMissing = false;
         return copy;
       }).filter(function (song) { return song && song.localUrl && song.localKey; });

@@ -156,6 +156,90 @@ function runStellaflixArtistWarmNow() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 封面/歌词拉源补齐面板（主人 11-08 裁定：懒补 + 全库批补，入口=视觉控制台）
+// 与上面「联网补全」同一套暴露口径：执行体在 06-lyrics/15-metadata-backfill.js
+// （window.stellaMetaBackfill），本模块只管面板三颗钮和进度文案，不复制任何抓取逻辑。
+// ---------------------------------------------------------------------------
+
+function stellaflixMetaBackfillApi() {
+  var api = typeof window !== 'undefined' ? window.stellaMetaBackfill : null;
+  return api && typeof api.scanGaps === 'function' ? api : null;
+}
+
+function metaBackfillScanText(gaps) {
+  if (!gaps) return '—';
+  return gaps.noCover + ' 缺封面 / ' + gaps.noLyric + ' 缺歌词（共 ' + gaps.total + ' 首'
+    + (gaps.unsearchable ? '，' + gaps.unsearchable + ' 首无歌名搜不了' : '') + '）';
+}
+
+function metaBackfillSetBusy(busy) {
+  var scanBtn = document.getElementById('meta-backfill-scan-btn');
+  var runBtn = document.getElementById('meta-backfill-run-btn');
+  var stopBtn = document.getElementById('meta-backfill-stop-btn');
+  if (scanBtn) scanBtn.disabled = busy;
+  if (runBtn) runBtn.disabled = busy;
+  if (stopBtn) stopBtn.hidden = !busy;
+}
+
+/** 「探测缺失」：统计全库缺封面/缺歌词的曲目数（纯探针，不发网络）。 */
+function scanStellaflixMetaGaps() {
+  var api = stellaflixMetaBackfillApi();
+  var scanNode = document.getElementById('meta-backfill-scan');
+  if (!api) { if (scanNode) scanNode.textContent = '不可用'; return; }
+  if (scanNode) scanNode.textContent = '统计中…';
+  var result;
+  try { result = api.scanGaps(); } catch (_e) { result = null; }
+  if (result && typeof result.then === 'function') {
+    result.then(function (gaps) {
+      var node = document.getElementById('meta-backfill-scan');
+      if (node) node.textContent = metaBackfillScanText(gaps);
+    });
+  } else {
+    if (scanNode) scanNode.textContent = metaBackfillScanText(result);
+  }
+}
+
+/** 「开始补齐」：串行批补（引擎侧节流+可停），进度实时写回面板。 */
+function runStellaflixMetaBackfill() {
+  var api = stellaflixMetaBackfillApi();
+  var progressNode = document.getElementById('meta-backfill-progress');
+  if (!api || typeof api.runBatch !== 'function') {
+    if (progressNode) progressNode.textContent = '补齐引擎不可用';
+    return;
+  }
+  metaBackfillSetBusy(true);
+  var done = function (res) {
+    metaBackfillSetBusy(false);
+    var node = document.getElementById('meta-backfill-progress');
+    if (!node) return;
+    if (!res || res.ok === false) { node.textContent = '补齐未启动' + (res && res.error ? '（' + res.error + '）' : ''); return; }
+    var prefix = res.stopped ? '已停止：' : '完成：';
+    node.textContent = prefix + '处理 ' + res.done + ' 首，补到封面 ' + res.cover + '、歌词 ' + res.lyric
+      + (res.failed ? '，' + res.failed + ' 首没搜到（留白不错配）' : '，无缺失残留');
+    scanStellaflixMetaGaps(); // 完成后顺手刷新缺失统计
+  };
+  var progress = function (p) {
+    var node = document.getElementById('meta-backfill-progress');
+    if (!node || !p) return;
+    node.textContent = '补齐中 ' + p.done + '/' + p.total + (p.current ? ' · 当前：' + p.current : '')
+      + '（已补封面 ' + p.cover + '、歌词 ' + p.lyric + '）';
+  };
+  var result = api.runBatch({ onProgress: progress });
+  if (result && typeof result.then === 'function') result.then(done, function () { done(null); });
+}
+
+/** 「停止」：请求中止当前批补（引擎在下一首边界停，不打断进行中的单次请求）。 */
+function stopStellaflixMetaBackfill() {
+  var api = stellaflixMetaBackfillApi();
+  if (api && typeof api.stopBatch === 'function') api.stopBatch();
+}
+
+// 内联 onclick 只认全局：块内的普通 function 靠 Annex B 泄漏不可靠，必须显式挂。
+window.scanStellaflixMetaGaps = scanStellaflixMetaGaps;
+window.runStellaflixMetaBackfill = runStellaflixMetaBackfill;
+window.stopStellaflixMetaBackfill = stopStellaflixMetaBackfill;
+
 // 内联 onclick 只认全局：块内的普通 function 靠 Annex B 泄漏不可靠，必须显式挂。
 window.toggleStellaflixArtistWarm = toggleStellaflixArtistWarm;
 window.runStellaflixArtistWarmNow = runStellaflixArtistWarmNow;
