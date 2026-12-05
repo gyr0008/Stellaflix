@@ -28,6 +28,7 @@
   var overlay = null, videoEl = null, controls = null, fileInput = null;
   var playBtn = null, speedBtn = null, qualityBtn = null, fillEl = null, timeEl = null;
   var currentId = null, currentUrl = null;
+  var _activeBlobUrl = null;          // openFile 创建的 blob: 对象 URL，换源/退出时释放
   var embedFrame = null, embedCloseBtn = null; // 第三方解析器 iframe 嵌入态
   var playNextFn = null, modeBtn = null;            // 连播：下一集回调 / 模式按钮
   var _loadingToastCleared = false;             // 播放初始化 loading toast 是否已成功关闭
@@ -615,6 +616,24 @@
   }
   function getRoadFromIndex() { return roadFromIndex; }
 
+  // ---- 旧媒体清理（换源 / 退出共用）----
+  // 切换播放源时暂停并清空当前 <video> 的 src，停止后台缓冲与发声（否则双音轨），
+  // 同时释放本进程 openFile 创建的 blob: 对象 URL。调用点均在同一同步任务内完成，
+  // 清空 src 与新 src 赋值之间不会产生可见黑帧；embed 路径随后即隐藏原生 video。
+  function releaseActiveMedia() {
+    if (videoEl) {
+      try { videoEl.pause(); } catch (e) {}
+      try { videoEl.removeAttribute('src'); } catch (e) {}
+      try { videoEl.src = ''; } catch (e) {}
+      try { videoEl.load(); } catch (e) {}
+    }
+    if (_activeBlobUrl && String(_activeBlobUrl).indexOf('blob:') === 0 &&
+        typeof URL !== 'undefined' && URL.revokeObjectURL) {
+      try { URL.revokeObjectURL(_activeBlobUrl); } catch (e) {}
+    }
+    _activeBlobUrl = null;
+  }
+
   function openFile(file) {
     if (!file) return false;
     playbackSeq++; // 新会话：使任何在途异步挂载失效
@@ -631,7 +650,9 @@
       url = file.path || file.name || '';
     }
     if (!url) return false;
+    releaseActiveMedia();
     currentUrl = url;
+    _activeBlobUrl = (typeof url === 'string' && url.indexOf('blob:') === 0) ? url : null;
     videoEl.src = url;
     restoreProgress();
     var sp = getSettings().speed;
@@ -710,6 +731,9 @@
     playbackSeq++; // 新会话：使任何在途异步挂载失效
     console.log('[SFV-FREEZE] M1 prepareForPlay entry id=' + id);
     ensureOverlay();
+    // 换源清理：暂停并清空上一会话的媒体（含 blob: URL），避免旧媒体继续缓冲/发声。
+    // 本函数是 openUrl / HLS / FLV / 分享页探测的公共准备入口，故在此统一收口。
+    releaseActiveMedia();
     // ==== Fix: 每次播放前强制清理 SR 激活留下的隐藏类/画布，防止上次崩溃/未正确关闭导致
     // video 元素永久 opacity:0 或残余 canvas display:block 盖在 video 上造成纯黑屏。
     (function _clearStaleSrState() {
@@ -809,24 +833,14 @@
     if (SFV.playerRoadEpisode && typeof SFV.playerRoadEpisode.close === 'function') {
       try { SFV.playerRoadEpisode.close(); } catch (e) {}
     }
-    if (videoEl) { try { videoEl.pause(); } catch (e) {} }
     // 通知 source-adapter 销毁可能存活的 hls.js / flv.js 实例（先停 MSE/IO，避免继续下载分片）
     if (SFV.source && typeof SFV.source.onPlayerClose === 'function') {
       try { SFV.source.onPlayerClose(); } catch (e) {}
     }
-    // 彻底中止 <video> 媒体加载：清空 src 并 load()。否则退出后视频仍在后台缓冲，
-    // 数据就绪后会自行起播，导致"有声音无画面"的 bug（overlay 已隐藏，画面不可见）。
-    if (videoEl) {
-      try {
-        videoEl.removeAttribute('src');
-        try { videoEl.src = ''; } catch (e2) {} // 兜底清空内部资源引用
-        videoEl.load();
-      } catch (e) {}
-    }
+    // 暂停并彻底中止 <video> 媒体加载（清 src + load），同时释放 blob: 对象 URL。
+    // 否则退出后视频仍在后台缓冲，数据就绪后会自行起播，导致"有声音无画面"的 bug。
+    releaseActiveMedia();
     overlay.classList.remove('sfv-show');
-    if (currentUrl && currentUrl.indexOf('blob:') === 0 && typeof URL !== 'undefined' && URL.revokeObjectURL) {
-      try { URL.revokeObjectURL(currentUrl); } catch (e) {}
-    }
     currentUrl = null;
     currentId = null;
     // 关闭播放器 ≠ 切换空间（铁律：只有影视/音乐空间按钮能切换空间）
@@ -862,6 +876,9 @@
     opts = opts || {};
     ensureOverlay();
     clearEmbed();
+    // 从原生播放切入 embed：先暂停并清空旧媒体，避免解析器 iframe 与 <video> 双音轨、
+    // 以及旧媒体在后台继续缓冲。清理在同一同步任务内完成，随后即隐藏原生 video，不产生黑屏闪烁。
+    releaseActiveMedia();
     playNextFn = null; // iframe 内播放无 ended 事件，无法连播
     currentId = opts.id || ('embed:' + url);
 
