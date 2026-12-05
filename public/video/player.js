@@ -29,6 +29,8 @@
   var playBtn = null, speedBtn = null, qualityBtn = null, fillEl = null, timeEl = null;
   var currentId = null, currentUrl = null;
   var _activeBlobUrl = null;          // openFile 创建的 blob: 对象 URL，换源/退出时释放
+  var _lastRevokedBlobUrl = null;     // 去重：避免同一 blob URL 被 revokeObjectURL 调用两次
+  var _suppressPauseSave = false;     // 程序化清理暂停令牌：异步 pause 事件到达时跳过进度保存/海报缓存
   var embedFrame = null, embedCloseBtn = null; // 第三方解析器 iframe 嵌入态
   var playNextFn = null, modeBtn = null;            // 连播：下一集回调 / 模式按钮
   var _loadingToastCleared = false;             // 播放初始化 loading toast 是否已成功关闭
@@ -327,13 +329,19 @@
       _lastTickTs = Date.now();
     });
     videoEl.addEventListener('pause', function () {
-      setPlayIcon(false);
+      setPlayIcon(false); // 图标照常更新，与是否抑制保存无关
       if (_isPlaying) {
         _watchedSeconds += (Date.now() - _lastTickTs) / 1000;
         _isPlaying = false;
       }
-      saveProgress();
-      checkPosterAutoCache();
+      // 消费程序化清理令牌：仅跳过本次自动暂停的进度/海报写入；
+      // 用户主动暂停时令牌为 false，保存行为完全不变。
+      var suppressSave = _suppressPauseSave;
+      _suppressPauseSave = false;
+      if (!suppressSave) {
+        saveProgress();
+        checkPosterAutoCache();
+      }
     });
     videoEl.addEventListener('ended', onMediaEnded);
     // ==== Fix: MediaError 监听器原来只 console.warn，用户完全不知道哪里错了。
@@ -620,17 +628,30 @@
   // 切换播放源时暂停并清空当前 <video> 的 src，停止后台缓冲与发声（否则双音轨），
   // 同时释放本进程 openFile 创建的 blob: 对象 URL。调用点均在同一同步任务内完成，
   // 清空 src 与新 src 赋值之间不会产生可见黑帧；embed 路径随后即隐藏原生 video。
+  // 释放 blob: 对象 URL。只处理本进程自产/自持的 URL（openFile 注册的 _activeBlobUrl），
+  // 并对重复调用去重；close() 另有 currentUrl 兜底，防止未来外部注入的 blob: 直链漏释放。
+  function revokeBlobUrl(url) {
+    if (!url || String(url).indexOf('blob:') !== 0 ||
+        typeof URL === 'undefined' || !URL.revokeObjectURL) return;
+    if (_lastRevokedBlobUrl === url) return;
+    _lastRevokedBlobUrl = url;
+    try { URL.revokeObjectURL(url); } catch (e) {}
+  }
+
   function releaseActiveMedia() {
     if (videoEl) {
-      try { videoEl.pause(); } catch (e) {}
+      try {
+        // Chromium 的 pause() 会派发异步 media task：事件到达时 currentId/currentMeta
+        // 可能已指向新片。置一次性令牌让 pause 处理器跳过 saveProgress/checkPosterAutoCache，
+        // 避免把新片进度写成 0 / 误缓存海报；正常用户暂停不受影响（此时令牌为 false）。
+        if (!videoEl.paused) _suppressPauseSave = true;
+        videoEl.pause();
+      } catch (e) { _suppressPauseSave = false; }
       try { videoEl.removeAttribute('src'); } catch (e) {}
       try { videoEl.src = ''; } catch (e) {}
       try { videoEl.load(); } catch (e) {}
     }
-    if (_activeBlobUrl && String(_activeBlobUrl).indexOf('blob:') === 0 &&
-        typeof URL !== 'undefined' && URL.revokeObjectURL) {
-      try { URL.revokeObjectURL(_activeBlobUrl); } catch (e) {}
-    }
+    if (_activeBlobUrl) revokeBlobUrl(_activeBlobUrl);
     _activeBlobUrl = null;
   }
 
@@ -841,6 +862,9 @@
     // 否则退出后视频仍在后台缓冲，数据就绪后会自行起播，导致"有声音无画面"的 bug。
     releaseActiveMedia();
     overlay.classList.remove('sfv-show');
+    // 兜底释放任何残留的 blob: currentUrl（openFile 自产 URL 已在 release 中处理，
+    // revokeBlobUrl 会去重；此分支主要防未来 openUrl('blob:...') 等外部注入漏释放）。
+    if (currentUrl) revokeBlobUrl(currentUrl);
     currentUrl = null;
     currentId = null;
     // 关闭播放器 ≠ 切换空间（铁律：只有影视/音乐空间按钮能切换空间）

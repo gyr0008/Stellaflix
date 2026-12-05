@@ -236,7 +236,9 @@
               s.container = host;
             } catch (e) {}
           }
-          if (global.window && global.window.addEventListener) {
+          // 注册前确认本会话仍是当前会话：createOverlay 期间用户可能已关闭播放器，
+          // 此时 close() 已执行且 session=null，再注册就会留下无人移除的残留监听。
+          if (global.window && global.window.addEventListener && session === s) {
             // 监听函数必须先落地再注册：否则 addEventListener 用的是匿名函数，
             // close() 里 removeEventListener 只能移除另一个引用，导致每次起播泄漏一个监听。
             s._onResize = function () { syncBounds(getRect); };
