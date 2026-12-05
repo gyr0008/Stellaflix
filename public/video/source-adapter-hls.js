@@ -154,7 +154,9 @@
         if (global.console) global.console.warn('[SFV HLS] hls.js not supported, trying native fallback');
         if (opts.onError) opts.onError('hls-unsupported');
         // 回退：浏览器可能原生支持 HLS（Safari）
-        return tryNativeFallback(videoEl, playUrl, opts);
+        // Batch 3：必须带上 {seq}，否则 tryNativeFallback 的失效守卫被跳过，
+        // 退出/换片后仍会起播。
+        return tryNativeFallback(videoEl, playUrl, Object.assign({}, opts, { seq: seq }));
       }
       if (activeHls) { try { activeHls.destroy(); } catch (e) {} activeHls = null; }
 

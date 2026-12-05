@@ -383,6 +383,12 @@
 
   function probeSharePageAndOpen(r, pid) {
     var probeUrl = r.playUrl; // 跨域时 resolve() 已包装为 /api/proxy，同源直读
+    // Batch 3：起播会话序号。探测最长 8s，期间用户退出播放器或切换片源都会递增
+    // playbackSeq；此时才回来的旧结果必须整段丢弃，不得再点亮播放器/起播。
+    var seq = (SFV.player && SFV.player.getPlaybackSeq) ? SFV.player.getPlaybackSeq() : null;
+    function stale() {
+      return typeof seq === 'number' && SFV.player && SFV.player.isStaleSeq && SFV.player.isStaleSeq(seq);
+    }
     var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     var timer = null, timedOut = false;
     return new Promise(function (resolveP) {
@@ -409,6 +415,9 @@
         if (!timedOut) resolveP(null);
       });
     }).then(function (streamUrl) {
+      // 退出/换片竞态：本次探测已失效，直接放弃（仍返回 Promise，编排器视为已接管，
+      // 不会回退成 openUrl 直喂分享页 HTML）。
+      if (stale()) return false;
       if (!streamUrl) {
         return SFV.player.openUrl(r.playUrl, { id: pid, title: r.title });
       }

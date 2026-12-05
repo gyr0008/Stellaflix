@@ -44,6 +44,9 @@
   // currentKey 仅在「真正起播成功」后写入；切换失败必须回滚，避免高亮跑到失败源。
   var playbackSession = null; // { view, candidates, currentKey, switching }
   var switchSeq = 0; // 切换令牌：失败/过期回调不得改写 currentKey
+  // 首次选源令牌：连点候选时，先发的慢解析回调不得覆盖后一次选择（Batch 3 竞态守卫）。
+  // 每次 playCandidate 自增，回调按代次丢弃；语义对齐 switchSeq/searchToken。
+  var pickSeq = 0;
 
   function beginPlaybackSession(view, candidates, currentKey) {
     playbackSession = {
@@ -617,6 +620,9 @@
    */
   function playCandidate(c, view, sections) {
     if (!c) return;
+    // Batch 3：本会话令牌。连点 A/B 时只有最后一次选择的回调可继续起播，
+    // 先发的慢请求（CMS/Kazumi）回来时若已过期则整段丢弃。
+    var myPick = ++pickSeq;
     // 首次选源：建立会话。currentKey 用唯一 id，避免同源多命中一起高亮。
     if (!playbackSession || playbackSession.view !== view) {
       beginPlaybackSession(view, [c], candKeyOf(c));
@@ -628,6 +634,7 @@
       toast('正在解析 Kazumi 源…');
       if (!SFV.kazumi || !SFV.kazumi.getChapters) { toast('Kazumi 不可用'); return; }
       SFV.kazumi.getChapters(ref.ruleName, ref.src).then(function (res) {
+        if (myPick !== pickSeq) return; // 已被更新的选择取代，丢弃
         var plays = (res && res.plays) || [];
         var chosen = plays[0];
         var episodes = (chosen && chosen.episodes) || [];
@@ -645,12 +652,13 @@
         var ep0 = pickEpisode(episodes);
         if (episodes.length === 1 && plays.length === 1) doPlayEpisode(v2, ep0, plays[0]);
         else SFV.online.playEpisode(v2, ep0, plays[0], { plays: plays, fromIndex: 0 });
-      }).catch(function (e) { toast('Kazumi 解析失败：' + (e && e.message ? e.message : '')); });
+      }).catch(function (e) { if (myPick !== pickSeq) return; toast('Kazumi 解析失败：' + (e && e.message ? e.message : '')); });
     } else {
       var v = c._ref;
       toast('正在获取播放地址…');
       if (!SFV.sources || !SFV.sources.detail) { toast('CMS 不可用'); return; }
       SFV.sources.detail(v.sourceId, v.vodId).then(function (res) {
+        if (myPick !== pickSeq) return; // 已被更新的选择取代，丢弃
         if (!res || !res.ok || !res.plays || !res.plays.length) { toast('该源无播放地址'); return; }
         var v2 = {
           key: (v.sourceId || '?') + ':' + (v.vodId || ''),
@@ -666,7 +674,7 @@
         var mainEp = pickEpisode(play0.episodes);
         if (play0.episodes.length === 1 && res.plays.length === 1) doPlayEpisode(v2, mainEp, play0);
         else SFV.online.playEpisode(v2, mainEp, play0, { plays: res.plays, fromIndex: 0 });
-      }).catch(function (e) { toast('获取播放地址失败：' + (e && e.message ? e.message : '')); });
+      }).catch(function (e) { if (myPick !== pickSeq) return; toast('获取播放地址失败：' + (e && e.message ? e.message : '')); });
     }
   }
 
