@@ -222,3 +222,9 @@ test('Batch1：jobObject.assign 返回失败对象时只告警，不阻断起播
   const r = await mpv.createOverlay({ url: 'D:/dl/e.mkv', title: 'e.mkv', x: 0, y: 0, width: 640, height: 360 });
   assert.strictEqual(r.ok, true, 'assign 失败应被吞掉并记日志，overlay 照常创建');
 });
+
+test('Batch1：jobObject.assign reject 时被 catch 吞掉，无未处理拒绝且起播不受影响', async () => {
+  const { mpv } = loadMpv({ jobObject: { assign: () => Promise.reject(new Error('host down')) } });
+  const r = await mpv.createOverlay({ url: 'D:/dl/f.mkv', title: 'f.mkv', x: 0, y: 0, width: 640, height: 360 });
+  assert.strictEqual(r.ok, true, 'assign reject 应被 catch 记录，overlay 照常创建');
+});

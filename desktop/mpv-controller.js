@@ -208,8 +208,9 @@ function createPlayer(opts) {
       };
       _handles.set(id, handle);
       // Job Object 兜底：spawn 成功即纳入 KILL_ON_JOB_CLOSE 托管；失败只告警，不阻断播放。
-      // jobObject 不可用（非 Windows / 模块加载异常 / 测试沙盒 require 返回空对象）时跳过并记录，
-      // 不得裸调 assign：否则 TypeError 会沿 new Promise 执行体上抛，令整个起播失败。
+      // 顶层 require 若抛错会在本守卫之前中断模块加载（属部署缺文件问题，不在守卫职责内）；
+      // 本守卫覆盖「模块在、但未导出 assign」——测试沙盒 require 兜底返回 {}、模块被 stub/降级等。
+      // 此时跳过并记录，不得裸调 assign：TypeError 会沿 new Promise 执行体上抛，拖垮整个起播。
       if (proc.pid) {
         if (typeof (jobObject && jobObject.assign) !== 'function') {
           _log('job object unavailable pid=' + proc.pid);
