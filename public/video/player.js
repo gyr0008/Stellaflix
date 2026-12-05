@@ -288,6 +288,10 @@
       updateTime();
       applyPendingResume();
     });
+    // durationchange：MSE/HLS 在 VOD 首帧 loadedmetadata 时 duration 可能仍为
+    // Infinity/NaN，续播落点会一直等不到元数据；该事件兜底再尝试一次。
+    // 监听随播放器生命周期常驻（非逐会话注册），_resumeApplied 幂等，不会重复 seek。
+    videoEl.addEventListener('durationchange', applyPendingResume);
     // ==== Fix: loadeddata（首帧解码完成）立即替换 loading toast，
     // 解决 detail-source.js / play-orchestrator 非 Kazumi 路径下 loading toast 永久不消失的问题。
     videoEl.addEventListener('loadeddata', function () {

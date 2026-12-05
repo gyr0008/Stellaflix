@@ -74,7 +74,8 @@ function buildEnv(opts) {
     media.dur = 600;
     video.dispatchEvent(new win.Event('loadedmetadata'));
   };
-  return { win, dom, video, media, store, fireMetadata, SFV: win.StellaflixVideo };
+  const fireRaw = (name) => video.dispatchEvent(new win.Event(name));
+  return { win, dom, video, media, store, fireMetadata, fireRaw, SFV: win.StellaflixVideo };
 }
 
 // ---------------------------------------------------------------- 直链 openUrl
@@ -153,6 +154,55 @@ test('HLS 路径（source.open → prepareForPlay）：prepareForPlay 不提前�
 });
 
 // ---------------------------------------------------------------- 边界与失效守卫
+
+test('durationchange 兜底：loadedmetadata 时 duration 仍非有限，随后 duration 变化再落点', () => {
+  const env = buildEnv({ defaultProgress: { position: 42, duration: 600 } });
+  try {
+    env.SFV.player.openUrl('https://cdn.example.com/hls.mp4', { id: 'mse', title: 'MSE 片' });
+
+    // MSE/HLS 首帧：metadata 已到但 duration 仍是 NaN（直播/清单未给时长）
+    env.fireRaw('loadedmetadata');
+    assert.equal(env.media.seeks, 0, 'duration 未知时不得落点');
+
+    env.fireRaw('durationchange'); // duration 依旧未知：仍不落点
+    assert.equal(env.media.seeks, 0, 'duration 仍非有限时不得落点');
+
+    env.media.dur = 600;
+    env.fireRaw('durationchange'); // 时长就绪：兜底落点
+    assert.equal(env.media.cur, 42, 'durationchange 应兜底完成续播');
+    assert.equal(env.media.seeks, 1, '兜底只应 seek 一次');
+
+    env.fireRaw('durationchange'); // 幂等：不重复 seek
+    assert.equal(env.media.seeks, 1, '重复 durationchange 不得重复 seek');
+  } finally {
+    env.dom.window.close();
+  }
+});
+
+test('close() 失效守卫：退出后旧会话登记不得生效，且不影响下一次起播', () => {
+  const env = buildEnv({
+    progressByKey: { a: { position: 11, duration: 600 }, b: { position: 22, duration: 600 } },
+    defaultProgress: null,
+  });
+  try {
+    env.SFV.player.openUrl('https://cdn.example.com/a.mp4', { id: 'a', title: 'A' });
+    assert.equal(env.media.seeks, 0, '首次起播尚未到元数据阶段');
+
+    env.SFV.player.close(); // playbackSeq++，旧登记失效
+    env.fireMetadata();
+    env.fireRaw('durationchange');
+    assert.equal(env.media.seeks, 0, 'close() 之后旧会话的待跳位置不得生效');
+    assert.equal(env.media.cur, 0, 'close() 之后不得出现残留 seek');
+
+    // close() 不应污染新会话：按新进度键正常续播
+    env.SFV.player.openUrl('https://cdn.example.com/b.mp4', { id: 'b', title: 'B' });
+    env.fireMetadata();
+    assert.equal(env.media.cur, 22, 'close() 后的新会话应按自身进度键续播');
+    assert.equal(env.media.seeks, 1, '新会话只应 seek 一次');
+  } finally {
+    env.dom.window.close();
+  }
+});
 
 test('已看完（position >= duration）：不 seek，从头播放（保持旧语义）', () => {
   const env = buildEnv({ defaultProgress: { position: 600, duration: 600 } });
