@@ -383,6 +383,20 @@
   }
 
   /**
+   * 起播目标的协议门闸（Batch 8 上移）。
+   * 仅放行 http(s)：data:/javascript:/blob:/自定义协议等浏览器与 mpv 都放不了，
+   * 编排器 doPlay 入口据此拒绝，避免经 source.open→false→player.openUrl 兜底
+   * 把坏地址喂给播放器（特殊协议 ftp/magnet/thunder/ws 由编排器先转 BT 队列）。
+   * 协议相对（//host/...）与根相对（/path/...）放行：无 scheme，resolve() 会按当前页补全。
+   */
+  function isSupportedPlayUrl(u) {
+    var s = String(u == null ? '' : u).trim();
+    if (!s) return false;
+    if (s.charAt(0) === '/') return true;
+    return /^https?:\/\//i.test(s);
+  }
+
+  /**
    * 从 URL 提取域名用于展示（不含敏感路径和参数）。
    */
   function _extractDomain(url) {
@@ -422,6 +436,7 @@
     urlSummary: urlSummary,
     sanitizeHlsUrl: sanitizeHlsUrl,
     looksLikeRealM3u8: looksLikeRealM3u8,
+    isSupportedPlayUrl: isSupportedPlayUrl,
     _extractDomain: _extractDomain,
     isHlsUrl: isHlsUrl,
     isFlvUrl: isFlvUrl,

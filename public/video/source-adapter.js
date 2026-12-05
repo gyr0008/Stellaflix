@@ -424,6 +424,13 @@
       // 不会回退成 openUrl 直喂分享页 HTML）。
       if (stale()) return false;
       if (!streamUrl) {
+        // Batch 8：8s 超时/中断说明内容类型未知，不得把原分享页（可能是 HTML）直喂播放器
+        // （N2「HTML 不入播放器」）。非 HTML 的真实流仍按原直链回落（见上）。
+        if (timedOut) {
+          if (global.console) global.console.warn('[SFV source] 分享页探测超时，放弃起播');
+          if (SFV.online && SFV.online.toast) SFV.online.toast('分享页探测超时，已停止起播');
+          return false;
+        }
         return SFV.player.openUrl(r.playUrl, { id: pid, title: r.title });
       }
       if (global.console) global.console.log('[SFV source] 分享页再解析: ' + urlSummary(r.rawUrl) + ' -> ' + urlSummary(streamUrl));

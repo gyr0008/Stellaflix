@@ -47,6 +47,9 @@
   // 首次选源令牌：连点候选时，先发的慢解析回调不得覆盖后一次选择（Batch 3 竞态守卫）。
   // 每次 playCandidate 自增，回调按代次丢弃；语义对齐 switchSeq/searchToken。
   var pickSeq = 0;
+  // 播放意图代次：任何新的选源/切换/回退/续播意图都自增，仍在途的旧意图回调
+  // 按代次整段丢弃（Batch 8 统一收口 Batch 3 遗留的「旧选择迟到起播」竞态）。
+  var playIntentSeq = 0;
 
   function beginPlaybackSession(view, candidates, currentKey) {
     playbackSession = {
@@ -70,6 +73,25 @@
     if (playbackSession) playbackSession.currentKey = currentKey || null;
   }
   function clearPlaybackSession() { playbackSession = null; }
+
+  /**
+   * 武装一次「待确认的热切换」：currentKey 不提前写入，起播成功由 confirmPlaybackSwitch
+   * 提交；失败/过期由 _switchFail 回滚到 prevKey。isStale() 为真时不得回滚新状态。
+   * failMsg 为该路径的默认提示（调用方可传更具体的 msg 覆盖）。
+   */
+  function armPlaybackSwitch(key, prevKey, isStale, failMsg) {
+    if (!playbackSession) return;
+    playbackSession._switchConfirmKey = key || null;
+    playbackSession._switchFail = function (msg) {
+      if (isStale && isStale()) return;
+      if (playbackSession) {
+        playbackSession.currentKey = (prevKey != null) ? prevKey : null;
+        playbackSession.switching = false;
+        playbackSession.switchStartedAt = 0;
+      }
+      toast(msg || failMsg || '该源无法播放，已保持原片源');
+    };
+  }
 
   /**
    * 候选唯一键：必须用 id（cms:site:vod / kz:rule:src），不能用 sourceKey。
@@ -117,12 +139,14 @@
     if (key && playbackSession.currentKey === key) return;
     var prevKey = playbackSession.currentKey;
     var mySeq = ++switchSeq;
+    var myIntent = ++playIntentSeq; // Batch 8：新意图使旧切换/选源的在途回调整段失效
     playbackSession.switching = true;
     playbackSession.switchStartedAt = Date.now(); // C1：切换开始时刻，供 isSwitchActive 过期判定
     toast('正在切换片源…');
 
+    function stale() { return mySeq !== switchSeq || myIntent !== playIntentSeq; }
     function fail(msg) {
-      if (mySeq !== switchSeq) return;
+      if (stale()) return;
       if (playbackSession) {
         playbackSession.switching = false;
         playbackSession.switchStartedAt = 0;
@@ -132,17 +156,15 @@
     }
     function armOk() {
       // 起播链路成功后由编排器回调 confirm；此处不提前改 currentKey
-      if (mySeq !== switchSeq) return;
-      playbackSession._switchConfirmSeq = mySeq;
-      playbackSession._switchConfirmKey = key;
-      playbackSession._switchFail = fail;
+      if (stale()) return;
+      armPlaybackSwitch(key, prevKey, stale, '切换片源失败，已保持原片源');
     }
 
     if (c.kind === 'kazumi') {
       var ref = c._ref || {};
       if (!SFV.kazumi || !SFV.kazumi.getChapters) { fail('Kazumi 不可用'); return; }
       SFV.kazumi.getChapters(ref.ruleName, ref.src).then(function (res) {
-        if (mySeq !== switchSeq) return;
+        if (stale()) return;
         var plays = (res && res.plays) || [];
         var chosen = plays[0];
         var episodes = (chosen && chosen.episodes) || [];
@@ -338,6 +360,7 @@
 
     // F2：开启新一轮搜索，使任何仍在途的上一轮回调失效（陈旧回调会整段丢弃）。
     searchToken++;
+    playIntentSeq++; // Batch 8：新一轮搜索也是新意图，旧选源/回退/续播在途回调失效
     genByKey = {}; // 新一轮：各源重试代次清零
     var myToken = searchToken;
 
@@ -362,7 +385,7 @@
     runState = {
       units: units, view: view, sections: sections, title: title,
       candidates: candidates, idxByKey: idxByKey,
-      pendingTotal: units.length, settledCount: 0, everHasResult: false
+      settledKeys: {}, fallbackDone: false, everHasResult: false
     };
 
     if (SFV.sourcePicker && SFV.sourcePicker.open) {
@@ -371,7 +394,9 @@
         candidates: candidates,
         groups: preGroups,   // 阶段2 流式：显式预建源 Tab（每个单元一 Tab）
         onPick: function (c) {
-          beginPlaybackSession(view, candidates, candKeyOf(c));
+          // Batch 8：首次选源不再提前写 currentKey；由 playCandidate 武装，
+          // 起播成功后经 confirmPlaybackSwitch 才落高亮，失败回滚。
+          beginPlaybackSession(view, candidates, null);
           playCandidate(c, view, sections);
         }
       });
@@ -388,7 +413,7 @@
    * @param {Object} u       源单元 { kind, key, sourceName, ref }
    * @param {string} kw      搜索关键词（初始=影片标题；重查=别名/自定义词）
    * @param {number} token   本轮搜索令牌（F2 陈旧丢弃）
-   * @param {boolean} isRetry 是否重查（重查不触发全局 settled/fallback 计数）
+   * @param {boolean} isRetry 是否重查（重查仍会让该源落账，但不重复触发整轮回退）
    */
   function queryOneUnit(u, kw, token, isRetry) {
     if (!runState) return;
@@ -490,12 +515,14 @@
       console.warn('[detail-source] 源搜索失败 ' + u.key + ':', e && e.message);
     }).then(function () {
       if (stale()) return; // F2/P1-1：陈旧回调整段丢弃，不触发回退
-      if (isRetry) return;               // 重查不计入全局 fallback 判定
-      rs.settledCount++;
-      // 全部源结束后仍未命中任何 → 回退自带源（对齐旧逻辑）
-      if (rs.settledCount >= rs.pendingTotal && !rs.everHasResult) {
-        fallbackOwnSource(rs.view, rs.sections);
-      }
+      // Batch 8：按「源」记账而非按调用次数——重试会使旧回调 stale 丢弃，
+      // 若按次数计数，pendingTotal 永远凑不齐，自带源兜底永不触发。
+      rs.settledKeys[u.key] = true;
+      if (rs.fallbackDone || rs.everHasResult) return;
+      var allSettled = rs.units.every(function (x) { return rs.settledKeys[x.key]; });
+      if (!allSettled) return;
+      rs.fallbackDone = true; // 每轮最多自动回退一次，重试不再重复触发
+      fallbackOwnSource(rs.view, rs.sections);
     });
   }
 
@@ -623,18 +650,24 @@
     // Batch 3：本会话令牌。连点 A/B 时只有最后一次选择的回调可继续起播，
     // 先发的慢请求（CMS/Kazumi）回来时若已过期则整段丢弃。
     var myPick = ++pickSeq;
-    // 首次选源：建立会话。currentKey 用唯一 id，避免同源多命中一起高亮。
+    var myIntent = ++playIntentSeq; // Batch 8：新意图使旧选择/回退/续播在途回调失效
+    function stale() { return myPick !== pickSeq || myIntent !== playIntentSeq; }
+    // Batch 8：首次选源不再提前写 currentKey（原实现解析前即写高亮，失败无法回滚）。
+    // 会话建立时 currentKey 置空；解析成功起播前才武装，由 confirmPlaybackSwitch 提交。
+    var key = candKeyOf(c);
+    var prevKey = null;
     if (!playbackSession || playbackSession.view !== view) {
-      beginPlaybackSession(view, [c], candKeyOf(c));
+      beginPlaybackSession(view, [c], null);
     } else {
-      markPlaybackSource(candKeyOf(c));
+      prevKey = playbackSession.currentKey;
     }
+    function arm() { armPlaybackSwitch(key, prevKey, stale, '该源无法播放，已保持原片源'); }
     if (c.kind === 'kazumi') {
       var ref = c._ref;
       toast('正在解析 Kazumi 源…');
       if (!SFV.kazumi || !SFV.kazumi.getChapters) { toast('Kazumi 不可用'); return; }
       SFV.kazumi.getChapters(ref.ruleName, ref.src).then(function (res) {
-        if (myPick !== pickSeq) return; // 已被更新的选择取代，丢弃
+        if (stale()) return; // 已被更新的选择取代，丢弃
         var plays = (res && res.plays) || [];
         var chosen = plays[0];
         var episodes = (chosen && chosen.episodes) || [];
@@ -650,17 +683,20 @@
         };
         // 阶段3：多线路全部传入编排器（播放器侧线路切换），不再只在详情页禁用选集
         var ep0 = pickEpisode(episodes);
+        if (!ep0 || !ep0.url) { toast('该源无可播放地址'); return; }
+        if (!SFV.online || typeof SFV.online.playEpisode !== 'function') { failPlaybackSwitch('播放模块未就绪'); return; }
+        arm();
         if (episodes.length === 1 && plays.length === 1) doPlayEpisode(v2, ep0, plays[0]);
         else SFV.online.playEpisode(v2, ep0, plays[0], { plays: plays, fromIndex: 0 });
-      }).catch(function (e) { if (myPick !== pickSeq) return; toast('Kazumi 解析失败：' + (e && e.message ? e.message : '')); });
+      }).catch(function (e) { if (stale()) return; toast('Kazumi 解析失败：' + (e && e.message ? e.message : '')); });
     } else {
       var v = c._ref;
       toast('正在获取播放地址…');
       if (!SFV.sources || !SFV.sources.detail) { toast('CMS 不可用'); return; }
       SFV.sources.detail(v.sourceId, v.vodId).then(function (res) {
-        if (myPick !== pickSeq) return; // 已被更新的选择取代，丢弃
+        if (stale()) return; // 已被更新的选择取代，丢弃
         if (!res || !res.ok || !res.plays || !res.plays.length) { toast('该源无播放地址'); return; }
-        var v2 = {
+          var v2 = {
           key: (v.sourceId || '?') + ':' + (v.vodId || ''),
           title: (view && view.title) || v.title || c.label,
           pic: (view && view.pic) || v.pic || '',
@@ -672,9 +708,12 @@
         // 阶段3：多线路全部传入编排器（播放器侧线路切换）
         // 起播集改由 pickEpisode 挑选：跳过预告片/片花，优先「正片/高清/中字」
         var mainEp = pickEpisode(play0.episodes);
+        if (!mainEp || !mainEp.url) { toast('该源无可播放地址'); return; }
+        if (!SFV.online || typeof SFV.online.playEpisode !== 'function') { failPlaybackSwitch('播放模块未就绪'); return; }
+        arm();
         if (play0.episodes.length === 1 && res.plays.length === 1) doPlayEpisode(v2, mainEp, play0);
         else SFV.online.playEpisode(v2, mainEp, play0, { plays: res.plays, fromIndex: 0 });
-      }).catch(function (e) { if (myPick !== pickSeq) return; toast('获取播放地址失败：' + (e && e.message ? e.message : '')); });
+      }).catch(function (e) { if (stale()) return; toast('获取播放地址失败：' + (e && e.message ? e.message : '')); });
     }
   }
 
@@ -683,8 +722,11 @@
    */
   function fallbackOwnSource(view, sections) {
     var title = (view && view.title) || '';
+    // Batch 8：回退也是播放意图；期间用户若已选源/续播，旧回退回调不得覆盖新会话。
+    var myIntent = ++playIntentSeq;
     if (D.isKazumiView(view) || (view && view.source && view.vodId != null)) {
       loadPlays(view).then(function (res) {
+        if (myIntent !== playIntentSeq) return; // 已被更新的播放意图取代
         var plays = (res && res.plays) || [];
         view._plays = plays;
         if (!plays.length || !plays[0] || !plays[0].episodes || !plays[0].episodes.length) {
@@ -709,6 +751,7 @@
         if (play.episodes.length === 1 && plays.length === 1) doPlayEpisode(view, mainEp2, play);
         else SFV.online.playEpisode(view, mainEp2, play, { plays: plays, fromIndex: 0 });
       }).catch(function () {
+        if (myIntent !== playIntentSeq) return;
         toast('未找到「' + title + '」的可用播放源');
       });
     } else {
@@ -890,10 +933,13 @@
     if (!rec) return;
     var title = (rec.title || '').trim();
     if (!title) { toast('该记录缺少标题，无法续播'); return; }
+    // Batch 8：续播也是播放意图；连点两条历史时，先发的慢阶段不得覆盖后一次起播。
+    var myIntent = ++playIntentSeq;
     // lastVodId 有效判定：排除 null/undefined/空字符串；vodId=0 视为有效（CMS id 从 1 开始，但防御性兼容）
     function hasVodId(v) { return v != null && v !== ''; }
     // 统一起播函数：拿到 plays 后再决定起播集
     var startPlay = function (v2, plays, fromIndex, poolCandidates) {
+      if (myIntent !== playIntentSeq) return; // 已被更新的播放意图取代
       if (!plays || !plays.length || !plays[fromIndex] || !plays[fromIndex].episodes || !plays[fromIndex].episodes.length) {
         toast('未找到「' + title + '」的可用播放源');
         return;
@@ -963,6 +1009,7 @@
         : null;
       if (!src) { cb(false); return; }
       SFV.sources.detail(src, rec.lastVodId).then(function (res) {
+        if (myIntent !== playIntentSeq) return; // 已被更新的续播意图取代
         if (!res || !res.ok || !res.plays || !res.plays.length) { cb(false); return; }
         var sorted = sortPlaysByQuality(res.plays);
         var target = sorted[0];
@@ -978,16 +1025,18 @@
         };
         startPlay(v2, res.plays, fromIndex);
         cb(true);
-      }).catch(function () { cb(false); });
+      }).catch(function () { if (myIntent === playIntentSeq) cb(false); });
     };
 
     // 2) 跨源搜索同片作为兜底
     var fallbackSearch = function () {
+      if (myIntent !== playIntentSeq) return; // 已被更新的播放意图取代
       var enabled = (SFV.sources && typeof SFV.sources.getEnabledSources === 'function')
         ? SFV.sources.getEnabledSources() : [];
       if (!enabled.length) { toast('未配置任何播放源，无法续播'); return; }
       toast('正在查找「' + title + '」的可用片源…');
       SFV.sources.search(title, { sources: enabled, pg: 1, timeout: 12000 }).then(function (sres) {
+        if (myIntent !== playIntentSeq) return;
         if (!sres || !sres.items || !sres.items.length) {
           toast('未找到「' + title + '」的可用播放源');
           return;
@@ -1010,6 +1059,7 @@
         // 串行尝试每个候选，首个有播放列表即起播（避免并发风暴）
         var q = candidates.slice();
         function next() {
+          if (myIntent !== playIntentSeq) return; // 已被更新的播放意图取代
           if (!q.length) {
             toast('未找到「' + title + '」的可用播放源');
             return;
@@ -1018,6 +1068,7 @@
           var variant = (cand.variants && cand.variants.length) ? cand.variants[0] : cand;
           if (!variant.sourceId || variant.vodId == null) { next(); return; }
           SFV.sources.detail(variant.sourceId, variant.vodId).then(function (dres) {
+            if (myIntent !== playIntentSeq) return;
             if (!dres || !dres.ok || !dres.plays || !dres.plays.length) { next(); return; }
             var sorted = sortPlaysByQuality(dres.plays);
             var target = sorted[0];

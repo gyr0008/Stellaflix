@@ -41,6 +41,16 @@
   // 只能转交 BT 队列（汇联页下载后播）。
   var SPECIAL_PROTO = /^(ftp|magnet|thunder|ws):/i;
 
+  // Batch 8：scheme 门闸上移到 doPlay 入口。纯判定放在 source-adapter-core
+  // （isSupportedPlayUrl），此处仅在 core 缺席时用同等正则兜底（单测/旧加载顺序）。
+  function isSupportedPlayTarget(u) {
+    if (SFV.sourceAdapterCore && typeof SFV.sourceAdapterCore.isSupportedPlayUrl === 'function') {
+      return SFV.sourceAdapterCore.isSupportedPlayUrl(u);
+    }
+    var s = String(u == null ? '' : u).trim();
+    return !!s && (s.charAt(0) === '/' || /^https?:\/\//i.test(s));
+  }
+
   /**
    * 关闭浏览层，但仅在播放器已可见之后。
    * 防御：任何让播放器「晚现形」的异步起播分支（如分享页探测）都会先暴露影视首页
@@ -145,10 +155,15 @@
         return;
       }
       dep('toast')('正在加载影片…');
-      // 热切换确认：真正进入 doPlay 才算切换成功，写入播放会话 currentKey
-      if (SFV.detailSource && typeof SFV.detailSource.confirmPlaybackSwitch === 'function') {
-        try { SFV.detailSource.confirmPlaybackSwitch(); } catch (e) {}
+
+      // Batch 8：scheme 门闸上移——非 http(s)/特殊 scheme 一律在入口拒绝，
+      // 不再经 source.open→false→player.openUrl 兜底把坏地址喂给播放器。
+      if (!isSupportedPlayTarget(playUrl)) {
+        dep('toast')('该集播放地址协议不受支持');
+        settleSwitchFailure('该集播放地址协议不受支持');
+        return;
       }
+
       var sourceName = (view.source && view.source.name) ? view.source.name : ((view.source && view.source.id) ? view.source.id : '');
       var coverUrl = dep('resolvePic')(view);
       var meta = { url: playUrl, title: title, id: id };
@@ -157,17 +172,56 @@
       if (ep && ep.header && SFV.source && typeof SFV.source.setMediaHeaders === 'function') {
         try { SFV.source.setMediaHeaders(playUrl, ep.header); } catch (e) {}
       }
-      // source.open：同步 true / 异步 Promise 都算已接管；仅同步 false 才回退 openUrl
-      var opened = false;
-      if (SFV.source) {
-        try { opened = SFV.source.open(meta); } catch (e) { opened = false; }
+
+      // Batch 8：热切换改为「起播成功才确认」。确认/失败互斥，异步回调不得双发；
+      // 异步 open 失败时回滚高亮（原实现 confirm 早于 open，失败后 failPlaybackSwitch 变 no-op）。
+      var switchSettled = false;
+      function settleSwitchSuccess() {
+        if (switchSettled) return;
+        switchSettled = true;
+        if (SFV.detailSource && typeof SFV.detailSource.confirmPlaybackSwitch === 'function') {
+          try { SFV.detailSource.confirmPlaybackSwitch(); } catch (e) {}
+        }
       }
-      var openedSync = (opened === true) || (opened && typeof opened.then === 'function');
-      if (!openedSync && SFV.player && SFV.player.openUrl) {
-        SFV.player.openUrl(playUrl, meta);
-      } else if (!openedSync && !SFV.player) {
-        dep('toast')('播放器不可用');
+      function settleSwitchFailure(msg) {
+        if (switchSettled) return;
+        switchSettled = true;
+        if (SFV.detailSource && typeof SFV.detailSource.failPlaybackSwitch === 'function') {
+          try { SFV.detailSource.failPlaybackSwitch(msg); } catch (e) {}
+        }
       }
+      // 执行一次 source.open：同步 true / 异步 Promise(true) 才算接管；
+      // Promise(false)/reject/抛错视为起播失败并回滚。同步 false 沿用旧行为回落 openUrl。
+      function attemptSourceOpen() {
+        var opened = false;
+        if (SFV.source) {
+          try { opened = SFV.source.open(meta); } catch (e) { opened = false; }
+        }
+        if (opened && typeof opened.then === 'function') {
+          Promise.resolve(opened).then(function (ok) {
+            if (mySeq !== playSeq) return; // 已被更新的起播取代
+            if (ok) settleSwitchSuccess();
+            else settleSwitchFailure('该源无法起播');
+          }, function () {
+            if (mySeq !== playSeq) return;
+            settleSwitchFailure('该源无法起播');
+          });
+          return;
+        }
+        if (opened === true) { settleSwitchSuccess(); return; }
+        // 同步未接管：与旧版一致回落 player.openUrl（入口已过 scheme 门闸）
+        if (SFV.player && SFV.player.openUrl) {
+          try { SFV.player.openUrl(playUrl, meta); } catch (e) {}
+          settleSwitchSuccess();
+        } else if (!SFV.player) {
+          dep('toast')('播放器不可用');
+          settleSwitchFailure('播放器不可用');
+        } else {
+          settleSwitchFailure('该源无法起播');
+        }
+      }
+
+      attemptSourceOpen();
       console.log('[SFV-FREEZE] M10 doPlay after source.open, url=' + String(playUrl).slice(0, 160));
       // 封面/站点名晚到：open 已同步 setCurrentMeta，这里合并（emit sfv:player-meta → 底部控制器刷新）
       if (SFV.player && SFV.player.setMeta) SFV.player.setMeta({ key: id, seriesKey: view.key, tmdbKey: view.tmdbKey || (SFV.model && SFV.model.canonicalTrackKey ? SFV.model.canonicalTrackKey(view) : null) || null, seriesTitle: view.title || '', cover: coverUrl, subtitle: sourceName });
