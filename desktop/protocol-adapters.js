@@ -48,20 +48,30 @@ function setConfig(cfg) { _config = cfg; }
 const SENSITIVE_HEADERS = new Set([
   'authorization', 'proxy-authorization', 'cookie',
   'x-emby-authorization', 'x-emby-token', 'token', 'api_key', 'apikey', 'x-api-key',
+  'api-key', 'x-auth-token', 'x-access-token',
 ]);
 
 /** 默认跳转上限：既防无限递归，也限制慢速放大攻击面。 */
 const DEFAULT_MAX_REDIRECTS = 5;
 
+/** 规范化跳转上限：仅接受正有限数字，非法值回退默认（避免字符串静默旁路）。 */
+function resolveMaxRedirects(cfgValue) {
+  const n = Number(cfgValue);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_MAX_REDIRECTS;
+}
+
 function isSameOrigin(a, b) {
   try { return new URL(a).origin === new URL(b).origin; } catch (_) { return false; }
 }
+
+/** 这些 3xx 在跨 host 跳转时按通用客户端语义降级为 GET 且不携带正文。 */
+const REDIRECT_BODYLESS = new Set([301, 302, 303]);
 
 function httpRequest(url, opts) {
   opts = opts || {};
   // _redirects 为内部递归入参，不对外暴露
   const redirects = opts._redirects || 0;
-  const maxRedirects = _config?.network?.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const maxRedirects = resolveMaxRedirects(_config?.network?.maxRedirects);
   const mod = url.startsWith('https') ? https : http;
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -87,7 +97,13 @@ function httpRequest(url, opts) {
             if (!SENSITIVE_HEADERS.has(k.toLowerCase())) kept[k] = nextOpts.headers[k];
           }
           nextOpts.headers = kept;
+          // 正文不得随跨 host 跳转外泄：301/302/303 降级为 GET 并丢弃 body；
+          // 其余 3xx（含要求保持 method 的 307/308）同样丢弃 body，仅保留 method。
+          delete nextOpts.body;
+          if (REDIRECT_BODYLESS.has(res.statusCode)) nextOpts.method = 'GET';
         }
+        // 中间跳转响应无需保留，及时排空以释放连接
+        if (typeof res.resume === 'function') res.resume();
         return httpRequest(next, nextOpts).then(resolve, reject);
       }
       let data = '';

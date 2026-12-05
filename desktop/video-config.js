@@ -102,6 +102,7 @@ function init(appPaths) {
       emby: raw.protocols?.emby?.enabled !== false,
       jellyfin: raw.protocols?.jellyfin?.enabled !== false,
       alist: raw.protocols?.alist?.enabled !== false,
+      aliyun: raw.protocols?.aliyun?.enabled !== false,
       webdav: raw.protocols?.webdav?.enabled !== false,
     },
   };

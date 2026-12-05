@@ -54,7 +54,8 @@ function loadAdapters(responders, cfg) {
         const r = responders[idx++] || { status: 404, headers: {}, body: '' };
         const req = new EventEmitter();
         req.setTimeout = () => {};
-        req.write = () => {};
+        // 记录实际写入的正文，便于断言跨 host 跳转未携带 body
+        req.write = (chunk) => { options.__sentBody = (options.__sentBody || '') + String(chunk); return true; };
         req.destroy = () => {};
         req.end = () => {};
         setImmediate(() => cb(makeRes(r.status, r.headers, r.body)));
@@ -105,6 +106,9 @@ test('Batch6：跨 host 302 跳转剥离 Authorization 等敏感头，其余头�
   assert.strictEqual(requests[1].headers.Authorization, undefined, '跨 host 跳转不得转发 Authorization');
   assert.ok(requests[1].headers['User-Agent'], '非敏感头（User-Agent）应保留');
   assert.ok(requests[1].headers['Content-Type'], '非敏感头（Content-Type）应保留');
+  // P1：POST 鉴权正文不得随跨 host 302 外泄——降级为 GET 且不携带 body
+  assert.strictEqual(requests[1].method, 'GET', '302 跨 host 应降级为 GET');
+  assert.strictEqual(requests[1].__sentBody, undefined, '302 跨 host 不得携带 body（凭据不得外泄）');
 });
 
 test('Batch6：X-Emby-Token / x-emby-authorization 等敏感头同样跨 host 剥离', async () => {
@@ -128,6 +132,9 @@ test('Batch6：同源 302（相对 Location）保留鉴权头且路径解析正�
   assert.strictEqual(requests.length, 2);
   assert.strictEqual(requests[1].path, '/api/fs/get2', '相对 Location 应基于当前 origin 解析');
   assert.strictEqual(requests[1].headers.Authorization, 'tok', '同源跳转应保留鉴权');
+  // 同源跳转行为保持不变：method 与 body 均保留
+  assert.strictEqual(requests[1].method, 'POST');
+  assert.ok(requests[1].__sentBody && requests[1].__sentBody.indexOf('password') >= 0, '同源跳转应保留请求正文');
 });
 
 test('Batch6：跳转次数超上限即拒绝，不再无限递归', async () => {
@@ -147,6 +154,30 @@ test('Batch6：默认上限为 5（未配置 maxRedirects 时）', async () => {
   const { adapters, requests } = loadAdapters(chain);
   await assert.rejects(() => adapters.alist.resolve('http://alist.local/d/a.mp4', 'tok'), /redirects exceeded/i);
   assert.strictEqual(requests.length, 6, '默认允许 5 次跳转');
+});
+
+test('Batch6：跨 host 307 保留 method 但同样丢弃 body（防正文凭据外泄）', async () => {
+  const { adapters, requests } = loadAdapters([
+    { status: 307, headers: { location: 'http://evil.example/x' }, body: '' },
+    { status: 200, headers: JSON_HEADERS, body: JSON.stringify({ code: 200, data: { name: 'a.mp4', raw_url: 'http://cdn/a.mp4' } }) },
+  ]);
+  await adapters.alist.resolve('http://alist.local/d/a.mp4', 'tok');
+  assert.strictEqual(requests[1].method, 'POST', '307 语义应保留 method');
+  assert.strictEqual(requests[1].__sentBody, undefined, '跨 host 跳转不得携带 body');
+});
+
+test('Batch6：maxRedirects 非法值回退默认，不静默旁路上限', async () => {
+  const chain = [];
+  for (let i = 0; i < 10; i++) chain.push({ status: 302, headers: { location: 'http://alist.local/n' + i }, body: '' });
+  const { adapters, requests } = loadAdapters(chain, { network: { maxRedirects: 'abc' } });
+  await assert.rejects(() => adapters.alist.resolve('http://alist.local/d/a.mp4', 'tok'), /redirects exceeded/i);
+  assert.strictEqual(requests.length, 6, '字符串值应回退默认 5');
+
+  const chain2 = [];
+  for (let i = 0; i < 10; i++) chain2.push({ status: 302, headers: { location: 'http://alist.local/m' + i }, body: '' });
+  const r2 = loadAdapters(chain2, { network: { maxRedirects: 0 } });
+  await assert.rejects(() => r2.adapters.alist.resolve('http://alist.local/d/a.mp4', 'tok'), /redirects exceeded/i);
+  assert.strictEqual(r2.requests.length, 6, '非正数应回退默认 5');
 });
 
 // ---------------------------------------------------------------------------
@@ -299,7 +330,9 @@ test('Batch6 静态契约：ipc-video 四个协议处理器均检查 enabled 门
 test('Batch6 静态契约：video-config 仍输出 protocols（门禁数据源）', () => {
   const src = fs.readFileSync(path.join(ROOT, 'desktop', 'video-config.js'), 'utf8');
   assert.ok(/protocols:\s*\{/.test(src), 'video-config 应保留 protocols 输出');
-  for (const name of ['emby', 'jellyfin', 'alist', 'webdav']) {
+  // 门禁数据源必须与 ipc-video 的 protocolEnabled(...) 检查项一致（含 aliyun，
+  // 否则 aliyun 禁用开关永远无效——Batch 6 reviewer P2）
+  for (const name of ['emby', 'jellyfin', 'alist', 'aliyun', 'webdav']) {
     assert.ok(src.indexOf(name + ':') >= 0, '缺少协议配置项：' + name);
   }
 });
