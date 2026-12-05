@@ -51,6 +51,14 @@
     return !!s && (s.charAt(0) === '/' || /^https?:\/\//i.test(s));
   }
 
+  // 日志统一走 urlSummary：签名 URL / 带 token 的直链不得整串进控制台
+  function logUrl(u) {
+    if (SFV.sourceAdapterCore && typeof SFV.sourceAdapterCore.urlSummary === 'function') {
+      return SFV.sourceAdapterCore.urlSummary(u);
+    }
+    return String(u == null ? '' : u).slice(0, 120);
+  }
+
   /**
    * 关闭浏览层，但仅在播放器已可见之后。
    * 防御：任何让播放器「晚现形」的异步起播分支（如分享页探测）都会先暴露影视首页
@@ -231,7 +239,7 @@
       }
 
       attemptSourceOpen();
-      console.log('[SFV-FREEZE] M10 doPlay after source.open, url=' + String(playUrl).slice(0, 160));
+      console.log('[SFV-FREEZE] M10 doPlay after source.open, url=' + logUrl(playUrl));
       // 封面/站点名晚到：open 已同步 setCurrentMeta，这里合并（emit sfv:player-meta → 底部控制器刷新）
       if (SFV.player && SFV.player.setMeta) SFV.player.setMeta({ key: id, seriesKey: view.key, tmdbKey: view.tmdbKey || (SFV.model && SFV.model.canonicalTrackKey ? SFV.model.canonicalTrackKey(view) : null) || null, seriesTitle: view.title || '', cover: coverUrl, subtitle: sourceName });
       // 剧集导航：供底部控制器 prev/next 键使用（无剧集则清空）
@@ -355,7 +363,7 @@
       var resolveTimer = setTimeout(function () {
         if (!resolveDone && mySeq === playSeq) {
           resolveDone = true;
-          console.warn('[Kazumi] resolvePlayUrl 超时降级, url=' + String(ep.url).slice(0, 120));
+          console.warn('[Kazumi] resolvePlayUrl 超时降级, url=' + logUrl(ep.url));
           if (looksLikeMediaUrl(ep.url)) {
             dep('toast')('播放地址解析超时，尝试原始地址');
             doPlay(ep.url);
@@ -381,10 +389,10 @@
         } else {
           // 解析失败：仅在 URL 看起来像媒体地址时才降级直连，否则提示错误
           if (looksLikeMediaUrl(ep.url)) {
-            console.warn('[Kazumi] 播放页解析未命中，但原始 URL 似媒体地址，降级直连:', ep.url);
+            console.warn('[Kazumi] 播放页解析未命中，但原始 URL 似媒体地址，降级直连:', logUrl(ep.url));
             doPlay(ep.url);
           } else {
-            console.warn('[Kazumi] 播放页解析未命中，原始 URL 非媒体地址，停止降级:', ep.url);
+            console.warn('[Kazumi] 播放页解析未命中，原始 URL 非媒体地址，停止降级:', logUrl(ep.url));
             dep('toast')('无法解析视频地址（源站网络不通或规则不匹配）');
             if (SFV.detailSource && typeof SFV.detailSource.failPlaybackSwitch === 'function') {
               try { SFV.detailSource.failPlaybackSwitch('无法解析视频地址'); } catch (e) {}

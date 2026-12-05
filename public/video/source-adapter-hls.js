@@ -118,7 +118,7 @@
     // ---- Sprint A Fix #1: URL 诊断日志 ----
     if (global.console) {
       global.console.log('[SFV HLS] === attachHls called ===');
-      global.console.log('[SFV HLS] rawUrl:', rawUrl);
+      global.console.log('[SFV HLS] rawUrl:', urlSummary(rawUrl));
       global.console.log('[SFV HLS] urlSummary:', urlSummary(rawUrl));
       global.console.log('[SFV HLS] looksLikeRealM3u8:', looksLikeRealM3u8(rawUrl));
     }
@@ -210,11 +210,11 @@
           if (global.console) {
             global.console.error('[SFV HLS] !!! loadSource THREW !!!');
             global.console.error('[SFV HLS] error:', e && (e.message || e.constructor && e.constructor.name) || e);
-            global.console.error('[SFV HLS] url was:', playUrl);
-            // 超显眼输出：用分隔线包围完整 URL，方便在控制台快速定位
+            global.console.error('[SFV HLS] url was:', urlSummary(playUrl));
+            // 超显眼输出：用分隔线包围 URL 摘要，方便在控制台快速定位（不打印完整签名 URL）
             global.console.error('========== SFV FAILED URL START ==========');
-            global.console.error(rawUrl);  // 原始 URL（未清洗）
-            global.console.error('playUrl (sanitized):', playUrl);  // 清洗后
+            global.console.error(urlSummary(rawUrl));  // 原始 URL（未清洗）
+            global.console.error('playUrl (sanitized):', urlSummary(playUrl));  // 清洗后
             global.console.error('=========== SFV FAILED URL END ===========');
           }
           // 终极兜底：写入全局变量，DevTools Console 输入 __sfv_failed_url 即可查看

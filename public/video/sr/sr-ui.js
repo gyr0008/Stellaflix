@@ -56,43 +56,49 @@
     SFV.srPresets.load(id).then(function (def) {
       // 异步加载途中用户可能已切到 off / 其他档位，要丢弃过期结果
       if (current !== id) return;
-      saved.preset = id; persist();
       // ==== Fix: 让出事件循环 1 帧再调用 setPreset（会触发 shader 同步编译），
       // ==== 这样"编译中"提示 toast 先被 paint，用户不会以为直接黑屏卡死。
-      // ==== 编译最多 5 秒硬超时，超过 engine 内部自动降级为 off 并 toast。
+      // ==== 编译最多 5 秒硬超时，超过 engine 内部自动降级为 off（见 onDegrade）。
+      // ==== 持久化改为「编译成功后才写」：失败档位不落盘，避免每次起播重复 5s 超时。
       if (!opts.silent) toast('正在编译画质增强 shader…首次加载约 1-5 秒（超时 5 秒自动跳过）');
-      try {
-        global.setTimeout(function () {
-          if (current !== id) return;
+      global.setTimeout(function () {
+        if (current !== id) return;
+        var st = null;
+        try {
           SFV.srEngine.setPreset(def);
+          st = (SFV.srEngine.getStatus && SFV.srEngine.getStatus()) || null;
+        } catch (e) {
+          // setPreset 同步抛错（非超时路径）：回退上一档并保持 UI/持久化/引擎一致
+          current = prevId || 'off';
+          saved.preset = current; persist();
+          try { SFV.srEngine.setPreset(current !== 'off' ? SFV.srPresets.byId(current) : null); } catch (_) {}
           refreshBtn();
           if (!opts.silent) {
-            var st = SFV.srEngine.getStatus && SFV.srEngine.getStatus();
-            if (!st || st.preset === 'off') {
-              // setPreset 内部可能已因编译超时降级为 off，这里刷新提示
-              toast('当前电脑编译 shader 较慢，已自动回退原生播放（可手动切换关闭档避免提示）');
-            } else {
-              toast('画质增强 · ' + def.label);
-            }
+            toast('画质档位加载失败：' + (e && e.message ? e.message : e) +
+              (current !== 'off' ? '，已回退到上一档位' : '，已回退原生播放'));
           }
-        }, 0);
-      } catch (e) {
-        SFV.srEngine.setPreset(def);
+          return;
+        }
+        var applied = !!st && st.preset !== 'off';
+        if (applied) { saved.preset = id; persist(); }
         refreshBtn();
-        if (!opts.silent) toast('画质增强 · ' + def.label);
-      }
+        if (opts.silent) return;
+        if (applied) {
+          toast('画质增强 · ' + def.label);
+        } else if (!st || st.status !== 'compile-timeout') {
+          // 编译超时的提示由 onDegrade(compile-timeout) 统一负责，这里不重复弹
+          toast('当前电脑编译 shader 较慢，已自动回退原生播放（可手动切换关闭档避免提示）');
+        }
+      }, 0);
     })['catch'](function (e) {
       // ==== Fix: 加载失败 → 回退到上一档（默认 off），
       // ==== 保证 UI/持久化状态/引擎三者一致，不再反复尝试失败档位
       current = prevId || 'off';
       saved.preset = current; persist();
-      SFV.srEngine.setPreset(current !== 'off' ? null : null);
-      if (SFV.srEngine && SFV.srEngine.getStatus) {
-        var s = SFV.srEngine.getStatus();
-        if (s && s.status === 'active') SFV.srEngine.setPreset(null);
-      }
+      try { SFV.srEngine.setPreset(current !== 'off' ? SFV.srPresets.byId(current) : null); } catch (_) {}
       refreshBtn();
-      toast('画质档位加载失败：' + (e && e.message ? e.message : e) + '，已回退原生播放');
+      toast('画质档位加载失败：' + (e && e.message ? e.message : e) +
+        (current !== 'off' ? '，已回退到上一档位' : '，已回退原生播放'));
     });
   }
 
@@ -218,6 +224,11 @@
         return;
       }
       if (reason === 'compile-timeout') {
+        // 引擎已同步降级为 off：UI current/saved 一并回到 off，失败档位不再落盘，
+        // 避免下次起播又走一遍 5s 编译超时（三态：引擎/持久化/UI 一致）。
+        current = 'off';
+        saved.preset = 'off'; persist();
+        refreshBtn();
         toast('画质增强编译超时，已自动关闭以避免卡死（可手动切换更轻量档位）');
         return;
       }
@@ -243,10 +254,14 @@
   global.addEventListener('sfv:player-open', function (e) {
     refreshBtn();
     if (current !== 'off') {
-      SFV.srPresets.load(current).then(function (def) {
+      var pid = current;
+      SFV.srPresets.load(pid).then(function (def) {
+        // 恢复在途期间用户可能已切档/关闭：过期结果不得覆盖新选择（含编译超时收口）
+        if (current !== pid) return;
         SFV.srEngine.setPreset(def);
         SFV.srEngine.notifyPlayerOpen(e && e.detail);
       })['catch'](function (err) {
+        if (current !== pid) return;
         toast('画质档位恢复失败：' + (err && err.message ? err.message : err));
       });
     }

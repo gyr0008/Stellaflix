@@ -244,7 +244,24 @@
     }
     writeAll(a); return a;
   }
-  function clear() { writeAll([]); return []; }
+  function clear() {
+    // 清空历史 = 清空这些片的进度：否则 model 里残留 position，详情页出现幽灵进度。
+    // 复用 remove 的前缀守卫（isSeriesScoped），只对结构上可证明的片级前缀清进度。
+    var a = readAll();
+    if (a.length && SFV.model && typeof SFV.model.clearProgressByPrefix === 'function') {
+      var seen = {};
+      for (var i = 0; i < a.length; i++) {
+        var r = a[i];
+        if (!isSeriesScoped(r)) continue;
+        var p = r.seriesKey + ':';
+        if (seen[p]) continue;
+        seen[p] = 1;
+        try { SFV.model.clearProgressByPrefix(p); } catch (e) { /* 非致命 */ }
+      }
+    }
+    writeAll([]);
+    return [];
+  }
   function _dayStart(ts) {
     var d = new Date(ts);
     return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();

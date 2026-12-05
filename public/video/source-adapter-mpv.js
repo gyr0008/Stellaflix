@@ -38,6 +38,23 @@
   var SFV = (global.StellaflixVideo = global.StellaflixVideo || {});
   if (SFV.sourceAdapterMpv) return SFV.sourceAdapterMpv; // 幂等守卫
 
+  // 日志用 URL 摘要（复用 source-adapter-core 约定；缺席时退回截断，绝不整串打印签名 URL）
+  function safeUrlSummary(u) {
+    if (SFV.sourceAdapterCore && typeof SFV.sourceAdapterCore.urlSummary === 'function') {
+      return SFV.sourceAdapterCore.urlSummary(u);
+    }
+    return String(u == null ? '' : u).slice(0, 120);
+  }
+  // 只取 http-header-fields 的键名，值可能含鉴权信息，不落日志；
+  // 分号出现在值里时产生的无冒号残片直接丢弃，避免漏出值片段。
+  function safeHeaderNames(headers) {
+    if (!headers) return '';
+    return String(headers).split(';').map(function (h) {
+      var i = h.indexOf(':');
+      return i >= 0 ? h.slice(0, i).trim() : '';
+    }).filter(Boolean).join(',');
+  }
+
   var SWITCH_KEY = 'sfv-online-kernel';
   // A/B 采集（2026-11-15）：在线 mpv 内核 vs hls.js 对照数据（见 abReport）
   var AB_KEY = 'sfv-online-kernel-ab';
@@ -267,7 +284,7 @@
             }
             if (SFV.playTiming && SFV.playTiming.mark) { try { SFV.playTiming.mark('mpv-loadfile'); } catch (e) {} }
             abRecord('mpv', true, Date.now() - t0);
-            console.log('[SFV-MPV-ONLINE] mpv 已接管直连:', url.slice(0, 120), 'headers=', headers.slice(0, 80));
+            console.log('[SFV-MPV-ONLINE] mpv 已接管直连:', safeUrlSummary(url), 'headers=', safeHeaderNames(headers));
             return true;
           });
         });

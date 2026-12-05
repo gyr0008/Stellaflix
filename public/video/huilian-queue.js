@@ -48,17 +48,46 @@
     return null;
   }
 
-  // 按磁力串在 torrent 列表中认领哈希：比对 url 或 magnet_uri 字段，未命中返回 null
+  // 从 magnet 串提取 xt=urn:btih: 的 info-hash，并归一成 40 位小写 hex。
+  // qBittorrent 回传的 magnet_uri 会重新拼装（tracker/dn 顺序变化、base32→hex），
+  // 全串严格相等认领不到，必须按 info-hash 匹配。
+  var BTIH_RE = /xt=urn:btih:([a-z0-9]+)/i;
+  var B32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
+  function btihKey(str) {
+    if (!str || typeof str !== 'string') return '';
+    var m = BTIH_RE.exec(str);
+    if (!m) return '';
+    var h = m[1].toLowerCase();
+    if (/^[0-9a-f]{40}$/.test(h)) return h;          // 已是 40 位 hex
+    if (!/^[a-z2-7]{32}$/.test(h)) return h;         // 非标准形态：原样小写，保守比对
+    var bits = '';
+    for (var i = 0; i < h.length; i++) {
+      bits += ('00000' + B32_ALPHABET.indexOf(h[i]).toString(2)).slice(-5);
+    }
+    var hex = '';
+    for (var j = 0; j < 160; j += 8) {
+      hex += ('0' + parseInt(bits.substr(j, 8), 2).toString(16)).slice(-2);
+    }
+    return hex;
+  }
+
+  // 按磁力串在 torrent 列表中认领哈希：先全串精确比对，再按 info-hash 归一匹配；未命中返回 null
   function matchHash(torrents, magnetUrl) {
     // magnetUrl 为空时直接判空：否则条目同时缺 url/magnet_uri 时会 undefined===undefined 误命中
     if (!magnetUrl) return null;
     var list = Array.isArray(torrents) ? torrents : [];
+    var want = btihKey(magnetUrl);
     for (var i = 0; i < list.length; i++) {
       var t = list[i];
-      if (t && (t.url === magnetUrl || t.magnet_uri === magnetUrl)) {
+      if (!t) continue;
+      if (t.url === magnetUrl || t.magnet_uri === magnetUrl) {
         // 遵守 hash|string|null 契约：命中条目缺 hash 时返回 null 而非 undefined
         return t.hash || null;
       }
+      if (!want) continue;
+      var got = btihKey(t.url) || btihKey(t.magnet_uri);
+      if (!got && typeof t.hash === 'string') got = btihKey('magnet:?xt=urn:btih:' + t.hash);
+      if (got && got === want) return t.hash || null;
     }
     return null;
   }

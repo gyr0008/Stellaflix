@@ -27,6 +27,14 @@
 
   var DEFAULT_TIMEOUT = 12000;
 
+  // 日志用 URL 摘要（复用 source-adapter-core 约定；缺席时退回截断，绝不整串打印）
+  function logUrl(u) {
+    if (SFV.sourceAdapterCore && typeof SFV.sourceAdapterCore.urlSummary === 'function') {
+      return SFV.sourceAdapterCore.urlSummary(u);
+    }
+    return String(u == null ? '' : u).slice(0, 120);
+  }
+
   // ---------------------------------------------------------------- IO
 
   function proxied(url) {
@@ -190,7 +198,7 @@
           ac: 'videolist', wd: kw, pg: opts.pg || 1,
           h: filters.year != null ? filters.year : null
         });
-        console.log('[SFV-DEBUG] sources.search fetching: ' + src.name + ' -> ' + url);
+        console.log('[SFV-DEBUG] sources.search fetching: ' + src.name + ' -> ' + logUrl(url));
         return fetchJson(url, opts.timeout)
           .then(function (json) {
             var extracted = S.extractList(json);

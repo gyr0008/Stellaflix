@@ -338,11 +338,24 @@
       if (SFV.player.danmaku.setVisible) SFV.player.danmaku.setVisible(!!o.enabled);
       if (SFV.player.danmaku.setAutoLoad) SFV.player.danmaku.setAutoLoad(o.autoLoad !== false);
     }
+    // 同步到 sources 框架（真实拉取由 SourceManager.fetchAll 按 enabled 过滤）
+    syncSourceEnabled(o.enabledSources);
   }
 
   function applyAndSave() {
     saveJSON(OPT_KEY, current);
     applyOptions(current);
+  }
+
+  // 源开关必须落到 sources 框架：只写 enabledSources 而不调 setEnabled，
+  // 被关掉的源（含默认注册的弹弹play）仍会被 SourceManager.fetchAll 拉取。
+  function syncSourceEnabled(map) {
+    if (!SFV.danmaku || !SFV.danmaku.sources || typeof SFV.danmaku.sources.setEnabled !== 'function') return;
+    var m = map || (current && current.enabledSources) || {};
+    ['bilibili', 'gamer', 'dandanplay'].forEach(function (id) {
+      if (m[id] === undefined) return;
+      try { SFV.danmaku.sources.setEnabled(id, !!m[id]); } catch (e) {}
+    });
   }
 
   function applyCreds(c) {

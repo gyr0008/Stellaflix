@@ -504,14 +504,18 @@
       return true;
     } catch (e) {
       if (e && e.code === 'SR_COMPILE_TIMEOUT') {
+        var attemptedId = state.presetId; // 复位前留档，供 UI 判断超时档位是否仍是当前选择
         try { console.warn('[SFV SR]', e.message); } catch (_) {}
         // 弹窗归 sr-ui（degradeCb 带 reason），引擎不再自发 toast 防双弹
         // 安全降级：复位 SR 预设状态 + 停止渲染
         state.preset = null; state.presetId = 'off';
+        // 同步登记失败态：调用方（sr-ui）立即 getStatus 也能识别编译超时，
+        // 不必等异步 stop（未在运行时光靠 stop 不会落状态）。
+        state.status = 'compile-timeout'; state.reason = 'SR_COMPILE_TIMEOUT';
         state.parsed = null; state.sig = ''; state.activePlan = null; state.frameTimes = [];
         // 通过 setTimeout 异步停止，避免在 start/setPreset 调用栈中途修改 running 状态导致问题
         try { _gSetTimeout(function () { if (state.running) stop('compile-timeout'); }, 0); } catch (_) {}
-        if (state.degradeCb) { try { state.degradeCb(SR_COMPILE_DEADLINE_MS, state.presetId, 'compile-timeout'); } catch (_) {} }
+        if (state.degradeCb) { try { state.degradeCb(SR_COMPILE_DEADLINE_MS, attemptedId, 'compile-timeout'); } catch (_) {} }
         emitStats();
         return false;
       }

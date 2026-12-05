@@ -244,7 +244,7 @@
         try { videoEl.removeEventListener('error', onNativeError); } catch (e) {}
         if (global.console) {
           global.console.error('[SFV HLS] === NATIVE FALLBACK ASYNC ERROR ===');
-          global.console.error('[SFV HLS] URL that failed:', url);
+          global.console.error('[SFV HLS] URL that failed:', urlSummary(url));
         }
         showDiagnosticOverlay(videoEl, url, 'Native <video> async error: URL cannot be played');
         if (SFV.online && SFV.online.toast) {
@@ -447,9 +447,9 @@
   function open(input) {
     console.log('[SFV-FREEZE] M7 source.open entry');
     var r = resolve(input);
-    console.log('[SFV-FREEZE] M7b resolve done kind=' + (r && r.kind) + ' ok=' + (r && r.ok) + ' rawUrl=' + String(r && r.rawUrl).slice(0, 120) + ' playUrl=' + String(r && r.playUrl).slice(0, 160));
+    console.log('[SFV-FREEZE] M7b resolve done kind=' + (r && r.kind) + ' ok=' + (r && r.ok) + ' rawUrl=' + urlSummary(r && r.rawUrl) + ' playUrl=' + urlSummary(r && r.playUrl));
     if (!r.ok) {
-      if (global.console) global.console.warn('[SFV source] 无法解析来源:', r.reason, input);
+      if (global.console) global.console.warn('[SFV source] 无法解析来源:', r.reason, typeof input === 'string' ? urlSummary(input) : input);
       return false;
     }
     if (!SFV.player) {
@@ -470,7 +470,7 @@
         id: pid, title: r.title,
         onError: function (e) {
           var errMsg = e && e.message ? e.message : (typeof e === 'string' ? e : 'HLS load failed');
-          if (global.console) global.console.warn('[SFV source] HLS play error:', errMsg, r.rawUrl);
+          if (global.console) global.console.warn('[SFV source] HLS play error:', errMsg, urlSummary(r.rawUrl));
           // Sprint A Fix #3: toast 只在未回退时显示（attachHls 内部已处理回退场景的 toast）
           // 这里仅作为安全网——如果 attachHls 没触发回退但调了 onError
           if (SFV.online && SFV.online.toast) {
@@ -501,7 +501,7 @@
         id: pid, title: r.title,
         onError: function (e) {
           var errMsg = e && e.message ? e.message : (typeof e === 'string' ? e : 'FLV load failed');
-          if (global.console) global.console.warn('[SFV source] FLV play error:', errMsg, r.rawUrl);
+          if (global.console) global.console.warn('[SFV source] FLV play error:', errMsg, urlSummary(r.rawUrl));
           if (SFV.online && SFV.online.toast) {
             var displayMsg = errMsg;
             if (displayMsg.length > 200) displayMsg = displayMsg.substring(0, 200) + '...';
