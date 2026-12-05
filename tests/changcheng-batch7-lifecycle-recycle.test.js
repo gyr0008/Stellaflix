@@ -361,3 +361,98 @@ test('Batch7：播放器已可见时立即关层且不安排兜底定时器', ()
   assert.strictEqual(counter.closeCount, 1, '应立即关层');
   assert.strictEqual(activeTimers.size, 0, '同步可见路径不应留下任何定时器');
 });
+
+// -----------------------------------------------------------------------
+// source-adapter-mpv.open 在途关闭的失效守卫（reviewer 返修）
+// -----------------------------------------------------------------------
+
+function loadMpvAdapter(sandbox) {
+  vm.runInContext(fs.readFileSync(path.join(VIDEO_DIR, 'source-adapter-mpv.js'), 'utf8'), sandbox);
+  return sandbox.StellaflixVideo.sourceAdapterMpv;
+}
+
+test('Batch7 reviewer：createOverlay 在途 close() 后不得留下 session/overlay/命令', async () => {
+  let resolveCreate = null;
+  const destroyed = [];
+  const commands = [];
+  const properties = [];
+  const events = [];
+  const player = {
+    createOverlay: () => new Promise((resolve) => { resolveCreate = resolve; }),
+    destroyOverlay: (id) => { destroyed.push(id); return Promise.resolve({ ok: true }); },
+    setProperty: (id, name) => { properties.push([name]); return Promise.resolve({ ok: true }); },
+    command: (id, arr) => { commands.push(arr); return Promise.resolve({ ok: true }); },
+    onEvent: (id, ev) => { events.push(ev); return () => {}; },
+    setBounds: () => Promise.resolve({ ok: true }),
+  };
+  const store = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  const sandbox = makeRendererSandbox({
+    localStorage: store,
+    URL: URL,
+    CustomEvent: function (o) { return o || {}; },
+    Event: function () { return {}; },
+    document: undefined,
+    stellaflixVideo: { player },
+    StellaflixVideo: { player },
+  });
+  const SFV = loadMpvAdapter(sandbox);
+
+  const pending = SFV.open(
+    () => ({ x: 0, y: 0, width: 800, height: 450 }),
+    'http://elsewhere.example.com/a.mkv',
+    { title: 'a.mkv' }
+  );
+  await new Promise((r) => setImmediate(r)); // 等 createOverlay 真正发出、处于在途
+  assert.strictEqual(typeof resolveCreate, 'function', '前置：createOverlay 应已调用且在途');
+  assert.strictEqual(SFV._test._getSession(), null, '前置：createOverlay 在途尚无会话');
+
+  // 用户在 createOverlay IPC 在途时关闭播放器（session===null，旧实现直接返回）
+  await SFV.close();
+  resolveCreate({ ok: true, data: { playerId: 'ghost-player', overlayId: 'ghost-overlay' } });
+  const result = await pending;
+
+  assert.strictEqual(result, false, '被顶掉的续段应回退');
+  assert.strictEqual(SFV._test._getSession(), null, '不得赋值新 session（否则成幽灵 alwaysOnTop 窗）');
+  assert.deepStrictEqual(destroyed, ['ghost-player'], '必须回收刚建出的 overlay');
+  assert.deepStrictEqual(properties, [], '放弃后不得再设属性');
+  assert.deepStrictEqual(commands, [], '放弃后不得发 loadfile');
+  assert.deepStrictEqual(events, [], '放弃后不得注册事件监听');
+});
+
+test('Batch7 reviewer：正常路径不受 open 代次守卫影响', async () => {
+  const commands = [];
+  const properties = [];
+  const player = {
+    createOverlay: () => Promise.resolve({ ok: true, data: { playerId: 'p1', overlayId: 'o1' } }),
+    destroyOverlay: () => Promise.resolve({ ok: true }),
+    setProperty: (id, name) => { properties.push(name); return Promise.resolve({ ok: true }); },
+    command: (id, arr) => { commands.push(arr); return Promise.resolve({ ok: true }); },
+    onEvent: () => () => {},
+    setBounds: () => Promise.resolve({ ok: true }),
+  };
+  const store = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+  const sandbox = makeRendererSandbox({
+    localStorage: store,
+    URL: URL,
+    CustomEvent: function (o) { return o || {}; },
+    Event: function () { return {}; },
+    document: undefined,
+    stellaflixVideo: { player },
+    StellaflixVideo: { player },
+  });
+  const SFV = loadMpvAdapter(sandbox);
+
+  const result = await SFV.open(
+    () => ({ x: 0, y: 0, width: 800, height: 450 }),
+    'http://elsewhere.example.com/b.mkv',
+    { title: 'b.mkv' }
+  );
+
+  assert.strictEqual(result, true, '正常起播应成功接管');
+  assert.ok(SFV._test._getSession() && SFV._test._getSession().playerId === 'p1', '会话应建立');
+  assert.deepStrictEqual(properties, ['http-header-fields'], '先设头再 loadfile');
+  assert.strictEqual(JSON.stringify(commands),
+    JSON.stringify([['loadfile', 'http://elsewhere.example.com/b.mkv']]), '随后 loadfile');
+  await SFV.close();
+  assert.strictEqual(SFV._test._getSession(), null, 'close 后会话清空');
+});

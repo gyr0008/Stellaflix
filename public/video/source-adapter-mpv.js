@@ -162,6 +162,9 @@
   }
 
   var session = null; // { playerId, overlayId, offEvents:[], ro, container }
+  // open 代次：createOverlay IPC 在途时用户关闭播放器或又发起新起播，
+  // 旧续段必须能识别自己已失效，避免幽灵会话/overlay（Batch 7 reviewer 返修）。
+  var openSeq = 0;
 
   function noop() {}
 
@@ -191,6 +194,8 @@
     return Promise.resolve(close()).then(function () {
       var r = (typeof getRect === 'function' && getRect()) || { x: 0, y: 0, width: 800, height: 450 };
       var headers = ruleHeaders(meta.rule || {}, url).join(';');
+      // 本次 createOverlay 的代次令牌：续段开头复查，被 close/新起播顶掉就整段放弃
+      var seq = ++openSeq;
 
       return Promise.resolve(player.createOverlay({
         url: '',                       // 空 url：避免 mpv 启动即 loadfile（头还没设）
@@ -198,6 +203,15 @@
         x: r.x, y: r.y, width: r.width, height: r.height,
         extraArgs: EXTRA_ARGS,
       })).then(function (res) {
+        if (seq !== openSeq) {
+          // createOverlay 在途期间 close()（session 当时为 null 直接返回）或新起播已发生；
+          // 刚建的 overlay 立即回收，且不得赋值 session/注册监听，杜绝幽灵 alwaysOnTop 窗。
+          if (res && res.ok && res.data && res.data.playerId && typeof player.destroyOverlay === 'function') {
+            try { Promise.resolve(player.destroyOverlay(res.data.playerId)).catch(function () {}); } catch (e) {}
+          }
+          abRecord('mpv', false, Date.now() - t0, 'superseded');
+          return false;
+        }
         if (!res || !res.ok || !res.data) {
           var why = (res && (res.error || res.message)) || res;
           console.warn('[SFV-MPV-ONLINE] createOverlay 失败:', why);
@@ -276,6 +290,7 @@
   }
 
   function close() {
+    openSeq += 1; // 任何关闭请求都使在途 createOverlay 续段失效（即使当前 session 为 null）
     if (!session) return Promise.resolve();
     var s = session;
     session = null;
@@ -305,7 +320,8 @@
     abReport: abReport,
     _test: {
       stripProxyLayer: stripProxyLayer, ruleHeaders: ruleHeaders, SWITCH_KEY: SWITCH_KEY,
-      abRecord: abRecord, abReport: abReport, AB_KEY: AB_KEY, missingHint: missingHint
+      abRecord: abRecord, abReport: abReport, AB_KEY: AB_KEY, missingHint: missingHint,
+      _getSession: function () { return session; }
     }
   };
   SFV.sourceAdapterMpv = api;
