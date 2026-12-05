@@ -282,7 +282,12 @@
     } catch (e) {}
   }
   function wireVideoEvents() {
-    videoEl.addEventListener('loadedmetadata', updateTime);
+    // loadedmetadata：元数据就绪（HLS 即 MANIFEST_PARSED 之后）→ 刷新时长并落续播点。
+    // 续播统一在此时机处理，避免 src 设置前赋 currentTime 抛 InvalidStateError 被吞掉。
+    videoEl.addEventListener('loadedmetadata', function () {
+      updateTime();
+      applyPendingResume();
+    });
     // ==== Fix: loadeddata（首帧解码完成）立即替换 loading toast，
     // 解决 detail-source.js / play-orchestrator 非 Kazumi 路径下 loading toast 永久不消失的问题。
     videoEl.addEventListener('loadeddata', function () {
@@ -913,12 +918,34 @@
     } catch (e) { /* 历史存储回写失败不应阻塞播放进度保存 */ }
   }
 
+  // ---- 续播落点：元数据就绪后一次性 seek ----
+  // 旧实现（2026-12-06 前）在设置 src/HLS attach 之前直接赋 currentTime：
+  // readyState=HAVE_NOTHING 时赋值抛 InvalidStateError，被空 catch 吞掉，
+  // 常规起播路径（openUrl/openFile/HLS）从未真正续播。
+  // 现改为「登记 + 元数据就绪后落点」：_resumeApplied 保证单次会话只跳一次，
+  // _resumeRegSeq 防止上一轮会话登记的待跳位置在新会话（换片/退出）误生效。
+  var _pendingResumePos = 0;   // 本会话待恢复位置（秒），0=无
+  var _resumeRegSeq = -1;      // 登记时的 playbackSeq（会话序号）
+  var _resumeApplied = false;  // 本会话是否已处理过续播（无论是否落点）
+
+  function applyPendingResume() {
+    if (_resumeApplied || !_pendingResumePos) return;
+    if (_resumeRegSeq !== playbackSeq) return; // 登记已随换片/退出失效
+    var dur = videoEl ? videoEl.duration : 0;
+    if (!(dur > 0) || !isFinite(dur)) return;   // 元数据未就绪，继续等 loadedmetadata
+    _resumeApplied = true;                      // 已看完等情况也不重复处理
+    if (_pendingResumePos >= dur) return;       // 已看完：从头播（与旧语义一致）
+    try { videoEl.currentTime = _pendingResumePos; } catch (e) {}
+  }
+
   function restoreProgress() {
     if (!videoEl || !currentId) return;
     var p = SFV.model.getProgress(currentId);
-    if (p && p.position && (!videoEl.duration || p.position < videoEl.duration)) {
-      try { videoEl.currentTime = p.position; } catch (e) {}
-    }
+    var pos = (p && typeof p.position === 'number') ? p.position : 0;
+    _pendingResumePos = pos > 0 ? pos : 0;
+    _resumeRegSeq = playbackSeq;
+    _resumeApplied = false;
+    applyPendingResume(); // 极少数同步可得 duration 的场合立即落点
   }
 
   function togglePlay() {

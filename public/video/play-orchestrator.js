@@ -124,14 +124,9 @@
       });
     }
 
-    // 跨片源续播：切换前若旧 video 仍在播，抓 currentTime（必须先声明，否则 doPlay 内 ReferenceError 全盘起播失败）
-    var resumeAt = 0;
-    try {
-      if (SFV.player && typeof SFV.player.getVideoEl === 'function') {
-        var prevEl = SFV.player.getVideoEl();
-        if (prevEl && prevEl.currentTime > 5 && !prevEl.paused) resumeAt = prevEl.currentTime;
-      }
-    } catch (e) { resumeAt = 0; }
+    // 注：原「跨片源续播」把上一视频 currentTime 写入 meta 的续播位置字段，但全仓无消费方
+    // （死字段，2026-12-06 审查）。续播统一由 player.js 按进度键（id）在元数据就绪后
+    // 自行恢复，故此处不再制造该字段。
 
     // 直链播放：经 source-adapter 跨域直链走 /api/proxy；进度键锚定 站点:vod:集数
     var doPlay = function (playUrl) {
@@ -159,7 +154,6 @@
       if (ep && ep.header && SFV.source && typeof SFV.source.setMediaHeaders === 'function') {
         try { SFV.source.setMediaHeaders(playUrl, ep.header); } catch (e) {}
       }
-      if (resumeAt > 0) meta.resumeAt = resumeAt;
       // source.open：同步 true / 异步 Promise 都算已接管；仅同步 false 才回退 openUrl
       var opened = false;
       if (SFV.source) {
