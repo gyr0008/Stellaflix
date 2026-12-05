@@ -30,6 +30,7 @@ function loadMpv(options) {
   const createdWins = [];
   const procs = [];
   const spawnCalls = [];
+  const jobAssigns = [];
 
   class FakeOverlayWin extends EventEmitter {
     constructor(config) {
@@ -87,9 +88,15 @@ function loadMpv(options) {
   const fakeElectron = { BrowserWindow: FakeOverlayWin };
 
   const src = fs.readFileSync(path.join(__dirname, '..', 'desktop', 'mpv-controller.js'), 'utf8');
+  // Batch 1：显式提供假 jobObject，走「assign 可用」正常路径；
+  // 需要覆盖不可用分支时经 opts.jobObject 传 {}（vm 默认 require 兜底仍返回 {}）。
+  const fakeJobObject = opts.jobObject !== undefined ? opts.jobObject : {
+    assign: (pid) => { jobAssigns.push(pid); return Promise.resolve({ ok: true, pid }); },
+  };
   const stubs = {
     child_process: fakeCp, net: fakeNet, fs: fakeFs,
     path: realPath, os: realOs, crypto: realCrypto, electron: fakeElectron,
+    './win32-job-object': fakeJobObject,
   };
   const sandbox = {
     require: (id) => stubs[id] || {},
@@ -102,7 +109,7 @@ function loadMpv(options) {
   vm.runInContext(src, sandbox, { filename: 'mpv-controller.js' });
   const mpv = sandbox.module.exports;
   mpv.setConfig({ mpv: { enableLogging: false } });
-  return { mpv, procs, createdWins, spawnCalls };
+  return { mpv, procs, createdWins, spawnCalls, jobAssigns };
 }
 
 test('I2 desktop：mpv 进程退出 → _cleanupHandle 销毁 overlay 窗口并移除句柄', async () => {
@@ -185,4 +192,33 @@ test('I5：opts.hwnd 已是数字/十进制字符串 → 原样十进制传递�
   await str.mpv.createPlayer({ url: 'D:/dl/a.mkv', hwnd: String(HWND_DEC) });
   assert.strictEqual(widArg(str.spawnCalls[str.spawnCalls.length - 1]), '--wid=' + HWND_DEC,
     '十进制字符串句柄须原样十进制');
+});
+
+// ---------------------------------------------------------------------------
+// Batch 1：Job Object 守卫
+// 回归：mpv-controller createPlayer 新增的 jobObject.assign(proc.pid) 无存在性守卫，
+// vm 沙盒 require('./win32-job-object') 返回 {} → TypeError 沿 new Promise 执行体上抛
+// → createOverlay ok:false，本文件 5/5 断言连挂。修复为 typeof 守卫 + 不可用分支记日志。
+// ---------------------------------------------------------------------------
+
+test('Batch1：jobObject 可用时 spawn 后以子进程 pid 托管，overlay 照常创建', async () => {
+  const { mpv, procs, jobAssigns } = loadMpv();
+  const r = await mpv.createOverlay({ url: 'D:/dl/c.mkv', title: 'c.mkv', x: 0, y: 0, width: 640, height: 360 });
+  assert.strictEqual(r.ok, true, '前置：overlay 应创建成功');
+  assert.deepStrictEqual(jobAssigns, [procs[procs.length - 1].pid],
+    '正常路径：spawn 成功后应以 proc.pid 调用 jobObject.assign');
+});
+
+test('Batch1：jobObject 不可用（空对象）时守卫生效，createOverlay 仍成功', async () => {
+  // 复现原回归面：require 兜底返回 {}，assign 缺失。修复前此处 ok:false。
+  const { mpv, jobAssigns } = loadMpv({ jobObject: {} });
+  const r = await mpv.createOverlay({ url: 'D:/dl/d.mkv', title: 'd.mkv', x: 0, y: 0, width: 640, height: 360 });
+  assert.strictEqual(r.ok, true, '修复后：assign 缺失不得再令 overlay 创建失败');
+  assert.deepStrictEqual(jobAssigns, [], '不可用分支不应发起任何 assign 调用');
+});
+
+test('Batch1：jobObject.assign 返回失败对象时只告警，不阻断起播', async () => {
+  const { mpv } = loadMpv({ jobObject: { assign: () => Promise.resolve({ ok: false, error: 'boom' }) } });
+  const r = await mpv.createOverlay({ url: 'D:/dl/e.mkv', title: 'e.mkv', x: 0, y: 0, width: 640, height: 360 });
+  assert.strictEqual(r.ok, true, 'assign 失败应被吞掉并记日志，overlay 照常创建');
 });

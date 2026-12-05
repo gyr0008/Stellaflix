@@ -29,6 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const jobObject = require('./win32-job-object'); // Job Object 兜底回收（宿主死亡时连带清理 mpv 树）
 
 // lazy require electron（避免顶层 require 在 electron 尚未 boot 时失败）
 let _electron = null;
@@ -206,6 +207,18 @@ function createPlayer(opts) {
         _reqId: 1, _pending: new Map(),
       };
       _handles.set(id, handle);
+      // Job Object 兜底：spawn 成功即纳入 KILL_ON_JOB_CLOSE 托管；失败只告警，不阻断播放。
+      // jobObject 不可用（非 Windows / 模块加载异常 / 测试沙盒 require 返回空对象）时跳过并记录，
+      // 不得裸调 assign：否则 TypeError 会沿 new Promise 执行体上抛，令整个起播失败。
+      if (proc.pid) {
+        if (typeof (jobObject && jobObject.assign) !== 'function') {
+          _log('job object unavailable pid=' + proc.pid);
+        } else {
+          jobObject.assign(proc.pid).then((r) => {
+            if (!r.ok) _log('job assign failed pid=' + proc.pid, r.error || r.unsupported);
+          }).catch((e) => _log('job assign error pid=' + proc.pid, e.message));
+        }
+      }
       proc.on('exit', (code) => { _onProcessExit(id, code); });
       proc.on('error', (e) => { _log('proc error', id, e.message); });
       _connectSocket(pipePath).then(sock => {
