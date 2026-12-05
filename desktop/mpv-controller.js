@@ -31,6 +31,18 @@ const os = require('os');
 const crypto = require('crypto');
 const jobObject = require('./win32-job-object'); // Job Object 兜底回收（宿主死亡时连带清理 mpv 树）
 
+// Batch 5：createPlayer/createOverlay 的 extraArgs 键白名单。
+// extraArgs 只能由已校验发送方的渲染层 IPC 传入，且仅限现有合法调用方
+// （public/video/source-adapter-mpv.js 的 EXTRA_ARGS）使用的五个缓存/配置项；
+// 能力型选项（--script / --input-ipc-server / --wid / --force-media-title 等）一律过滤。
+const MPV_EXTRA_ARG_KEYS = new Set([
+  'no-config',
+  'demuxer-max-bytes',
+  'demuxer-readahead-secs',
+  'cache-pause',
+  'cache-pause-initial',
+]);
+
 // lazy require electron（避免顶层 require 在 electron 尚未 boot 时失败）
 let _electron = null;
 function getElectron() {
@@ -187,7 +199,17 @@ function createPlayer(opts) {
     args.push('--demuxer-readahead-secs=20');
     args.push('--cache-pause=yes');
     args.push('--cache-pause-initial=yes');
-    if (Array.isArray(opts.extraArgs)) args.push(...opts.extraArgs);
+    if (Array.isArray(opts.extraArgs)) {
+      for (const item of opts.extraArgs) {
+        if (typeof item !== 'string' || !item) continue;
+        const key = item.split('=', 1)[0].replace(/^--?/, '').toLowerCase();
+        if (!MPV_EXTRA_ARG_KEYS.has(key)) { _log('extraArg 已拦截:', item); continue; }
+        args.push(item);
+      }
+    }
+    // Batch 5：`--` 终止符——其后内容一律按位置参数（媒体文件）解析；
+    // url 即使以 `-` 开头也不会被 mpv 当作选项解析。
+    args.push('--');
     if (opts.url) args.push(opts.url);
 
     return new Promise((resolve, reject) => {

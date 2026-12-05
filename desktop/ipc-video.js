@@ -12,6 +12,11 @@
  *   - 二者职责清晰：音乐态 handler 在 main.js，影视态 handler 在本文件
  *
  * 加载顺序：main.js → require('./ipc-video') → initIpc()
+ *
+ * Batch 5（IPC 安全加固）：
+ *   - 所有 handler 经 handle() 统一做发送方校验（main.js 注入 isTrustedMainWindowIpc）；
+ *   - mpv-command / mpv-get-property / mpv-set-property 走命令/属性白名单，
+ *     白名单逐个对齐 preload 桥（window.stellaflixVideo.player）在渲染层的真实使用点。
  */
 
 const { ipcMain } = require('electron');
@@ -23,7 +28,69 @@ const protocolAdapters = require('./protocol-adapters');
 
 let _log = () => {};
 
-function initIpc() {
+// -----------------------------------------------------------------------
+//  Batch 5：发送方校验 + 命令/属性白名单
+// -----------------------------------------------------------------------
+// 校验器由 main.js 注入（复用其 isTrustedMainWindowIpc：仅主窗口本地文档、非子框架）。
+// 未注入时保持既有派发行为（与 bangumi-mirror 的 opt-in 模式一致；既有单测/工具以无 sender
+// 事件直接调用 handler，注入后由 main.js 在生产路径统一接管）。
+let _isTrustedSender = null;
+
+// mpv JSON IPC 命令白名单：对齐 preload 暴露面在渲染层的全部真实使用点。
+// 目前仅在线 mpv 内核起播使用 player.command(id, ['loadfile', url])；
+// 'stop' 为内部 stopAndClean 专用（不经 IPC command 通道），故不在列。
+const MPV_COMMAND_ALLOWLIST = new Set(['loadfile']);
+
+// 属性白名单：对齐渲染层 getProperty/setProperty 实际读写的属性——
+// time-pos / duration（进度轮询）、pause / volume（汇联播控条）、http-header-fields（内核直连头）。
+const MPV_PROPERTY_ALLOWLIST = new Set(['time-pos', 'duration', 'pause', 'volume', 'http-header-fields']);
+
+/** 统一注册：先做发送方校验（注入时），再派发。返回形状一律 {ok:true,data} / {ok:false,error}。 */
+function handle(channel, fn) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (typeof _isTrustedSender === 'function' && !_isTrustedSender(event)) {
+      return { ok: false, error: 'UNTRUSTED_SENDER' };
+    }
+    return fn(...args);
+  });
+}
+
+/** 校验 mpv 命令数组；返回 null（放行）或 {ok:false,error}（拒绝）。 */
+function checkCommand(cmd) {
+  if (!Array.isArray(cmd) || cmd.length === 0) return { ok: false, error: 'INVALID_COMMAND' };
+  const name = cmd[0];
+  if (typeof name !== 'string' || !MPV_COMMAND_ALLOWLIST.has(name)) {
+    return { ok: false, error: 'COMMAND_NOT_ALLOWED' };
+  }
+  // loadfile 仅接受 [loadfile, url] 形态（渲染层唯一用法），多余参数一律拒绝
+  if (name === 'loadfile' && (cmd.length !== 2 || typeof cmd[1] !== 'string')) {
+    return { ok: false, error: 'INVALID_COMMAND_ARGS' };
+  }
+  for (let i = 1; i < cmd.length; i++) {
+    const v = cmd[i];
+    if (v !== null && typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') {
+      return { ok: false, error: 'INVALID_COMMAND_ARGS' };
+    }
+  }
+  return null;
+}
+
+/** 校验属性名/值；返回 null（放行）或 {ok:false,error}（拒绝）。 */
+function checkProperty(name, value) {
+  if (typeof name !== 'string' || !MPV_PROPERTY_ALLOWLIST.has(name)) {
+    return { ok: false, error: 'PROPERTY_NOT_ALLOWED' };
+  }
+  if (value !== undefined && value !== null
+      && typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+    return { ok: false, error: 'INVALID_PROPERTY_VALUE' };
+  }
+  return null;
+}
+
+function initIpc(options) {
+  const opts = options || {};
+  _isTrustedSender = typeof opts.isTrustedSender === 'function' ? opts.isTrustedSender : null;
+
   const cfg = videoConfig.get();
   mpvCtrl.setConfig(cfg);
   download.setConfig(cfg);
@@ -31,47 +98,53 @@ function initIpc() {
   if (cfg.mpv && cfg.mpv.enableLogging) _log = (...a) => console.log('[video-ipc]', ...a);
 
   // ---- 播放器 ----
-  ipcMain.handle('stellaflix-video:mpv-create', async (_e, opts) => {
-    try { const r = await mpvCtrl.createPlayer(opts); return { ok: true, data: r }; }
+  handle('stellaflix-video:mpv-create', async (opts2) => {
+    try { const r = await mpvCtrl.createPlayer(opts2); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:mpv-destroy', async (_e, id) => {
+  handle('stellaflix-video:mpv-destroy', async (id) => {
     try { const r = await mpvCtrl.destroyPlayer(id); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:mpv-command', async (_e, { id, cmd }) => {
+  handle('stellaflix-video:mpv-command', async ({ id, cmd }) => {
+    const denied = checkCommand(cmd);
+    if (denied) return denied;
     try { const r = await mpvCtrl.command(id, cmd); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:mpv-get-property', async (_e, { id, name }) => {
+  handle('stellaflix-video:mpv-get-property', async ({ id, name }) => {
+    const denied = checkProperty(name);
+    if (denied) return denied;
     try { const r = await mpvCtrl.getProperty(id, name); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:mpv-set-property', async (_e, { id, name, value }) => {
+  handle('stellaflix-video:mpv-set-property', async ({ id, name, value }) => {
+    const denied = checkProperty(name, value);
+    if (denied) return denied;
     try { const r = await mpvCtrl.setProperty(id, name, value); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:mpv-seek', async (_e, { id, sec }) => {
+  handle('stellaflix-video:mpv-seek', async ({ id, sec }) => {
     try { const r = await mpvCtrl.seek(id, sec); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:mpv-stop-clean', async (_e, id) => {
+  handle('stellaflix-video:mpv-stop-clean', async (id) => {
     try { const r = await mpvCtrl.stopAndClean(id); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:mpv-list', async () => {
+  handle('stellaflix-video:mpv-list', async () => {
     return { ok: true, data: mpvCtrl.listPlayers() };
   });
-  ipcMain.handle('stellaflix-video:mpv-overlay-create', async (_e, opts) => {
-    try { const r = await mpvCtrl.createOverlay(opts); return r; }
+  handle('stellaflix-video:mpv-overlay-create', async (opts2) => {
+    try { const r = await mpvCtrl.createOverlay(opts2); return r; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:mpv-overlay-destroy', async (_e, playerId) => {
+  handle('stellaflix-video:mpv-overlay-destroy', async (playerId) => {
     try { const r = await mpvCtrl.destroyOverlay(playerId); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
   // D1：overlay 窗口 bounds 跟随渲染层视频容器 rect（CSS px，主进程做 zoom/偏移换算）
-  ipcMain.handle('stellaflix-video:mpv-overlay-set-bounds', async (_e, { id, rect }) => {
+  handle('stellaflix-video:mpv-overlay-set-bounds', async ({ id, rect }) => {
     try { return { ok: true, data: mpvCtrl.setOverlayRect(id, rect) }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
@@ -86,50 +159,50 @@ function initIpc() {
   });
 
   // ---- 协议 ----
-  ipcMain.handle('stellaflix-video:protocol-resolve-emby', async (_e, { url, creds }) => {
+  handle('stellaflix-video:protocol-resolve-emby', async ({ url, creds }) => {
     try { const r = await protocolAdapters.emby.resolve(url, creds); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:protocol-resolve-alist', async (_e, { url, token }) => {
+  handle('stellaflix-video:protocol-resolve-alist', async ({ url, token }) => {
     try { const r = await protocolAdapters.alist.resolve(url, token); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:protocol-resolve-aliyun', async (_e, { fileId, driveId, refreshToken }) => {
+  handle('stellaflix-video:protocol-resolve-aliyun', async ({ fileId, driveId, refreshToken }) => {
     try { const r = await protocolAdapters.aliyun.resolve(fileId, driveId, refreshToken); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:protocol-resolve-webdav', async (_e, { url, creds }) => {
+  handle('stellaflix-video:protocol-resolve-webdav', async ({ url, creds }) => {
     try { const r = await protocolAdapters.webdav.resolve(url, creds); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
 
   // ---- 下载 ----
-  ipcMain.handle('stellaflix-video:qbt-add', async (_e, opts) => {
+  handle('stellaflix-video:qbt-add', async (opts2) => {
     try {
       await download.start();
-      const r = await download.addTorrent(opts);
+      const r = await download.addTorrent(opts2);
       return { ok: true, data: r };
     } catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:qbt-list', async (_e, filter) => {
+  handle('stellaflix-video:qbt-list', async (filter) => {
     try { const r = await download.listTorrents(filter); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:qbt-files', async (_e, hash) => {
+  handle('stellaflix-video:qbt-files', async (hash) => {
     try { const r = await download.getTorrentFiles(hash); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:qbt-delete', async (_e, { hash, deleteFiles }) => {
+  handle('stellaflix-video:qbt-delete', async ({ hash, deleteFiles }) => {
     try { const r = await download.deleteTorrent(hash, deleteFiles); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  ipcMain.handle('stellaflix-video:qbt-progress', async (_e, hash) => {
+  handle('stellaflix-video:qbt-progress', async (hash) => {
     try { const r = await download.getProgress(hash); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
 
   // ---- ffmpeg ----
-  ipcMain.handle('stellaflix-video:ffprobe-probe', async (_e, { input }) => {
+  handle('stellaflix-video:ffprobe-probe', async ({ input }) => {
     try { const r = await ffprobe.probe(input); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
@@ -137,4 +210,8 @@ function initIpc() {
   _log('video IPC handlers registered');
 }
 
-module.exports = { initIpc };
+module.exports = {
+  initIpc,
+  MPV_COMMAND_ALLOWLIST,
+  MPV_PROPERTY_ALLOWLIST,
+};

@@ -7170,7 +7170,8 @@ if (!_lock) {
       videoConfig.init(appPaths);
       mpvController.setConfig(videoConfig.get());
       downloadManager.setConfig(videoConfig.get());
-      initVideoIpc();
+      // Batch 5：复用主窗口发送方校验（仅主窗口本地文档、非子框架可调用影视态 IPC）
+      initVideoIpc({ isTrustedSender: isTrustedMainWindowIpc });
       initAutoUpdater();
       downloadManager.cleanOrphans();
       console.log('[StellaflixVideo] 影视态初始化完成（mainWindow 待 createWindow 后绑定）');
