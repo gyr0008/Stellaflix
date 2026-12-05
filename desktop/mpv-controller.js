@@ -351,14 +351,13 @@ function seek(id, sec) {
   return command(id, ['seek', sec, 'absolute']);
 }
 
-/** 停止并清空缓存（对齐 PDF 看完即删） */
+/**
+ * 停止播放（对齐 PDF 看完即删）。
+ * Batch 7：原实现读取 h.meta 的缓存文件字段并 unlink，但全仓从未给该字段赋值（死分支）；
+ * 缓存/下载文件的删除由 download-manager 与调用方（汇联控件条）负责，此处不再重复删除。
+ */
 function stopAndClean(id) {
-  return command(id, ['stop']).then(() => {
-    const h = _handles.get(id);
-    if (h && h.meta && h.meta.cacheFile) {
-      try { fs.unlinkSync(h.meta.cacheFile); } catch (e) {}
-    }
-  });
+  return command(id, ['stop']);
 }
 
 /** 列出所有实例 */
@@ -517,6 +516,9 @@ async function shutdown() {
       _killProcessTree(h.proc);
       await _waitForExit(h.proc, 400);
     }
+    // Batch 7：退出路径同样必须销毁 overlay（对齐 _cleanupHandle），
+    // 否则 alwaysOnTop 未 parent 子窗残留屏幕，且句柄被丢弃后渲染层再也无法经 destroyOverlay 清理。
+    if (h.overlayWin) { try { h.overlayWin.destroy(); } catch (_) {} h.overlayWin = null; }
     try { fs.unlinkSync(h.pipePath); } catch (_) {}
     _handles.delete(id);
   }));

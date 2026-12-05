@@ -318,6 +318,11 @@
   function onPlayerClose() {
     // HLS 实例状态已迁至 source-adapter-hls.js
     if (SFV.sourceAdapterHls && SFV.sourceAdapterHls.destroy) SFV.sourceAdapterHls.destroy();
+    // Batch 7：在线 mpv 内核（source-adapter-mpv）必须同步回收——否则关闭播放器后
+    // overlay 子窗与 mpv 进程残留（关播放器不再只是渲染层隐藏）。
+    if (SFV.sourceAdapterMpv && typeof SFV.sourceAdapterMpv.close === 'function') {
+      try { SFV.sourceAdapterMpv.close(); } catch (e) {}
+    }
     if (activeFlv) {
       try { activeFlv.destroy(); } catch (e) {}
       activeFlv = null;

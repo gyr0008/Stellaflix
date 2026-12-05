@@ -6790,6 +6790,9 @@ async function createWindowOnce() {
     console.warn('[StartupWindow] did-fail-load:', errorCode, errorDescription, validatedURL || '');
   });
   win.webContents.on('render-process-gone', (_event, details) => {
+    // Batch 7：渲染进程消失后必须回收在线 mpv 内核与 overlay，否则崩溃重载后旧播放器成孤儿；
+    // shutdown 同时销毁 overlay 子窗并杀进程树，与退出路径同一回收口径。
+    try { mpvController.shutdown().catch(() => {}); } catch (_) {}
     const cleanupPromise = Promise.allSettled([
       stopWallpaperEngineRuntimeForRenderer(`render-process-gone:${details && details.reason || 'unknown'}`, { rendererLifecycle: true }),
       closeWallpaperWindow(`main-renderer-gone:${details && details.reason || 'unknown'}`),
@@ -7010,6 +7013,8 @@ async function createWindowOnce() {
     finishWallpaperEngineVisibleHostResume(win);
     if (mainWindow === win) {
       closeOverlayWindows('main-window-closed');
+      // Batch 7：主窗关闭后回收在线 mpv 内核与 overlay，避免残留子窗/进程
+      try { mpvController.shutdown().catch(() => {}); } catch (_) {}
       mainWindow = null;
     }
     miniPlayerRuntime.notifyMainWindowStateChanged();

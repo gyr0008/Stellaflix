@@ -49,17 +49,20 @@
    */
   function closeBrowseBehindPlayer() {
     var done = false;
+    var timer = null;
     function onOpen() { finish(); }
     function finish() {
       if (done) return;
       done = true;
+      // Batch 7：早退/事件命中都必须撤销 12s 兜底定时器，避免定时器悬挂持有监听引用
+      if (timer) { clearTimeout(timer); timer = null; }
       try { global.removeEventListener('sfv:player-open', onOpen); } catch (e) {}
       dep('close')();
     }
     if (!SFV.player || typeof SFV.player.isOpen !== 'function') { finish(); return; } // 无播放器：立即关，行为同旧版
     if (SFV.player.isOpen()) { finish(); return; }
     try { global.addEventListener('sfv:player-open', onOpen); } catch (e) {}
-    setTimeout(finish, 12000);
+    timer = setTimeout(finish, 12000);
   }
 
   /**
