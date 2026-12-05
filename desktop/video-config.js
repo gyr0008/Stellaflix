@@ -86,6 +86,8 @@ function init(appPaths) {
       userAgent: raw.network?.userAgent || 'Stellaflix/0.1.0 Video',
       timeout: raw.network?.timeout || 30000,
       maxRetries: raw.network?.maxRetries || 3,
+      // 协议适配层 3xx 跳转上限（防无限递归/放大攻击面）
+      maxRedirects: raw.network?.maxRedirects || 5,
       enableProxy: raw.network?.enableProxy === true,
       proxyUrl: raw.network?.proxyUrl || '',
     },

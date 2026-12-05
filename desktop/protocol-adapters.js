@@ -22,6 +22,15 @@
  *   - 主进程侧跑（Node http/https 模块），渲染进程不直接跨域请求
  *   - 鉴权凭据由渲染进程通过 IPC 传入，不落盘
  *   - 每个适配器独立文件，可插拔
+ *
+ * Batch 6（安全修复）：
+ *   - httpRequest 3xx 跳转有次数上限（network.maxRedirects，默认 5）；
+ *     跨 host 跳转剥离 Authorization / X-Emby-* / token 等敏感头，同源跳转保留。
+ *   - Emby itemId/base 改用 URL 解析，GUID 形 id 不再被 `\w` 正则裁断。
+ *
+ * 现状说明（Batch 6 处置结论）：截至本批，四个适配器在渲染层仍无调用方；
+ * 保留为可复用能力层，但已在 ipc-video.js 按 video-config.protocols.*.enabled
+ * 接入禁用门禁（未配置时默认放行）。若后续确认永久不用，可按仓库归档惯例下线。
  */
 
 const http = require('http');
@@ -35,8 +44,24 @@ function setConfig(cfg) { _config = cfg; }
 // -----------------------------------------------------------------------
 //  通用 HTTP 请求
 // -----------------------------------------------------------------------
+// 跳转敏感头：跨 host（origin 变化）跳转时必须剥离，避免凭据被转发到第三方主机。
+const SENSITIVE_HEADERS = new Set([
+  'authorization', 'proxy-authorization', 'cookie',
+  'x-emby-authorization', 'x-emby-token', 'token', 'api_key', 'apikey', 'x-api-key',
+]);
+
+/** 默认跳转上限：既防无限递归，也限制慢速放大攻击面。 */
+const DEFAULT_MAX_REDIRECTS = 5;
+
+function isSameOrigin(a, b) {
+  try { return new URL(a).origin === new URL(b).origin; } catch (_) { return false; }
+}
+
 function httpRequest(url, opts) {
   opts = opts || {};
+  // _redirects 为内部递归入参，不对外暴露
+  const redirects = opts._redirects || 0;
+  const maxRedirects = _config?.network?.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
   const mod = url.startsWith('https') ? https : http;
   return new Promise((resolve, reject) => {
     const u = new URL(url);
@@ -44,7 +69,26 @@ function httpRequest(url, opts) {
     const reqOpts = { hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.pathname + u.search, method: opts.method || 'GET', headers };
     const req = mod.request(reqOpts, res => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return httpRequest(res.headers.location, opts).then(resolve, reject);
+        if (redirects >= maxRedirects) {
+          if (typeof res.destroy === 'function') res.destroy();
+          return reject(new Error('http redirects exceeded'));
+        }
+        let next;
+        try { next = new URL(res.headers.location, url).href; }
+        catch (_) {
+          if (typeof res.destroy === 'function') res.destroy();
+          return reject(new Error('invalid redirect location'));
+        }
+        const nextOpts = Object.assign({}, opts, { _redirects: redirects + 1 });
+        // 仅在跨 host 跳转时剥敏感头；同源跳转保留鉴权（如 Emby 站内重定向）
+        if (!isSameOrigin(url, next)) {
+          const kept = {};
+          for (const k of Object.keys(nextOpts.headers || {})) {
+            if (!SENSITIVE_HEADERS.has(k.toLowerCase())) kept[k] = nextOpts.headers[k];
+          }
+          nextOpts.headers = kept;
+        }
+        return httpRequest(next, nextOpts).then(resolve, reject);
       }
       let data = '';
       res.setEncoding('utf8');
@@ -69,10 +113,16 @@ function jsonRequest(url, opts) {
 // -----------------------------------------------------------------------
 const emby = {
   async resolve(url, creds) {
-    // url 形如 http://server:8096 或含 itemId
-    const u = url.replace(/\/$/, '');
-    const itemId = u.split('/').pop();
-    const base = u.replace(/\/\w+$/, '');
+    // url 约定：{origin}[/{子路径}]/{itemId}，例如 http://server:8096/{itemId}
+    // 或反向代理子路径 http://host/emby/{itemId}；base 为 origin + 子路径
+    // 用 URL 解析，避免旧 `split('/').pop()` + `\w+` 正则把 GUID 的连字符裁断、
+    // 也不再把端口号误当 itemId。
+    const u = new URL(url);
+    const segments = u.pathname.split('/').filter(Boolean);
+    if (segments.length === 0) throw new Error('Emby URL 缺少 itemId');
+    const itemId = segments[segments.length - 1];
+    const basePath = segments.slice(0, -1).join('/');
+    const base = u.origin + (basePath ? '/' + basePath : '');
     const authBody = JSON.stringify({ Username: creds.username, Pw: creds.password });
     const authRes = await httpRequest(base + '/Users/AuthenticateByName', {
       method: 'POST',

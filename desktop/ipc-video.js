@@ -17,6 +17,10 @@
  *   - 所有 handler 经 handle() 统一做发送方校验（main.js 注入 isTrustedMainWindowIpc）；
  *   - mpv-command / mpv-get-property / mpv-set-property 走命令/属性白名单，
  *     白名单逐个对齐 preload 桥（window.stellaflixVideo.player）在渲染层的真实使用点。
+ *
+ * Batch 6（协议适配器安全）：
+ *   - protocol-resolve-* 先过 video-config.protocols.*.enabled 门禁，禁用即 {ok:false}，
+ *     不触达适配器；未配置 protocols 时按默认放行（兼容旧配置与既有测试）。
  */
 
 const { ipcMain } = require('electron');
@@ -95,7 +99,16 @@ function initIpc(options) {
   mpvCtrl.setConfig(cfg);
   download.setConfig(cfg);
   ffprobe.setConfig(cfg);
+  // 存在性守卫：部分测试/工具以裁剪过的协议适配桩加载本模块，未带 setConfig 时跳过
+  if (typeof protocolAdapters.setConfig === 'function') protocolAdapters.setConfig(cfg);
   if (cfg.mpv && cfg.mpv.enableLogging) _log = (...a) => console.log('[video-ipc]', ...a);
+
+  // Batch 6：协议适配器门禁——video-config.protocols.*.enabled 真正生效。
+  // 未配置 protocols（旧配置或测试桩）时按默认放行，保持既有行为。
+  const protocolEnabled = (name) => {
+    const p = cfg && cfg.protocols;
+    return !p || p[name] !== false;
+  };
 
   // ---- 播放器 ----
   handle('stellaflix-video:mpv-create', async (opts2) => {
@@ -158,20 +171,24 @@ function initIpc(options) {
     });
   });
 
-  // ---- 协议 ----
+  // ---- 协议（Batch 6：先过 enabled 门禁，禁用即拒绝且不触达适配器）----
   handle('stellaflix-video:protocol-resolve-emby', async ({ url, creds }) => {
+    if (!protocolEnabled('emby')) return { ok: false, error: 'PROTOCOL_DISABLED' };
     try { const r = await protocolAdapters.emby.resolve(url, creds); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
   handle('stellaflix-video:protocol-resolve-alist', async ({ url, token }) => {
+    if (!protocolEnabled('alist')) return { ok: false, error: 'PROTOCOL_DISABLED' };
     try { const r = await protocolAdapters.alist.resolve(url, token); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
   handle('stellaflix-video:protocol-resolve-aliyun', async ({ fileId, driveId, refreshToken }) => {
+    if (!protocolEnabled('aliyun')) return { ok: false, error: 'PROTOCOL_DISABLED' };
     try { const r = await protocolAdapters.aliyun.resolve(fileId, driveId, refreshToken); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
   handle('stellaflix-video:protocol-resolve-webdav', async ({ url, creds }) => {
+    if (!protocolEnabled('webdav')) return { ok: false, error: 'PROTOCOL_DISABLED' };
     try { const r = await protocolAdapters.webdav.resolve(url, creds); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
