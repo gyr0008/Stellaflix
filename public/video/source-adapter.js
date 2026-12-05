@@ -427,8 +427,8 @@
         // Batch 8：8s 超时/中断说明内容类型未知，不得把原分享页（可能是 HTML）直喂播放器
         // （N2「HTML 不入播放器」）。非 HTML 的真实流仍按原直链回落（见上）。
         if (timedOut) {
+          // 提示统一由编排器 settleSwitchFailure 给出（避免双 toast），此处仅留诊断日志
           if (global.console) global.console.warn('[SFV source] 分享页探测超时，放弃起播');
-          if (SFV.online && SFV.online.toast) SFV.online.toast('分享页探测超时，已停止起播');
           return false;
         }
         return SFV.player.openUrl(r.playUrl, { id: pid, title: r.title });

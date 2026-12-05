@@ -82,14 +82,14 @@
   function armPlaybackSwitch(key, prevKey, isStale, failMsg) {
     if (!playbackSession) return;
     playbackSession._switchConfirmKey = key || null;
-    playbackSession._switchFail = function (msg) {
+    playbackSession._switchFail = function (msg, quiet) {
       if (isStale && isStale()) return;
       if (playbackSession) {
         playbackSession.currentKey = (prevKey != null) ? prevKey : null;
         playbackSession.switching = false;
         playbackSession.switchStartedAt = 0;
       }
-      toast(msg || failMsg || '该源无法播放，已保持原片源');
+      if (!quiet) toast(msg || failMsg || '该源无法播放，已保持原片源');
     };
   }
 
@@ -155,9 +155,11 @@
       toast(msg || '切换片源失败，已保持原片源');
     }
     function armOk() {
-      // 起播链路成功后由编排器回调 confirm；此处不提前改 currentKey
-      if (stale()) return;
+      // 起播链路成功后由编排器回调 confirm；此处不提前改 currentKey。
+      // 返回是否已武装：调用方未武装不得进入 doPlayEpisode，否则新播放意图放行后旧切换仍会起播。
+      if (stale()) return false;
       armPlaybackSwitch(key, prevKey, stale, '切换片源失败，已保持原片源');
+      return true;
     }
 
     if (c.kind === 'kazumi') {
@@ -180,7 +182,7 @@
         };
         var ep0 = pickEpisode(episodes);
         if (!ep0 || !ep0.url) { fail('该源无可播放地址'); return; }
-        armOk();
+        if (!armOk()) return;
         if (episodes.length === 1 && plays.length === 1) doPlayEpisode(v2, ep0, plays[0]);
         else if (SFV.online && SFV.online.playEpisode) SFV.online.playEpisode(v2, ep0, plays[0], { plays: plays, fromIndex: 0 });
         else fail('播放模块未就绪');
@@ -195,7 +197,7 @@
     if (!v.sourceId || v.vodId == null) { fail('该源缺少影片信息'); return; }
     if (!SFV.sources || !SFV.sources.detail) { fail('CMS 不可用'); return; }
     SFV.sources.detail(v.sourceId, v.vodId).then(function (res) {
-      if (mySeq !== switchSeq) return;
+      if (stale()) return; // 含 playIntentSeq：新播放意图（续播等）放行后旧切换整段丢弃
       if (!res || !res.ok || !res.plays || !res.plays.length) { fail('该源无播放地址'); return; }
       var v2 = {
         key: (v.sourceId || '?') + ':' + (v.vodId || ''),
@@ -208,7 +210,7 @@
       var play0 = res.plays[0];
       var mainEp = pickEpisode(play0.episodes);
       if (!mainEp || !mainEp.url) { fail('该源无可播放地址'); return; }
-      armOk();
+      if (!armOk()) return;
       if (play0.episodes.length === 1 && res.plays.length === 1) doPlayEpisode(v2, mainEp, play0);
       else if (SFV.online && SFV.online.playEpisode) SFV.online.playEpisode(v2, mainEp, play0, { plays: res.plays, fromIndex: 0 });
       else fail('播放模块未就绪');
@@ -244,13 +246,16 @@
     }
     return true;
   }
-  /** 编排器/解析失败时调用：回滚高亮。 */
-  function failPlaybackSwitch(msg) {
+  /**
+   * 编排器/解析失败时调用：回滚高亮。
+   * quiet=true 表示调用方（编排器）已直接给出用户提示，本层只做静默回滚，避免双 toast。
+   */
+  function failPlaybackSwitch(msg, quiet) {
     if (!playbackSession || typeof playbackSession._switchFail !== 'function') return;
     var fn = playbackSession._switchFail;
     playbackSession._switchFail = null;
     playbackSession._switchConfirmKey = null;
-    try { fn(msg); } catch (e) {}
+    try { fn(msg, quiet); } catch (e) {}
   }
 
   /**

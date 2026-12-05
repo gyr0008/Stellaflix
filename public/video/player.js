@@ -876,6 +876,12 @@
     } catch (e) { /* 首页卡片刷新失败不应影响关闭播放器 */ }
   }
 
+  // 仅隐藏播放器遮罩（不动媒体实例/会话）：供起播失败回滚时收起 prepareForPlay 点亮的空遮罩。
+  function hideOverlay() {
+    if (!overlay) return;
+    overlay.classList.remove('sfv-show');
+  }
+
   function getVideoEl() { ensureOverlay(); return videoEl; }
   function getCurrentMeta() { return currentMeta || null; }
   function setCurrentUrl(u) { currentUrl = u; }
@@ -1141,7 +1147,7 @@
   reg('hasPrevEpisode', hasPrevEpisode); reg('hasNextEpisode', hasNextEpisode);
   reg('setRoads', setRoads); reg('getRoads', getRoads); reg('switchRoad', switchRoad); reg('getRoadFromIndex', getRoadFromIndex);
   reg('openFile', openFile); reg('openUrl', openUrl); reg('openEmbed', openEmbed); reg('close', close);
-  reg('prepareForPlay', prepareForPlay); reg('clearEmbed', clearEmbed);
+  reg('prepareForPlay', prepareForPlay); reg('hideOverlay', hideOverlay); reg('clearEmbed', clearEmbed);
   reg('saveProgress', saveProgress); reg('restoreProgress', restoreProgress);
   reg('togglePlay', togglePlay); reg('seek', seek); reg('cycleSpeed', cycleSpeed); reg('setSpeed', setSpeed);
   reg('toggleFullscreen', toggleFullscreen); reg('onFullscreenChange', onFullscreenChange);

@@ -90,7 +90,7 @@ function loadIntegration(opts) {
         getVideoEl: () => null,
         setMeta() {}, setPlaylist() {}, setPlayEpisodeAt() {}, setRoads() {}, setPlayNext() {},
         openUrl: (url) => { opened.push(url); },
-        prepareForPlay() {}, setCurrentUrl() {},
+        prepareForPlay() {}, setCurrentUrl() {}, hideOverlay() {},
         getPlaybackSeq: () => 1, isStaleSeq: () => false,
       },
       source: {
@@ -337,6 +337,7 @@ function loadProbeSandbox(fetchImpl) {
         prepareForPlay() { calls.push(['prepareForPlay']); },
         setCurrentUrl() {},
         openUrl(url) { calls.push(['openUrl', url]); },
+        hideOverlay() { calls.push(['hideOverlay']); },
         getVideoEl() { return { src: '', load() {}, play: () => Promise.reject(new Error('no')) }; },
         getPlaybackSeq: () => seqRef.v,
         isStaleSeq: (s) => s !== seqRef.v,
@@ -351,6 +352,7 @@ function loadProbeSandbox(fetchImpl) {
   vm.createContext(sandbox);
   vm.runInContext(readSrc('source-adapter-core.js'), sandbox, { filename: 'source-adapter-core.js' });
   vm.runInContext(readSrc('source-adapter.js'), sandbox, { filename: 'source-adapter.js' });
+  vm.runInContext(readSrc('play-orchestrator.js'), sandbox, { filename: 'play-orchestrator.js' });
   return {
     SFV: sandbox.StellaflixVideo,
     calls,
@@ -368,4 +370,55 @@ test('5 分享页探测 8s 超时：不得把原分享页 URL 直喂播放器', 
   assert.strictEqual(out, false, '超时须放弃起播');
   assert.strictEqual(env.calls.filter((c) => c[0] === 'openUrl').length, 0,
     '超时后绝不得回落 openUrl 直喂分享页 HTML');
+});
+
+// -------- reviewer 返修回归：P1 旧切换被新播放意图取代 / P2 失败形态 --------
+
+test('3E 旧切换被新播放意图取代：不得起播、不改写 currentKey（P1）', async () => {
+  const detailD = deferred();
+  const env = loadIntegration({
+    openResult: true,
+    sources: { detail: () => detailD.p },
+  });
+  const view = { key: 'k7', title: '测试片' };
+  const candA = cmsCand('s1', '1', '源A');
+  const candB = cmsCand('s2', '2', '源B');
+  env.ds.beginPlaybackSession(view, [candA], env.ds.candKeyOf(candA));
+
+  env.ds.switchPlaybackSource(candB); // 挂起，detail 未回
+  // 新播放意图：smartResumePlay 递增 playIntentSeq（此处无可用源，仅代次生效）
+  env.SFV.sources.getEnabledSources = () => [];
+  env.ds.smartResumePlay({ title: '另一部片' });
+  await flush(4);
+
+  detailD.res({ ok: true, plays: [onePlay('B线路')] }); // 旧切换的迟到回调
+  await flush();
+
+  const sess = env.ds.getPlaybackSession();
+  assert.strictEqual(sess.currentKey, env.ds.candKeyOf(candA), '旧切换不得改写高亮');
+  assert.strictEqual(env.opened.length, 0, '旧切换不得起播（source.open 未被调用）');
+  assert.strictEqual(env.confirmed.length, 0, '旧切换不得触发确认');
+});
+
+test('6 分享页探测超时：收起播放器遮罩且只提示一次（P2）', async () => {
+  const env = loadProbeSandbox(() => new Promise(() => {})); // 探测悬挂，只能走超时
+  env.SFV.playOrchestrator.init({
+    toast: (m) => env.calls.push(['toast', String(m)]),
+    recordMeta() {}, recordHistory() {}, resolvePic: () => '', captureReturn() {}, close() {},
+  });
+  const view = { key: 'k9', title: '测试片', source: { id: 'cms:1', name: '源1' }, vodId: '1' };
+  env.SFV.playOrchestrator.play(view,
+    { url: 'http://elsewhere.example.com/share/hash1', index: 0, name: '第1集' }, null);
+  await flush(4);
+  env.fireProbeTimeout();
+  await flush(20);
+
+  assert.strictEqual(env.calls.filter((c) => c[0] === 'hideOverlay').length, 1,
+    '失败时必须收起 prepareForPlay 点亮的空遮罩一次');
+  const toasts = env.calls.filter((c) => c[0] === 'toast').map((c) => c[1] || '');
+  assert.strictEqual(toasts.filter((t) => /该源无法起播/.test(t)).length, 1,
+    '失败提示必须去重为一条');
+  assert.strictEqual(toasts.filter((t) => /探测超时/.test(t)).length, 0,
+    '适配层不得再重复提示探测超时');
+  assert.strictEqual(env.calls.filter((c) => Array.isArray(c) && c[0] === 'openUrl').length, 0);
 });

@@ -159,7 +159,6 @@
       // Batch 8：scheme 门闸上移——非 http(s)/特殊 scheme 一律在入口拒绝，
       // 不再经 source.open→false→player.openUrl 兜底把坏地址喂给播放器。
       if (!isSupportedPlayTarget(playUrl)) {
-        dep('toast')('该集播放地址协议不受支持');
         settleSwitchFailure('该集播放地址协议不受支持');
         return;
       }
@@ -183,11 +182,21 @@
           try { SFV.detailSource.confirmPlaybackSwitch(); } catch (e) {}
         }
       }
+      // Batch 8：起播失败时收起 prepareForPlay 已点亮的空遮罩（最小动作，不动媒体实例/会话），
+      // 避免失败后播放器停在无媒体的 loading 层。
+      function hidePlayerOverlay() {
+        if (SFV.player && typeof SFV.player.hideOverlay === 'function') {
+          try { SFV.player.hideOverlay(); } catch (e) {}
+        }
+      }
+      // 统一由编排器提示一次；detail-source 的 fail 只做静默回滚（quiet），杜绝双 toast。
       function settleSwitchFailure(msg) {
         if (switchSettled) return;
         switchSettled = true;
+        hidePlayerOverlay();
+        dep('toast')(msg || '该源无法起播');
         if (SFV.detailSource && typeof SFV.detailSource.failPlaybackSwitch === 'function') {
-          try { SFV.detailSource.failPlaybackSwitch(msg); } catch (e) {}
+          try { SFV.detailSource.failPlaybackSwitch(msg, true); } catch (e) {}
         }
       }
       // 执行一次 source.open：同步 true / 异步 Promise(true) 才算接管；
