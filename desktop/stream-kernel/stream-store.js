@@ -1,0 +1,324 @@
+'use strict';
+
+/**
+ * Stellaflare 影视态 — 流式任务索引与缓存 store (stream-kernel/stream-store.js)
+ * ----------------------------------------------------------------------------
+ * 「视频功能深度改革」方向 B · Batch B2 新增。职责（对齐上游设计 §3.8）：
+ *   - btih 索引：同 btih 再次添加命中同一 store 目录，不重复占盘；
+ *   - 缓存布局：<cacheDir>/stream/<btih>/（rqbit output_folder 即此目录）；
+ *   - LRU 淘汰：按 maxCacheBytes 上限，从「最久未播」开始删数据；
+ *   - 会话持久化：索引落 appData（StellaMedia）下的 stream-index.json，非 tmpdir；
+ *   - 索引读写原子化（tmp + rename），文件损坏时按磁盘目录重建。
+ *
+ * 合规边界：本模块只做本地索引/目录记账，不接触网络、不读取媒体内容；
+ * magnet 原文只入索引（用户自行添加的任务），日志不得回显完整 magnet token。
+ *
+ * 依赖：仅 node:fs / node:path（无 Electron），可被主进程与 node:test 直接使用。
+ * 说明：「不做种」的 remove 调用在 IPC 桥接层（B2 接入、B3 落实播毕自动 remove），
+ *   本模块只提供 remove({deleteFiles}) 能力。
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const INDEX_VERSION = 1;
+const HEX40_RE = /^[0-9a-f]{40}$/;
+const DEFAULT_MAX_CACHE_BYTES = 10 * 1024 * 1024 * 1024; // 10GiB，对齐 mediaLibrary.maxCacheSize
+
+function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+
+/** 目录体积（字节）：递归累加普通文件大小；缺失/不可读目录返回 0（不抛）。 */
+function sizeOfDir(dir) {
+  let total = 0;
+  let st;
+  try { st = fs.statSync(dir); } catch (_) { return 0; }
+  if (!st.isDirectory()) return 0;
+  let names;
+  try { names = fs.readdirSync(dir); } catch (_) { return 0; }
+  for (const name of names) {
+    const p = path.join(dir, name);
+    let s;
+    try { s = fs.statSync(p); } catch (_) { continue; }
+    if (s.isDirectory()) total += sizeOfDir(p);
+    else if (s.isFile()) total += Number(s.size) || 0;
+  }
+  return total;
+}
+
+function dirMtimeMs(dir) {
+  try { return fs.statSync(dir).mtimeMs || 0; } catch (_) { return 0; }
+}
+
+/** 索引条目归一：字段固定、类型收敛；非法条目直接丢弃（不抛）。 */
+function normalizeEntry(btih, raw) {
+  if (!HEX40_RE.test(btih) || !isObj(raw)) return null;
+  const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+  const selected = Array.isArray(raw.selected)
+    ? raw.selected.filter((n) => Number.isInteger(n) && n >= 0).slice(0, 1000)
+    : [];
+  return {
+    btih,
+    magnet: typeof raw.magnet === 'string' ? raw.magnet : '',
+    name: typeof raw.name === 'string' ? raw.name : '',
+    taskId: raw.taskId === undefined || raw.taskId === null ? null : String(raw.taskId),
+    addedAt: num(raw.addedAt, 0),
+    lastPlayedAt: num(raw.lastPlayedAt, 0),
+    selected,
+    complete: raw.complete === true,
+    sizeBytes: num(raw.sizeBytes, 0),
+    locked: raw.locked === true,
+    storePath: path.join('', btih), // 相对 streamRoot，跨机移植索引时不绑死绝对路径
+  };
+}
+
+/**
+ * @param {object} opts
+ *   - cacheDir: 缓存基目录，实际每任务目录为 <cacheDir>/stream/<btih>/
+ *   - indexPath: 索引文件绝对路径（默认 <cacheDir>/../stream-index.json）
+ *   - maxCacheBytes: LRU 上限（默认 10GiB，对齐 mediaLibrary.maxCacheSize）
+ *   - now: 可注入时钟（测试用）
+ *   - logger: 可选日志函数（不得回传 magnet/凭据）
+ */
+function createStreamStore(opts) {
+  const o = opts || {};
+  const cacheDir = path.resolve(String(o.cacheDir || path.join(process.cwd(), 'cache')));
+  const indexPath = path.resolve(String(o.indexPath || path.join(path.dirname(cacheDir), 'stream-index.json')));
+  const maxCacheBytes = Number.isFinite(Number(o.maxCacheBytes)) && Number(o.maxCacheBytes) >= 0
+    ? Number(o.maxCacheBytes) : DEFAULT_MAX_CACHE_BYTES;
+  const logger = typeof o.logger === 'function' ? o.logger : () => {};
+  const clock = typeof o.now === 'function' ? o.now : () => Date.now();
+
+  let entries = Object.create(null);
+  let loaded = false;
+
+  const streamRoot = () => path.join(cacheDir, 'stream');
+  const storePathOf = (btih) => path.join(streamRoot(), btih);
+
+  /** 持久化快照（不含内部字段；magnet 原样保留——本地索引，用于去重认领）。 */
+  function snapshot() {
+    const out = Object.create(null);
+    for (const k of Object.keys(entries)) {
+      const e = entries[k];
+      out[k] = {
+        btih: e.btih,
+        magnet: e.magnet,
+        name: e.name,
+        taskId: e.taskId,
+        addedAt: e.addedAt,
+        lastPlayedAt: e.lastPlayedAt,
+        selected: e.selected.slice(),
+        complete: e.complete,
+        sizeBytes: e.sizeBytes,
+      };
+    }
+    return out;
+  }
+
+  /**
+   * 原子写：tmp + rename（同卷，Windows 用 MoveFileEx 替换语义）。
+   * 失败抛出带 code='STREAM_STORE_IO' 的 Error，绝不留下半截索引。
+   */
+  function persist() {
+    let dirOk = true;
+    try { fs.mkdirSync(path.dirname(indexPath), { recursive: true }); }
+    catch (_) { dirOk = false; }
+    const tmp = indexPath + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2);
+    try {
+      if (dirOk) {
+        fs.writeFileSync(tmp, JSON.stringify({ version: INDEX_VERSION, updatedAt: clock(), entries: snapshot() }), 'utf8');
+        fs.renameSync(tmp, indexPath);
+      } else {
+        throw new Error('index dir unavailable');
+      }
+    } catch (err) {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+      const e = new Error('STREAM_STORE_IO');
+      e.code = 'STREAM_STORE_IO';
+      e.cause = err;
+      throw e;
+    }
+  }
+
+  function parseIndex(text) {
+    const data = JSON.parse(text);
+    if (!isObj(data) || data.version !== INDEX_VERSION || !isObj(data.entries)) return null;
+    const out = Object.create(null);
+    for (const k of Object.keys(data.entries)) {
+      const e = normalizeEntry(k, data.entries[k]);
+      if (e) out[k] = e;
+    }
+    return out;
+  }
+
+  /**
+   * 按磁盘目录重建：扫 <cacheDir>/stream/*，仅收 40 位 hex 目录名。
+   * 用于索引缺失/损坏时恢复（name/magnet 未知留空，taskId 未知置 null，
+   * 由内核 list 重新对账；B2 最小闭环里够用，B3 可再增强扫描 torrent 元数据）。
+   */
+  function rebuildFromDisk() {
+    const out = Object.create(null);
+    let names = [];
+    try { names = fs.readdirSync(streamRoot()); } catch (_) { names = []; }
+    for (const name of names) {
+      if (!HEX40_RE.test(name)) continue;
+      const dir = path.join(streamRoot(), name);
+      let st;
+      try { st = fs.statSync(dir); } catch (_) { continue; }
+      if (!st.isDirectory()) continue;
+      const e = normalizeEntry(name, {
+        magnet: '', name: '', taskId: null,
+        addedAt: Math.round(st.mtimeMs || 0), lastPlayedAt: 0,
+        selected: [], complete: false, sizeBytes: sizeOfDir(dir),
+      });
+      if (e) out[name] = e;
+    }
+    logger('index rebuilt from disk, count=' + Object.keys(out).length);
+    return out;
+  }
+
+  function load() {
+    if (loaded) return entries;
+    let raw = null;
+    try { raw = fs.readFileSync(indexPath, 'utf8'); } catch (_) { raw = null; }
+    let parsed = null;
+    if (raw) { try { parsed = parseIndex(raw); } catch (_) { parsed = null; } }
+    if (parsed) {
+      entries = parsed;
+    } else {
+      entries = rebuildFromDisk();
+      try { persist(); } catch (e) { logger('index persist failed: ' + e.message); }
+    }
+    loaded = true;
+    return entries;
+  }
+
+  function assertBtih(btih) {
+    if (typeof btih !== 'string' || !HEX40_RE.test(btih)) {
+      const e = new Error('STREAM_STORE_INVALID_BTIH');
+      e.code = 'STREAM_STORE_INVALID_BTIH';
+      throw e;
+    }
+  }
+
+  const api = {
+    cacheDir,
+    indexPath,
+    maxCacheBytes,
+
+    streamRoot,
+    storePath: storePathOf,
+    load,
+
+    get(btih) {
+      assertBtih(btih);
+      load();
+      return entries[btih] || null;
+    },
+
+    list() {
+      load();
+      return Object.keys(entries)
+        .map((k) => entries[k])
+        .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    },
+
+    /** 写入/合并条目并持久化；随后按 LRU 上限淘汰。 */
+    put(entry) {
+      if (!isObj(entry)) { const e = new Error('STREAM_STORE_INVALID_ENTRY'); e.code = 'STREAM_STORE_INVALID_ENTRY'; throw e; }
+      assertBtih(entry.btih);
+      load();
+      const prev = entries[entry.btih] || null;
+      const merged = normalizeEntry(entry.btih, Object.assign({}, prev || {}, entry));
+      if (!merged) { const e = new Error('STREAM_STORE_INVALID_ENTRY'); e.code = 'STREAM_STORE_INVALID_ENTRY'; throw e; }
+      merged.storePath = entry.btih;
+      // addedAt 首次写入时落时间戳；lastPlayedAt 默认沿用旧值
+      if (!merged.addedAt) merged.addedAt = clock();
+      entries[entry.btih] = merged;
+      persist();
+      api.evict();
+      return merged;
+    },
+
+    touch(btih) {
+      assertBtih(btih);
+      load();
+      const e = entries[btih];
+      if (!e) return false;
+      e.lastPlayedAt = clock();
+      persist();
+      return true;
+    },
+
+    /**
+     * 删除条目。deleteFiles=true 时连 <cacheDir>/stream/<btih>/ 一起删；
+     * 返回是否删掉了索引条目（幂等：不存在也返回 true）。
+     */
+    remove(btih, options) {
+      assertBtih(btih);
+      const delFiles = !!(options && options.deleteFiles === true);
+      load();
+      const existed = !!entries[btih];
+      delete entries[btih];
+      if (delFiles) {
+        try { fs.rmSync(storePathOf(btih), { recursive: true, force: true }); }
+        catch (e) { logger('store rm failed btih=' + btih + ' ' + e.message); }
+      }
+      persist();
+      return existed;
+    },
+
+    /** 磁盘上的任务目录集合（含未被索引收录者），供重建/对账。 */
+    diskBtihs() {
+      let names = [];
+      try { names = fs.readdirSync(streamRoot()); } catch (_) { names = []; }
+      return names.filter((n) => HEX40_RE.test(n));
+    },
+
+    /**
+     * LRU 淘汰：按 (lastPlayedAt || addedAt) 升序删到总量 ≤ maxCacheBytes。
+     * locked 条目（未来「正在播放」标记）跳过；淘汰即删数据目录。
+     * @returns {string[]} 被淘汰的 btih 列表
+     */
+    evict() {
+      load();
+      const total = api.stats().totalBytes;
+      if (total <= maxCacheBytes) return [];
+      const victims = api.list()
+        .filter((e) => !e.locked)
+        .sort((a, b) => ((a.lastPlayedAt || a.addedAt || 0) - (b.lastPlayedAt || b.addedAt || 0))
+          || a.btih.localeCompare(b.btih));
+      const evicted = [];
+      let current = total;
+      for (const e of victims) {
+        if (current <= maxCacheBytes) break;
+        const size = sizeOfDir(storePathOf(e.btih));
+        try { fs.rmSync(storePathOf(e.btih), { recursive: true, force: true }); } catch (err) { logger('evict rm failed: ' + err.message); }
+        delete entries[e.btih];
+        evicted.push(e.btih);
+        current -= size;
+      }
+      if (evicted.length) persist();
+      return evicted;
+    },
+
+    stats() {
+      load();
+      let totalBytes = 0;
+      for (const k of Object.keys(entries)) totalBytes += sizeOfDir(storePathOf(k));
+      return { count: Object.keys(entries).length, totalBytes, maxCacheBytes };
+    },
+
+    /** 测试/运维缝：丢弃内存态重新读盘。 */
+    reload() { loaded = false; entries = Object.create(null); return api.load(); },
+  };
+
+  return api;
+}
+
+module.exports = {
+  createStreamStore,
+  sizeOfDir,
+  normalizeEntry,
+  INDEX_VERSION,
+  DEFAULT_MAX_CACHE_BYTES,
+};

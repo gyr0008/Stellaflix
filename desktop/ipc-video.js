@@ -23,12 +23,14 @@
  *     不触达适配器；未配置 protocols 时按默认放行（兼容旧配置与既有测试）。
  */
 
+const path = require('path');
 const { ipcMain } = require('electron');
 const mpvCtrl = require('./mpv-controller');
 const download = require('./download-manager');
 const ffprobe = require('./ffprobe');
 const videoConfig = require('./video-config');
 const protocolAdapters = require('./protocol-adapters');
+const streamBtih = require('./stream-kernel/btih');
 
 let _log = () => {};
 
@@ -90,6 +92,194 @@ function checkProperty(name, value) {
   }
   return null;
 }
+
+// -----------------------------------------------------------------------
+//  Batch B2：stream-kernel（rqbit 边下边播）最小可播闭环桥接
+// -----------------------------------------------------------------------
+// 通道：add（添加 magnet）/ list（任务列表）/ delete（删除任务）/ url（取本地 Range 流 URL）。
+// 全部经 handle() 注册，自动带 main.js 注入的发送方校验；返回形状一律
+// {ok:true,data} / {ok:false,error}，error 为固定英文串——内部绝对路径 /
+// rqbit 凭据 / 完整 magnet token 一律不外泄（见 normalizeStreamError）。
+//
+// 职责边界：本层只做「路由 + 超时 + 归一错误」，BT 细节在 desktop/stream-kernel/*。
+// 不做的事（留给后续 Batch）：mode=off/gray/on 灰度、设置 UI、失败回落 qBt 的三态
+// 与诊断面板、播毕自动 remove（不做种契约在 B3 落实）；qBt 既有链路完全不动。
+const STREAM_CHANNELS = Object.freeze({
+  add: 'stellaflix-video:stream-add',
+  list: 'stellaflix-video:stream-list',
+  delete: 'stellaflix-video:stream-delete',
+  url: 'stellaflix-video:stream-url',
+});
+
+const STREAM_ERR = Object.freeze({
+  INVALID_MAGNET: 'STREAM_INVALID_MAGNET',
+  UNSUPPORTED_V2: 'STREAM_UNSUPPORTED_V2',
+  NOT_AVAILABLE: 'STREAM_NOT_AVAILABLE',
+  METADATA_TIMEOUT: 'STREAM_METADATA_TIMEOUT',
+  STALLED: 'STREAM_STALLED',
+  TASK_NOT_FOUND: 'STREAM_TASK_NOT_FOUND',
+  STORE_FAILED: 'STREAM_STORE_FAILED',
+  KERNEL_ERROR: 'STREAM_KERNEL_ERROR',
+  INTERNAL: 'STREAM_INTERNAL',
+});
+
+// 超时依据（对齐上游设计 §3.7，均为流式内核等待上限，非 mpv 起播参数）：
+//   metadataTimeoutMs=60s：DHT/tracker peer 发现 + metadata 拉取的冷启动预算。
+//     POC 本地 swarm 实测 add→metadata 仅 154ms；公网慢网给到 60s 已属宽松，
+//     超时即判定该源不适合流式（由上层回落 qBt），不无限等。
+//   stallTimeoutMs=90s：起播停滞预算，取 ≥1.5×metadata 超时，覆盖首个 piece
+//     在慢速链路上的到达时间；超过即 STALLED，UI 提示改用完整下载。
+const STREAM_METADATA_TIMEOUT_MS = 60000;
+const STREAM_STALL_TIMEOUT_MS = 90000;
+const STREAM_METADATA_POLL_MS = 500;
+const STREAM_STALL_POLL_MS = 1000;
+
+// 流式目标文件扩展名（多文件种子默认选第一个视频文件；单文件种子全选）
+const STREAM_VIDEO_EXTS = new Set(['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm2ts', 'mpg', 'mpeg', 'm4v']);
+
+// 允许透传的 rqbit-client 固定错误串（不含任何路径/凭据）
+const STREAM_KNOWN_KERNEL_ERRORS = new Set([
+  'RQBIT_TIMEOUT', 'RQBIT_CONNECT_REFUSED', 'RQBIT_REQUEST_FAILED',
+  'RQBIT_BAD_RESPONSE', 'RQBIT_INVALID_JSON', 'RQBIT_ADD_NO_ID',
+  'RQBIT_INVALID_ARGUMENT',
+]);
+
+/**
+ * 归一错误：只输出固定码。rqbit 固定串原样透传；magnet 非法单独映射；
+ * 其余（含 Error 文本，可能带绝对路径/端口）一律收敛为 STREAM_INTERNAL，
+ * 绝不把内部异常 message 回给渲染层。
+ */
+function normalizeStreamError(err) {
+  const raw = typeof err === 'string' ? err : String((err && err.message) || err || '');
+  if (raw === 'RQBIT_INVALID_MAGNET') return STREAM_ERR.INVALID_MAGNET;
+  if (STREAM_KNOWN_KERNEL_ERRORS.has(raw)) return raw;
+  if (err && err.code === 'STREAM_STORE_IO') return STREAM_ERR.STORE_FAILED;
+  if (/^HTTP_\d+$/.test(raw)) return STREAM_ERR.KERNEL_ERROR;
+  return STREAM_ERR.INTERNAL;
+}
+
+function streamNum(v, d) {
+  return Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d;
+}
+
+function streamSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+/** 选目标文件下标：显式请求优先；否则第一个 included 的视频文件；再否则第一个 included；最后 0。 */
+function pickStreamFileIndex(files, requested) {
+  const list = Array.isArray(files) ? files : [];
+  if (Number.isInteger(requested) && requested >= 0 && requested < list.length) return requested;
+  const includedIdx = [];
+  for (let i = 0; i < list.length; i++) if (list[i] && list[i].included !== false) includedIdx.push(i);
+  const pool = includedIdx.length ? includedIdx : list.map((_, i) => i);
+  if (!pool.length) return 0;
+  for (const i of pool) {
+    const name = String((list[i] && list[i].name) || '').toLowerCase();
+    const ext = name.slice(name.lastIndexOf('.') + 1);
+    if (STREAM_VIDEO_EXTS.has(ext)) return i;
+  }
+  return pool[0];
+}
+
+/** 解析最终文件下标：显式请求 > 索引记录 > info 里第一个视频文件 > 0。 */
+async function resolveStreamFileIndex(client, entry, requested) {
+  if (Number.isInteger(requested) && requested >= 0) return requested;
+  if (entry && Array.isArray(entry.selected) && entry.selected.length) return entry.selected[0];
+  const r = await client.info(entry.taskId);
+  if (r && r.ok) return pickStreamFileIndex(r.data && r.data.files, -1);
+  return 0;
+}
+
+function streamTotalBytes(files) {
+  let total = 0;
+  for (const f of (Array.isArray(files) ? files : [])) {
+    if (f && typeof f.size === 'number' && Number.isFinite(f.size)) total += f.size;
+  }
+  return total;
+}
+
+/** 等待 metadata：轮询 info 直到有文件列表；内核不可用 → NOT_AVAILABLE；超时 → METADATA_TIMEOUT。 */
+async function waitForStreamMetadata(client, taskId, rt) {
+  const timeoutMs = streamNum(rt.metadataTimeoutMs, STREAM_METADATA_TIMEOUT_MS);
+  const pollMs = streamNum(rt.metadataPollMs, STREAM_METADATA_POLL_MS);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const r = await client.info(taskId);
+    if (r && r.ok) {
+      const files = r.data && Array.isArray(r.data.files) ? r.data.files : [];
+      if (files.length) {
+        return { ok: true, name: (r.data && r.data.name) || '', files };
+      }
+    } else if (r && r.error === 'RQBIT_CONNECT_REFUSED') {
+      return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+    }
+    if (rt.kernel && rt.kernel.state && rt.kernel.state.available === false) {
+      return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+    }
+    if (Date.now() >= deadline) return { ok: false, error: STREAM_ERR.METADATA_TIMEOUT };
+    await streamSleep(pollMs);
+  }
+}
+
+/** 等待可播前缀：轮询 stats 直到有进度/完成；超时 → STALLED（起播停滞）。 */
+async function waitForStreamPlayablePrefix(client, taskId, rt) {
+  const timeoutMs = streamNum(rt.stallTimeoutMs, STREAM_STALL_TIMEOUT_MS);
+  const pollMs = streamNum(rt.stallPollMs, STREAM_STALL_POLL_MS);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const r = await client.stats(taskId);
+    if (r && r.ok && r.data) {
+      if (Number(r.data.progressBytes) > 0 || r.data.finished === true) return { ok: true };
+    } else if (r && r.error === 'RQBIT_CONNECT_REFUSED') {
+      return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+    }
+    if (rt.kernel && rt.kernel.state && rt.kernel.state.available === false) {
+      return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+    }
+    if (Date.now() >= deadline) return { ok: false, error: STREAM_ERR.STALLED };
+    await streamSleep(pollMs);
+  }
+}
+
+// 运行时惰性装配：kernel（B1 托管）+ store（B2 索引/LRU）+ 超时配置。
+// 索引/缓存固定在 appData（video-config.mediaLibrary，默认 StellaMedia），不用 tmpdir。
+let _streamRt = null;
+
+function getStreamRuntime(cfg) {
+  if (_streamRt) return _streamRt;
+  const c = cfg || {};
+  const ml = c.mediaLibrary || {};
+  const sk = c.streamKernel || {};
+  const rootDir = ml.rootDir || path.join(process.cwd(), 'StellaMedia');
+  const cacheDir = ml.cacheDir || path.join(rootDir, 'cache');
+  // 延迟 require：本模块也会被裁剪过依赖的 vm 测试加载，未触达 stream 通道时不装配
+  const { createStreamStore } = require('./stream-kernel/stream-store');
+  const kernelMod = require('./stream-kernel');
+  const store = createStreamStore({
+    indexPath: path.join(rootDir, 'stream-index.json'),
+    cacheDir,
+    maxCacheBytes: ml.maxCacheSize,
+    logger: (...a) => _log('stream-store', ...a),
+  });
+  store.load();
+  const kernel = kernelMod.createStreamKernel(Object.assign({}, sk, {
+    // 内核会话/落盘同样收敛到 appData（B1 的 tmpdir 仅为无配置兜底）
+    dataDir: sk.dataDir || path.join(rootDir, 'stream-kernel'),
+  }));
+  _streamRt = {
+    cfg: c,
+    store,
+    kernel,
+    metadataTimeoutMs: streamNum(sk.metadataTimeoutMs, STREAM_METADATA_TIMEOUT_MS),
+    stallTimeoutMs: streamNum(sk.stallTimeoutMs, STREAM_STALL_TIMEOUT_MS),
+    metadataPollMs: streamNum(sk.metadataPollMs, STREAM_METADATA_POLL_MS),
+    stallPollMs: streamNum(sk.stallPollMs, STREAM_STALL_POLL_MS),
+  };
+  return _streamRt;
+}
+
+/** 测试缝：注入假运行时（结构 {store,kernel,metadataTimeoutMs,...}），避免装配真实内核。 */
+function _setStreamRuntimeForTest(rt) { _streamRt = rt; }
+function _clearStreamRuntimeForTest() { _streamRt = null; }
 
 function initIpc(options) {
   const opts = options || {};
@@ -218,6 +408,170 @@ function initIpc(options) {
     catch (err) { return { ok: false, error: err.message }; }
   });
 
+  // ---- stream-kernel（B2 最小可播闭环；qBt 既有链路不受影响）----
+  handle(STREAM_CHANNELS.add, async ({ magnet, name, fileIndex } = {}) => {
+    try {
+      const rt = getStreamRuntime(cfg);
+      // v2/hybrid 无 BEP-52 支持，直接让调用方走 qBt 兜底（本层不做伪装成功）；
+      // 判定须先于 normalizeBtih——后者按设计对 urn:btmh 返回 null。
+      if (streamBtih.isV2Magnet(magnet)) return { ok: false, error: STREAM_ERR.UNSUPPORTED_V2 };
+      const btih = streamBtih.normalizeBtih(magnet);
+      if (!btih) return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
+      const existing = rt.store.get(btih);
+      if (existing && existing.taskId) {
+        rt.store.touch(btih);
+        const idx = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : (existing.selected[0] || 0);
+        return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: idx } };
+      }
+      await rt.kernel.start();
+      const client = rt.kernel.client;
+      if (!client) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+      // rqbit 输出目录即 store 的任务目录：<cacheDir>/stream/<btih>/
+      const added = await client.addMagnet(String(magnet), { outputFolder: rt.store.storePath(btih) });
+      if (!added || !added.ok) return { ok: false, error: normalizeStreamError(added && added.error) };
+      const taskId = String(added.data);
+      const meta = await waitForStreamMetadata(client, taskId, rt);
+      if (!meta.ok) {
+        // 认领失败即 forget（不删文件），避免内核残留孤儿任务
+        try { await client.remove(taskId, { deleteFiles: false }); } catch (_) {}
+        return { ok: false, error: meta.error };
+      }
+      const chosen = pickStreamFileIndex(meta.files, fileIndex);
+      const entry = rt.store.put({
+        btih,
+        magnet: String(magnet),
+        name: meta.name || (typeof name === 'string' ? name : ''),
+        taskId,
+        selected: [chosen],
+        sizeBytes: streamTotalBytes(meta.files),
+        addedAt: Date.now(),
+        lastPlayedAt: 0,
+        complete: false,
+      });
+      // 多文件种子仅下载目标文件（内核支持时；失败不致命，全量下载仍可播）
+      if (meta.files.length > 1 && typeof client.updateOnlyFiles === 'function') {
+        const sel = await client.updateOnlyFiles(taskId, [chosen]);
+        if (!sel || !sel.ok) _log('stream select failed btih=' + btih);
+      }
+      return {
+        ok: true,
+        data: { btih, taskId, name: entry.name, cached: false, fileIndex: chosen, fileCount: meta.files.length },
+      };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
+  handle(STREAM_CHANNELS.list, async () => {
+    try {
+      const rt = getStreamRuntime(cfg);
+      let live = [];
+      if (rt.kernel.state.running && rt.kernel.client) {
+        const r = await rt.kernel.client.list();
+        if (r && r.ok && Array.isArray(r.data)) live = r.data;
+      }
+      const byTask = new Map(live.map((t) => [String(t.id), t]));
+      const seen = new Set();
+      const rows = [];
+      for (const e of rt.store.list()) {
+        seen.add(e.taskId);
+        const t = e.taskId ? byTask.get(e.taskId) : null;
+        rows.push({
+          btih: e.btih,
+          taskId: e.taskId,
+          name: e.name || (t && t.name) || '',
+          state: t ? 'streaming' : 'cached',
+          progress: e.complete ? 1 : 0,
+          sizeBytes: e.sizeBytes || 0,
+          peers: 0, dlRate: 0, ulRate: 0, eta: 0,
+          selected: e.selected.slice(),
+          lastPlayedAt: e.lastPlayedAt,
+        });
+      }
+      // 内核有而索引没有的任务也列出（索引重建对账前兜底，不静默丢任务）
+      for (const t of live) {
+        if (seen.has(String(t.id))) continue;
+        rows.push({
+          btih: (t.infoHash || '').toLowerCase(),
+          taskId: String(t.id),
+          name: t.name || '',
+          state: 'streaming',
+          progress: 0, sizeBytes: 0,
+          peers: 0, dlRate: 0, ulRate: 0, eta: 0,
+          selected: [], lastPlayedAt: 0,
+        });
+      }
+      return { ok: true, data: rows };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
+  handle(STREAM_CHANNELS.delete, async ({ btih, deleteFiles } = {}) => {
+    try {
+      const rt = getStreamRuntime(cfg);
+      const normalized = streamBtih.normalizeBtih(btih);
+      if (!normalized) return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
+      let entry = rt.store.get(normalized);
+      let taskId = entry && entry.taskId;
+      // 索引缺失但内核已有：先拉起内核再按 infoHash 对账，确保能删掉
+      if (!taskId) await rt.kernel.start();
+      const client = rt.kernel.state.running ? rt.kernel.client : null;
+      if (client && !taskId) {
+        const lr = await client.list();
+        const hit = (lr && lr.ok && Array.isArray(lr.data))
+          ? lr.data.find((t) => String(t.infoHash || '').toLowerCase() === normalized)
+          : null;
+        if (hit) taskId = String(hit.id);
+      }
+      let kernelRemoved = false;
+      if (taskId && client) {
+        const rr = await client.remove(taskId, { deleteFiles: !!deleteFiles });
+        if (!rr || !rr.ok) return { ok: false, error: normalizeStreamError(rr && rr.error) };
+        kernelRemoved = true;
+      }
+      rt.store.remove(normalized, { deleteFiles: !!deleteFiles });
+      return { ok: true, data: { btih: normalized, deleted: true, kernelRemoved } };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
+  handle(STREAM_CHANNELS.url, async ({ btih, fileIndex } = {}) => {
+    try {
+      const rt = getStreamRuntime(cfg);
+      const normalized = streamBtih.normalizeBtih(btih);
+      if (!normalized) return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
+      let entry = rt.store.get(normalized);
+      if (!entry || !entry.taskId) {
+        await rt.kernel.start();
+        const c0 = rt.kernel.client;
+        if (!c0) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+        const lr = await c0.list();
+        const hit = (lr && lr.ok && Array.isArray(lr.data))
+          ? lr.data.find((t) => String(t.infoHash || '').toLowerCase() === normalized)
+          : null;
+        if (!hit) return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
+        entry = rt.store.put({
+          btih: normalized, name: hit.name || '', taskId: String(hit.id),
+          selected: [Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : 0],
+          sizeBytes: 0, addedAt: Date.now(), lastPlayedAt: 0, complete: false,
+        });
+      }
+      if (!rt.kernel.state.running) await rt.kernel.start();
+      const client = rt.kernel.client;
+      if (!client) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+      const idx = await resolveStreamFileIndex(client, entry, fileIndex);
+      // 起播停滞保护：等首个可读前缀到位；超时 → STALLED（不把「URL 存在」误当「可播」）
+      const ready = await waitForStreamPlayablePrefix(client, entry.taskId, rt);
+      if (!ready.ok) return { ok: false, error: ready.error };
+      rt.store.touch(normalized);
+      return { ok: true, data: { btih: normalized, taskId: entry.taskId, fileIndex: idx, url: client.streamUrl(entry.taskId, idx) } };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
   // ---- ffmpeg ----
   handle('stellaflix-video:ffprobe-probe', async ({ input }) => {
     try { const r = await ffprobe.probe(input); return { ok: true, data: r }; }
@@ -231,4 +585,12 @@ module.exports = {
   initIpc,
   MPV_COMMAND_ALLOWLIST,
   MPV_PROPERTY_ALLOWLIST,
+  // B2 stream-kernel 桥接（通道/错误码/超时供 preload 与单测对齐）
+  STREAM_CHANNELS,
+  STREAM_ERR,
+  STREAM_METADATA_TIMEOUT_MS,
+  STREAM_STALL_TIMEOUT_MS,
+  normalizeStreamError,
+  _setStreamRuntimeForTest,
+  _clearStreamRuntimeForTest,
 };

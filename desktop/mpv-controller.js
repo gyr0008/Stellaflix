@@ -41,7 +41,52 @@ const MPV_EXTRA_ARG_KEYS = new Set([
   'demuxer-readahead-secs',
   'cache-pause',
   'cache-pause-initial',
+  // B2 流式 profile 复用同一白名单体系（内部生成参数，渲染层也可显式传这些键）
+  'cache',
+  'cache-secs',
+  'network-timeout',
 ]);
+
+// -----------------------------------------------------------------------
+//  B2：流式源 profile（rqbit 本地 HTTP Range URL）
+// -----------------------------------------------------------------------
+// 超时依据（与上游设计 §3.7 一致；供桥接层等待 metadata / 首个可读前缀）：
+//   metadataTimeoutMs=60s：DHT/tracker 冷启动 + metadata 拉取预算。POC 本地 swarm
+//     add→metadata 实测 154ms，公网慢网给 60s 已宽松；超时判定不适合流式。
+//   stallTimeoutMs=90s：起播停滞预算，≥1.5×metadata，覆盖慢链路首个 piece 到达；
+//     超时被看门狗标记 'stalled'（事件广播），UI 可提示改用完整下载。
+const MPV_STREAM_PROFILE = Object.freeze({
+  metadataTimeoutMs: 60000,
+  stallTimeoutMs: 90000,
+});
+
+// 流式参数（固定表，不接受渲染层任意输入）：网络源打开 cache，预读放大到 30s
+// 以吸收抖动；磁盘缓存上限 256MiB；lavf 单次网络超时 30s，避免死连接悬挂。
+// 本地文件/qBt 回落路径不注入本组参数，既有边播边删行为完全不变。
+const MPV_STREAMING_ARGS = Object.freeze([
+  '--cache=yes',
+  '--cache-secs=60',
+  '--demuxer-readahead-secs=30',
+  '--demuxer-max-bytes=256MiB',
+  '--network-timeout=30',
+]);
+
+function buildStreamingArgs() { return MPV_STREAMING_ARGS.slice(); }
+
+/**
+ * 停滞判定纯函数：duration/time-pos 任一为正，或已有下载字节即视为在动；
+ * 全部为零/缺失才算停滞。抽成纯函数便于确定性单测。
+ */
+function evaluateStreamStall(snapshot) {
+  const s = snapshot || {};
+  const bytes = Number(s.progressBytes);
+  const dur = Number(s.duration);
+  const pos = Number(s.timePos);
+  if (Number.isFinite(bytes) && bytes > 0) return false;
+  if (Number.isFinite(dur) && dur > 0) return false;
+  if (Number.isFinite(pos) && pos > 0) return false;
+  return true;
+}
 
 // ---- 日志 URL 摘要（E1：与 source-adapter-core.safeUrlSummaryFallback 同算法）----
 // 非 URL 文本收口：去 userinfo、拒控制字符/尖括号、限长（与核心 sanitizeLogTextHead 同规则）。
@@ -160,6 +205,41 @@ function _genId() {
   return 'mpv-' + (_nextId++) + '-' + crypto.randomBytes(3).toString('hex');
 }
 
+// -----------------------------------------------------------------------
+//  B2：流式 stall 看门狗（仅 profile==='stream' 时布防）
+// -----------------------------------------------------------------------
+// 到点后用 get_property duration 判定是否仍无任何进度：是则广播 'stalled'
+// （渲染层可提示「改用完整下载」）。不自动杀播放器——慢源可能稍后恢复，
+// 是否放弃由 UI/桥接层决定；看门狗只负责把「假起播」显性化。
+function _clearStreamStallWatchdog(id) {
+  const h = _handles.get(id);
+  if (h && h._stallTimer) { clearTimeout(h._stallTimer); h._stallTimer = null; }
+}
+
+function _armStreamStallWatchdog(id, timeoutMs) {
+  const h = _handles.get(id);
+  if (!h) return;
+  _clearStreamStallWatchdog(id);
+  const wait = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+    ? Number(timeoutMs) : MPV_STREAM_PROFILE.stallTimeoutMs;
+  const timer = setTimeout(() => {
+    if (!_handles.has(id)) return;
+    Promise.resolve(command(id, ['get_property', 'duration']))
+      .then((r) => ({ duration: r && r.data }))
+      .catch(() => ({ duration: null }))
+      .then((snap) => {
+        if (!_handles.has(id)) return;
+        if (!evaluateStreamStall(snap)) return;
+        _log('stream stall timeout', id);
+        if (_eventBroadcast) {
+          try { _eventBroadcast(id, 'stalled', { id, stallTimeoutMs: wait }); } catch (_) {}
+        }
+      });
+  }, wait);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  h._stallTimer = timer;
+}
+
 /**
  * I5：把原生窗口句柄解码为 mpv --wid 可确定解析的十进制字符串。
  * win.getNativeWindowHandle() 返回 HWND 的小端字节 Buffer（Win64 为 8 字节零填充）；
@@ -244,6 +324,8 @@ function createPlayer(opts) {
     args.push('--demuxer-readahead-secs=20');
     args.push('--cache-pause=yes');
     args.push('--cache-pause-initial=yes');
+    // B2：流式源在既有参数体系内叠加 profile（固定表，见上方 MPV_STREAMING_ARGS）
+    if (opts.profile === 'stream') args.push(...buildStreamingArgs());
     if (Array.isArray(opts.extraArgs)) {
       for (const item of opts.extraArgs) {
         if (typeof item !== 'string' || !item) continue;
@@ -274,6 +356,8 @@ function createPlayer(opts) {
         _reqId: 1, _pending: new Map(),
       };
       _handles.set(id, handle);
+      // B2：流式源布防 stall 看门狗（本地文件/qBt 回落路径不布防）
+      if (opts.profile === 'stream') _armStreamStallWatchdog(id, MPV_STREAM_PROFILE.stallTimeoutMs);
       // Job Object 兜底：spawn 成功即纳入 KILL_ON_JOB_CLOSE 托管；失败只告警，不阻断播放。
       // 顶层 require 若抛错会在本守卫之前中断模块加载（属部署缺文件问题，不在守卫职责内）；
       // 本守卫覆盖「模块在、但未导出 assign」——测试沙盒 require 兜底返回 {}、模块被 stub/降级等。
@@ -313,6 +397,7 @@ function createPlayer(opts) {
 function destroyPlayer(id) {
   const h = _handles.get(id);
   if (!h) return Promise.resolve(false);
+  _clearStreamStallWatchdog(id);
   return (async () => {
     const proc = h.proc;
     try { if (h.socket) h.socket.destroy(); } catch (_) {}
@@ -506,6 +591,7 @@ function _teardownOverlay(h) {
 function _cleanupHandle(id) {
   const h = _handles.get(id);
   if (!h) return;
+  _clearStreamStallWatchdog(id);
   if (h.socket) { try { h.socket.destroy(); } catch (e) {} }
   // I2/E3：进程退出回收 overlay 子窗并清空引用（详见 _teardownOverlay）
   _teardownOverlay(h);
@@ -569,6 +655,7 @@ async function shutdown() {
   await Promise.all(ids.map(async (id) => {
     const h = _handles.get(id);
     if (!h) return;
+    _clearStreamStallWatchdog(id);
     try { if (h.socket) h.socket.destroy(); } catch (_) {}
     for (const p of h._pending.values()) {
       try { p.reject(new Error('app shutting down')); } catch (_) {}
@@ -663,4 +750,6 @@ module.exports = {
   command, getProperty, setProperty,
   onEvent, offEvent, seek, stopAndClean, listPlayers, shutdown,
   computeOverlayScreenBounds, setOverlayRect, _getHandlesForTest,
+  // B2 流式 profile（参数表/超时/纯函数供单测与桥接层对齐）
+  MPV_STREAM_PROFILE, MPV_STREAMING_ARGS, buildStreamingArgs, evaluateStreamStall,
 };

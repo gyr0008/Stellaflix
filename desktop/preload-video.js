@@ -12,6 +12,7 @@
  *   - protocol.resolve*   ：各协议解析（Emby / Alist / Aliyun / WebDAV）
  *   - download.*          ：qBittorrent 任务管理
  *   - ffmpeg.*            ：ffprobe 元数据探测
+ *   - stream.*            ：stream-kernel 流式任务（添加/列表/删除/取流 URL，B2）
  *
  * 设计原则：
  *   - 只暴露"安全白名单"操作，绝不暴露 shell / fs / child_process
@@ -46,6 +47,11 @@ const CHANNELS = {
   qbtProgress: 'stellaflix-video:qbt-progress',
   // ffmpeg
   ffprobeProbe: 'stellaflix-video:ffprobe-probe',
+  // stream-kernel（B2：rqbit 边下边播最小闭环）
+  streamAdd: 'stellaflix-video:stream-add',
+  streamList: 'stellaflix-video:stream-list',
+  streamDelete: 'stellaflix-video:stream-delete',
+  streamUrl: 'stellaflix-video:stream-url',
 };
 
 const player = {
@@ -90,6 +96,19 @@ const ffmpeg = {
   probe: (input) => ipcRenderer.invoke(CHANNELS.ffprobeProbe, { input }),
 };
 
+// stream-kernel 白名单：仅暴露 B2 四条操作（添加 magnet / 任务列表 / 删除 / 取流 URL）。
+// 主进程侧同名 handler 一律走 handle() 的发送方校验；错误为固定码，不含内部路径。
+// 说明：不做灰度三态/设置/诊断面板（B3），不暴露 kernel 进程细节与凭据。
+const stream = {
+  addMagnet: (magnet, opts) => ipcRenderer.invoke(
+    CHANNELS.streamAdd,
+    Object.assign({ magnet }, opts || {}),
+  ),
+  list: () => ipcRenderer.invoke(CHANNELS.streamList),
+  remove: (btih, deleteFiles) => ipcRenderer.invoke(CHANNELS.streamDelete, { btih, deleteFiles }),
+  getUrl: (btih, fileIndex) => ipcRenderer.invoke(CHANNELS.streamUrl, { btih, fileIndex }),
+};
+
 contextBridge.exposeInMainWorld('stellaflixVideo', {
-  player, protocol, download, ffmpeg,
+  player, protocol, download, ffmpeg, stream,
 });

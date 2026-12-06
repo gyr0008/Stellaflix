@@ -47,6 +47,10 @@
     var onError = typeof opts.onError === 'function' ? opts.onError : function () {};
     var isStale = typeof opts.isStale === 'function' ? opts.isStale : function () { return false; };
     var player = bridge && bridge.player;
+    // B2：流式任务以 streamUrl 起播（rqbit 本地 Range URL），并列/优先于 qBt 的
+    // file.content_path；两者皆空才判「不可播」。字段兼容 snake/camel 两种命名。
+    var streamUrl = file.stream_url || file.streamUrl || '';
+    var startSrc = streamUrl || file.content_path || '';
 
     var playerId = null;
     var barNode = null, panelNode = null, toggleBtn = null, seekEl = null, volEl = null;
@@ -293,7 +297,10 @@
       var r = rect() || { x: DEFAULT_RECT.x, y: DEFAULT_RECT.y, width: DEFAULT_RECT.width, height: DEFAULT_RECT.height };
       ended = false; paused = false; curTime = 0; curDur = 0;
       return Promise.resolve(player.createOverlay({
-        url: file.content_path || '', title: file.name || '',
+        url: startSrc, title: file.name || '',
+        // 流式源走 mpv streaming profile（缓存/预读/网络超时，见 mpv-controller）；
+        // qBt 本地文件不传 profile，保持既有边播边删参数不变（回落路径不受影响）。
+        profile: streamUrl ? 'stream' : undefined,
         x: r.x, y: r.y, width: r.width, height: r.height,
       })).then(function (res) {
         if (destroyed || myGen !== gen || isStale()) {
@@ -334,8 +341,9 @@
       report(null, '播放桥不可用');
       return api;
     }
-    if (!file.content_path) {
-      report(null, 'qbt 未返回文件绝对路径（content_path），暂无法播放');
+    if (!startSrc) {
+      // B2：streamUrl 与 content_path 皆空才判不可播（流式任务由主进程取本地 Range URL）
+      report(null, '既无流式地址（streamUrl）也无本地文件路径（content_path），暂无法播放');
       return api;
     }
     if (win && win.addEventListener) {
