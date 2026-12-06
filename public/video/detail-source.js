@@ -619,7 +619,9 @@
 
   /**
    * 画质事实标签（宁缺毋滥）：只喂候选自身字段（CMS title/remarks/playFrom 线路名、
-   * Kazumi 搜索标题），无事实返回 null → 面板不渲染徽章。尺子在 SearchFilterCore。
+   * Kazumi 搜索标题），无事实返回 null → 面板不渲染徽章。
+   * A5：尺子仍在 SearchFilterCore，但其分辨率档/HDR/DV 证据已统一委托 SFV.qualityCore；
+   * 集数语境（第N集）由 Core 同批守卫，本委托链与 Core/qualityCore 逐输入一致。
    */
   function qualityTagOf(text) {
     var C = SFV.SearchFilterCore;
@@ -802,6 +804,8 @@
   // 返回整数分 (0~100)，分值越高画质越优；无关键词时返回中性分 50。
   // 2026-10-06：词表收编进 SearchFilterCore.qualityScoreFromText（与面板画质标签
   // qualityTagFromText 同文件共口径）；本函数纯委托，首条命中/中性 50 行为不变。
+  // 2026-12-06（A5）：Core 侧已并入 1440P / 2K 档并同修「第N集」集数守卫，
+  // 本委托链与 qualityCore 的文本档位推断保持同一入口、同一结果。
   function scoreFromLabel(label) {
     if (SFV.SearchFilterCore && typeof SFV.SearchFilterCore.qualityScoreFromText === 'function') {
       return SFV.SearchFilterCore.qualityScoreFromText(label);

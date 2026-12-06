@@ -362,17 +362,45 @@
   /* ------------------------------------------------------------------
    * 画质尺子（2026-10-06 多源面板画质标签，主人拍板「宁缺毋滥」）
    *   两套口径共用一张词表，分工明确：
-   *   - qualityScoreFromText：与 detail-source 旧 QUALITY_KEYWORD_TIERS 完全一致
-   *     （首条命中即返回、无命中中性 50），片源线路排序行为不变（回归护栏钉死）。
-   *   - qualityTagFromText：归一「事实标签」——扫全部规则取最高档；英文词要求
-   *     单词边界（'hidden hdri' 不得命中 HD），保守子集：超清/标清/webrip/web-dl
-     等歧义词不产出标签。只可喂「候选自身字段」（title/remarks/playFrom 线路名），
-     页面导航词等外部文案严禁灌入（夹具「午夜蓝光」即污染源实例）。
+   *   - qualityScoreFromText：排序打分尺子。为守住「与 detail-source 旧表
+   *     逐条同序同正则」的回归护栏（tests/search-filter-quality.test.js），
+   *     A5 仅在 4K 与 1080P 之间插入 1440P / 2K 两档，其余条目逐条原样；
+   *     首条命中即返回、无命中中性 50 的语义不变。
+   *   - qualityTagFromText：归一「事实标签」——「分辨率档 + HDR/DV」证据统一
+   *     委托 SFV.qualityCore（A1），蓝光/枪版等源类型词仍由本表正则兜底；
+   *     扫全部规则取最高档；无事实 → null，面板绝不渲染「未知」。
+   *
+   * A5 词表并轨（2026-12-06）：
+   *   - 文本档位/标签推断不再自维护第二套分辨率词表；qualityCore 缺席时
+   *     （独立 require / 裁剪环境）才回退本表正则，口径与在线路径基本一致。
+   *   - 集数语境守卫：先遮蔽「第N集 / N集 / 第N话期部章」里的数字，
+   *     杜绝「第1080集」被误判为 1080P（qualityCore 同款守卫，此处补齐旧尺子缺口）。
+   *   - 只可喂「候选自身字段」（title/remarks/playFrom 线路名），页面导航词
+   *     等外部文案严禁灌入（夹具「午夜蓝光」即污染源实例）。
    * ------------------------------------------------------------------ */
 
-  // 排序打分口径：与旧表逐条同序同正则（首条命中即分）。
+  function qualityCoreOf() { return SFV.qualityCore || null; }
+
+  function safeText(v) {
+    if (v == null) return '';
+    try { return String(v); } catch (e) { return ''; }
+  }
+
+  // 集数/序号语境遮蔽：这些数字是「第几集」，不是分辨率事实。
+  // 允许「第 1080 集」这类空格写法；不影响「1080P / 4K版 / 1080P全集」等常规标题。
+  function maskEpisodeContext(s) {
+    var t = String(s);
+    t = t.replace(/第\s*\d{1,6}\s*[kKpP]?\s*[集话期部章]/g, '第__集');
+    t = t.replace(/(^|[^\d])\d{1,6}\s*[kKpP]?\s*[集话期部章]/g, '$1__集');
+    return t;
+  }
+
+  // 排序打分口径：与旧表逐条同序同正则（首条命中即分）。A5 仅在 4K 之后
+  // 插入 1440P(92) / 2K(88)，保持 4K > 1440P > 2K > 1080P > 720P 单调。
   var QUALITY_SCORE_TIERS = [
     { re: /(4k|uhd|2160p|2160)/i, score: 100 },
+    { re: /(1440p?|2560)/i, score: 92 },
+    { re: /(2k|qhd)/i, score: 88 },
     { re: /(1080p?|full.?hd|fhd|高清)/i, score: 85 },
     { re: /(720p?|hd|标清)/i, score: 70 },
     { re: /(bd|bluray|蓝光|remux)/i, score: 95 },
@@ -382,19 +410,66 @@
     { re: /(dvds|vcd|标清|lq|低清)/i, score: 20 },
   ];
 
-  // 标签口径：六档保守子集（无事实 → null，面板绝不渲染「未知」）。
+  // 标签口径：无事实 → null，面板绝不渲染「未知」。
+  //   cls：由 qualityCore.resolutionClassFromText 判定（缺席时用 re 兜底）；
+  //   hdr：由 qualityCore.hdrHintsFromText 判定（dv 隐含 hdr）；
+  //   re ：源类型词（蓝光/枪版）与 cls 的旧写法兼容兜底。
+  // score 仅用于「多事实取最高档」，与 QUALITY_SCORE_TIERS 的分值口径解耦。
   var QUALITY_TAG_TIERS = [
-    { tag: '4K',   score: 100, re: /(?:^|[^a-z0-9])(?:4k|uhd|2160p)(?:[^a-z0-9]|$)|2160p/i },
-    { tag: '蓝光', score: 95,  re: /(?:^|[^a-z0-9])bd(?:[^a-z0-9]|$)|蓝光|remux|bluray/i },
-    { tag: 'HDR',  score: 90,  re: /(?:^|[^a-z0-9])(?:hdr|dolby|hlg)(?:[^a-z0-9]|$)|杜比视界|杜比音效/i },
-    { tag: '1080P', score: 85, re: /(?:^|[^a-z0-9])(?:1080p?|fhd|full\s?hd)(?:[^a-z0-9]|$)|高清/i },
-    { tag: '720P', score: 70,  re: /(?:^|[^a-z0-9])(?:720p?|hd)(?:[^a-z0-9]|$)/i },
-    { tag: '枪版', score: 30,  re: /(?:^|[^a-z0-9])(?:tc|ts|scr|cam)(?:[^a-z0-9]|$)|枪版/i },
+    { tag: '4K',    score: 100, cls: '4K',    re: /(?:^|[^a-z0-9])(?:4k|uhd|2160p)(?:[^a-z0-9]|$)|2160p/i },
+    { tag: '1440P', score: 98,  cls: '1440P', re: /(?:^|[^a-z0-9])(?:1440p?|2560)(?:[^a-z0-9]|$)/i },
+    { tag: '2K',    score: 96,  cls: '2K',    re: /(?:^|[^a-z0-9])(?:2k|qhd)(?:[^a-z0-9]|$)/i },
+    { tag: '蓝光',  score: 95,  re: /(?:^|[^a-z0-9])bd(?:[^a-z0-9]|$)|蓝光|remux|bluray/i },
+    { tag: 'HDR',   score: 90,  hdr: true },
+    { tag: '1080P', score: 85,  cls: '1080P', re: /(?:^|[^a-z0-9])(?:1080p?|fhd|full\s?hd)(?:[^a-z0-9]|$)|高清/i },
+    { tag: '720P',  score: 70,  cls: '720P',  re: /(?:^|[^a-z0-9])(?:720p?|hd)(?:[^a-z0-9]|$)/i },
+    { tag: '枪版',  score: 30,  re: /(?:^|[^a-z0-9])(?:tc|ts|scr|cam)(?:[^a-z0-9]|$)|枪版/i },
   ];
 
+  // qualityCore 缺席时的本地兜底：用标签表自带的 cls 正则按最高档复原旧口径。
+  function classFromLocalTiers(masked) {
+    var best = null;
+    var bestScore = -1;
+    for (var i = 0; i < QUALITY_TAG_TIERS.length; i++) {
+      var e = QUALITY_TAG_TIERS[i];
+      if (!e.cls || !e.re) continue;
+      if (e.re.test(masked) && e.score > bestScore) { best = e.tag; bestScore = e.score; }
+    }
+    return best;
+  }
+
+  /**
+   * 文本证据（并轨入口）：分辨率档 + HDR/DV 优先取 qualityCore；
+   * qualityCore 未覆盖的旧写法（如「Full HD」）用本地正则补齐；
+   * 全数经集数语境遮蔽，保证 score/tag 两侧守卫一致。
+   */
+  function qualityTextEvidence(text) {
+    var masked = maskEpisodeContext(safeText(text));
+    var core = qualityCoreOf();
+    var cls = null;
+    var hdr = false;
+    if (core && typeof core.resolutionClassFromText === 'function') {
+      try { cls = core.resolutionClassFromText(masked); } catch (e) { cls = null; }
+    }
+    // 「Full HD / FULL-HD」是 1080P 的旧写法；qualityCore 目前只按裸 hd 命中 720P，
+    // 这里以显式写法为准覆盖，避免同一句文本在两处得到不同档位。
+    if (/(?:^|[^a-z0-9])full\s?hd(?:[^a-z0-9]|$)/i.test(masked)) cls = '1080P';
+    if (!cls && !core) cls = classFromLocalTiers(masked);
+    if (core && typeof core.hdrHintsFromText === 'function') {
+      try {
+        var h = core.hdrHintsFromText(masked);
+        hdr = !!(h && h.hdr);
+      } catch (e) { hdr = false; }
+    } else {
+      // 兜底口径跟随旧表；在线路径一定先加载 quality-core，不会走到这里。
+      hdr = /(?:^|[^a-z0-9])(?:hdr|dolby|hlg)(?:[^a-z0-9]|$)|杜比视界|杜比音效/i.test(masked);
+    }
+    return { masked: masked, cls: cls, hdr: hdr };
+  }
+
   function qualityScoreFromText(text) {
-    if (!text) return 50;
-    var s = String(text).trim();
+    var s = maskEpisodeContext(safeText(text)).trim();
+    if (!s) return 50;
     for (var i = 0; i < QUALITY_SCORE_TIERS.length; i++) {
       if (QUALITY_SCORE_TIERS[i].re.test(s)) return QUALITY_SCORE_TIERS[i].score;
     }
@@ -402,13 +477,17 @@
   }
 
   function qualityTagFromText(text) {
-    if (!text) return null;
-    var s = String(text);
+    var ev = qualityTextEvidence(text);
+    var s = ev.masked;
+    if (!s) return null;
     var best = null;
     for (var i = 0; i < QUALITY_TAG_TIERS.length; i++) {
-      if (QUALITY_TAG_TIERS[i].re.test(s) && (!best || QUALITY_TAG_TIERS[i].score > best.score)) {
-        best = QUALITY_TAG_TIERS[i];
-      }
+      var e = QUALITY_TAG_TIERS[i];
+      var hit = false;
+      if (e.cls) hit = (ev.cls === e.tag);
+      if (!hit && e.re) hit = e.re.test(s);
+      if (!hit && e.hdr) hit = ev.hdr;
+      if (hit && (!best || e.score > best.score)) best = e;
     }
     return best ? best.tag : null;
   }
