@@ -40,6 +40,11 @@ test('模块经 SFV.qualityCore 挂载且导出齐备', () => {
   // 无 window 时 this 兜底仍可用；CommonJS 直载路径亦可用
   const required = require(SRC_PATH);
   assert.equal(typeof required.resolutionClassOf, 'function', 'require 直载应可用');
+  // 常量与导出面冻结，外部写入不得破坏确定性
+  assert.ok(Object.isFrozen(QC), 'qualityCore 导出面应冻结');
+  assert.ok(Object.isFrozen(QC.RESOLUTION_CLASSES), 'RESOLUTION_CLASSES 应冻结');
+  assert.ok(Object.isFrozen(QC.RESOLUTION_RANKS), 'RESOLUTION_RANKS 应冻结');
+  assert.ok(Object.isFrozen(QC.QUALITY_SCORE_BASES), 'QUALITY_SCORE_BASES 应冻结');
 });
 
 // --------------------------------------------------------------------------- 归一
@@ -101,6 +106,30 @@ test('resolutionClassFromText：1440P / 2K 歧义按口径裁决', () => {
   // 「2560 / 1440p」优先于裸 2K
   assert.equal(QC.resolutionClassFromText('2K 2560'), '1440P');
   assert.equal(QC.resolutionClassFromText('2K 1440p 版'), '1440P');
+});
+
+test('resolutionClassFromText：集数/序号守卫（第N集等不得判出档位）', () => {
+  ['第1080集', '1080集', '第2160集', '第1440集', '第1080期', '1080话', '第720集']
+    .forEach((t) => assert.strictEqual(QC.resolutionClassFromText(t), null, `「${t}」不得凭空判档`));
+  // 正常标题不得被守卫误伤
+  [['1080p 高清', '1080P'], ['4K版', '4K'], ['1080P全集', '1080P'],
+    ['HD中字', '720P'], ['全高清修复', '1080P']]
+    .forEach(([t, want]) => {
+      assert.equal(QC.resolutionClassFromText(t), want, `「${t}」应仍为 ${want}`);
+    });
+});
+
+test('文本入口类型收敛：非字符串安全降级、不抛未捕获异常', () => {
+  const hostile = [Object.create(null), { toString: null }];
+  hostile.forEach((v) => {
+    assert.doesNotThrow(() => QC.resolutionClassFromText(v), 'resolutionClassFromText 不得抛错');
+    assert.strictEqual(QC.resolutionClassFromText(v), null);
+    assert.doesNotThrow(() => QC.hdrHintsFromText(v), 'hdrHintsFromText 不得抛错');
+    const got = QC.hdrHintsFromText(v);
+    assert.strictEqual(got.hdr, false);
+    assert.strictEqual(got.dv, false);
+  });
+  assert.equal(QC.resolutionClassFromText(1920), null, '纯数字不臆测档位');
 });
 
 test('resolutionClassFromText：1080P / 720P 与宁缺毋滥', () => {

@@ -26,6 +26,14 @@
  *     因此文本含「2560」或「1440p」优先 1440P，单独「2K / QHD」才是 2K。
  *   - 数字允许省略尾随 p；全角数字/字母先归一；ASCII 词要求词边界
  *     （避免 hidden / hdri / uhd 里的 hd 误命中）。
+ *   - QHD/WQHD 在行业里常指 2560×1440（消费级），本口径按 DCI 2K 归 '2K'；
+ *     但显式几何优先，故「2560×1440」仍判 1440P，「2560」裸词也归 1440P。
+ *
+ * 已知局限（本批登记，暂不改）：① 几何仅认 3–5 位数字，过小/异常写法会漏判；
+ *   ② asPositiveInt 接受纯数字字符串（宽松）；③ hdr/dv 采用真值化而非严格布尔；
+ *   ④ 中性分 50 落在 1080P(55) 与 2K(70) 之间；⑤ DoVi 等连写仅覆盖常见形态；
+ *   ⑥ 集数守卫只针对「集/话/期/部/章」与前置「第」，「第N 集」（带空格）靠前置第拦截。
+ *   另：search-filter-core.js 旧词表存在同类「第N集」误判，需后续同步收口（本批不动旧尺子）。
  *
  * HDR / DV 口径（hdrHintsFromText）：
  *   - dv：dv / dolby vision / 杜比视界；hdr：hdr(10+/10plus) / hlg 或 dv。
@@ -111,8 +119,13 @@
    * ------------------------------------------------------------------ */
 
   // 全角 ASCII（U+FF01–U+FF5E）→ 半角；全角空格 → 普通空格；统一小写。
+  // 入口做类型收敛：非字符串（含无 toString 的 null 原型对象）一律安全降级为 ''，绝不抛错。
   function normalizeQualityText(s) {
-    return String(s == null ? '' : s)
+    if (typeof s !== 'string') {
+      if (s == null) return '';
+      try { s = String(s); } catch (e) { return ''; }
+    }
+    return s
       .replace(/[\uFF01-\uFF5E]/g, function (c) {
         return String.fromCharCode(c.charCodeAt(0) - 0xFEE0);
       })
@@ -123,17 +136,39 @@
   var DIM_PAIR_RE = /(\d{3,5})\s*[x\u00d7*]\s*(\d{3,5})/g;
 
   // 关键词兜底：按优先级从高到低，越具体（含 2560/1440p）越靠前。
+  // tokenRes 捕获「命中词 + 后随字符」，供集数守卫判别；plainRes 为无歧义子串。
   var TEXT_CLASS_RES = [
-    { cls: '4K', res: [/(?:^|[^a-z0-9])(?:4k|uhd|2160p?|3840)(?:[^a-z0-9]|$)/] },
-    { cls: '1440P', res: [/(?:^|[^a-z0-9])(?:1440p?|2560)(?:[^a-z0-9]|$)/] },
-    { cls: '2K', res: [/(?:^|[^a-z0-9])(?:2k|qhd)(?:[^a-z0-9]|$)/] },
-    { cls: '1080P', res: [/(?:^|[^a-z0-9])(?:1080p?|fhd)(?:[^a-z0-9]|$)/, /高清/] },
-    { cls: '720P', res: [/(?:^|[^a-z0-9])(?:720p?|hd)(?:[^a-z0-9]|$)/] }
+    { cls: '4K', tokenRes: [/(?:^|[^a-z0-9])(4k|uhd|2160p?|3840)(?=([^a-z0-9])|$)/g] },
+    { cls: '1440P', tokenRes: [/(?:^|[^a-z0-9])(1440p?|2560)(?=([^a-z0-9])|$)/g] },
+    { cls: '2K', tokenRes: [/(?:^|[^a-z0-9])(2k|qhd)(?=([^a-z0-9])|$)/g] },
+    { cls: '1080P', tokenRes: [/(?:^|[^a-z0-9])(1080p?|fhd)(?=([^a-z0-9])|$)/g], plainRes: [/高清/] },
+    { cls: '720P', tokenRes: [/(?:^|[^a-z0-9])(720p?|hd)(?=([^a-z0-9])|$)/g] }
   ];
+
+  // 集数/序号量词：其后紧跟这些字时，数字不是分辨率事实（如「第1080集」）。
+  var MEASURE_WORDS = '集话期部章';
 
   function anyMatch(res, s) {
     for (var i = 0; i < res.length; i++) {
       if (res[i].test(s)) return true;
+    }
+    return false;
+  }
+
+  function tokenMatch(res, s) {
+    for (var i = 0; i < res.length; i++) {
+      var re = res[i];
+      re.lastIndex = 0;
+      var m;
+      while ((m = re.exec(s)) !== null) {
+        var token = m[1];
+        var tokenStart = m.index + (m[0].length - token.length);
+        var prev = tokenStart > 0 ? s.charAt(tokenStart - 1) : '';
+        var next = m[2] || '';
+        // 「第N」「N集/话/期/部/章」属集数语境，不得据此造出分辨率标签
+        if (prev === '第' || (next !== '' && MEASURE_WORDS.indexOf(next) !== -1)) continue;
+        return true;
+      }
     }
     return false;
   }
@@ -160,7 +195,9 @@
 
     // 2) 关键词兜底（高 → 低）
     for (var i = 0; i < TEXT_CLASS_RES.length; i++) {
-      if (anyMatch(TEXT_CLASS_RES[i].res, s)) return TEXT_CLASS_RES[i].cls;
+      var entry = TEXT_CLASS_RES[i];
+      if (entry.tokenRes && tokenMatch(entry.tokenRes, s)) return entry.cls;
+      if (entry.plainRes && anyMatch(entry.plainRes, s)) return entry.cls;
     }
     return null;
   }
@@ -222,16 +259,19 @@
    * 导出
    * ------------------------------------------------------------------ */
 
-  SFV.qualityCore = {
-    RESOLUTION_CLASSES: RESOLUTION_CLASSES,
-    RESOLUTION_RANKS: RESOLUTION_RANKS,
-    QUALITY_SCORE_BASES: QUALITY_SCORE_BASES,
+  // 常量与导出面一并冻结，避免外部写入破坏「同一输入多次调用结果一致」。
+  var api = Object.freeze({
+    RESOLUTION_CLASSES: Object.freeze(RESOLUTION_CLASSES),
+    RESOLUTION_RANKS: Object.freeze(RESOLUTION_RANKS),
+    QUALITY_SCORE_BASES: Object.freeze(QUALITY_SCORE_BASES),
     resolutionClassOf: resolutionClassOf,
     resolutionRank: resolutionRank,
     resolutionClassFromText: resolutionClassFromText,
     hdrHintsFromText: hdrHintsFromText,
     qualityScoreOf: qualityScoreOf
-  };
+  });
+
+  SFV.qualityCore = api;
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = SFV.qualityCore;
