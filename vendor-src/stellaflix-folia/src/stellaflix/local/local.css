@@ -1,0 +1,327 @@
+/* 嵌入面根布局：Tailwind（与上游同一套 postcss 入口）+ iframe 内本地面样式。 */
+@import "tailwindcss";
+
+:root {
+  --bg-color: #09090b;
+  --text-primary: #f4f4f5;
+  --text-secondary: #71717a;
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg-color);
+  color: var(--text-primary);
+  overflow: hidden;
+  font-family: ui-sans-serif, system-ui, "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+}
+
+.local-player {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg-color);
+  color: var(--text-primary);
+}
+
+.local-stage {
+  position: absolute;
+  inset: 0;
+}
+
+.local-welcome {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.local-error {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(127, 29, 29, 0.92);
+  color: #fff;
+  font-size: 13px;
+}
+
+.local-error button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* 歌词缺失的降级提示：左下角小胶囊，不挡海报墙与底部控制条。 */
+.local-no-lyrics {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 70;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.local-recovery {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--text-primary);
+}
+
+.local-recovery-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.local-recovery-actions button {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  cursor: pointer;
+}
+
+/* 「视觉效果」设置入口：海报墙右上角悬浮按钮。 */
+.local-settings-button {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 75;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.local-settings-button:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* 设置面板：右侧抽屉，内部用上游 settings kit 组件。 */
+.local-settings {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 76;
+  width: min(360px, 92vw);
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(18, 18, 21, 0.92);
+  backdrop-filter: blur(18px);
+  color: var(--text-primary);
+}
+
+.local-panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 14px;
+}
+
+.local-panel-title > div {
+  display: flex;
+  gap: 6px;
+}
+
+.local-panel-title button {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.local-settings-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 16px 24px;
+}
+
+.local-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.local-setting select {
+  max-width: 60%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+}
+
+.local-settings-empty {
+  padding: 24px 4px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* 面板内滑杆的本地类名（renderSettingsPanel 的 rangeInputClass）。 */
+.local-setting-range {
+  accent-color: #a1a1aa;
+}
+
+/*
+ * 有限海报拼贴：tiles 里每个 tile 一张卡，恰好一次。
+ * 取代上游 PosterWall 的无限周期 lattice（11 首也会平铺出几十张重复卡）。
+ */
+.local-poster-grid {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  padding: 28px 24px 24px;
+  display: grid;
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-auto-rows: minmax(160px, auto);
+  gap: 12px;
+  align-content: start;
+  box-sizing: border-box;
+}
+
+.local-poster {
+  position: relative;
+  margin: 0;
+  aspect-ratio: 1 / 1;
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: #18181b;
+  background-size: cover;
+  background-position: center;
+  cursor: pointer;
+  outline: none;
+  transform: translateZ(0);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+}
+
+.local-poster:hover,
+.local-poster:focus-visible {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.local-poster.is-current {
+  box-shadow: 0 0 0 2px #f4f4f5, 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.local-poster-grid.has-expanded .local-poster:not(.is-expanded) {
+  opacity: 0.4;
+}
+
+.local-poster.is-expanded {
+  grid-column: span 2;
+  grid-row: span 2;
+  aspect-ratio: auto;
+  cursor: default;
+}
+
+.local-poster-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(9, 9, 11, 0.72);
+  color: #e4e4e7;
+  font-size: 11px;
+  line-height: 16px;
+  pointer-events: none;
+}
+
+.local-poster-badge.is-current {
+  background: rgba(244, 244, 245, 0.92);
+  color: #09090b;
+}
+
+.local-poster-copy {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 22px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: linear-gradient(to top, rgba(9, 9, 11, 0.86), rgba(9, 9, 11, 0));
+  pointer-events: none;
+}
+
+.local-poster-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fafafa;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-poster-copy small {
+  font-size: 11px;
+  color: #d4d4d8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-poster-chrome {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  padding: 10px;
+  background: rgba(9, 9, 11, 0.58);
+}
+
+
