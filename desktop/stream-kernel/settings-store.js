@@ -1,0 +1,120 @@
+'use strict';
+
+/**
+ * Stellaflare 影视态 — 流式内核用户设置持久化 (stream-kernel/settings-store.js)
+ * ----------------------------------------------------------------------------
+ * 「视频功能深度改革」方向 B · Batch B3 新增。
+ *
+ * 背景：video-config 的配置单一数据源是 package.json（只读，改动需重启），
+ * 但灰度开关（mode）与缓存上限需要用户在设置页实时调整。故本模块提供一份
+ * **用户覆盖层**：写落在 <userData>/stream-kernel-settings.json，读取时在
+ * video-config.init 内合并到 streamKernel 段（包配置优先默认值，覆盖层只覆盖
+ * 显式给出的键）。
+ *
+ * 契约：
+ *   - 只做「已知键 + 合法值」的白名单归一，未知键/非法值一律丢弃（不抛）；
+ *   - 写入原子化（tmp + rename），失败抛出带 code='STREAM_SETTINGS_IO' 的 Error；
+ *   - 文件缺失/损坏时读取返回空对象（不静默回退到危险值，仅视为无覆盖）。
+ *   - 不接触网络、不含凭据；executable/dataDir 为用户本机路径，仅落 userData。
+ *
+ * 依赖：仅 node:fs / node:path，可被主进程与 node:test 直接使用。
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const SETTINGS_FILE_NAME = 'stream-kernel-settings.json';
+const SETTINGS_VERSION = 1;
+
+/** 允许被用户覆盖的键与默认值（与 video-config.streamKernel 默认保持一致）。 */
+const DEFAULT_STREAM_KERNEL = Object.freeze({
+  mode: 'off',
+  defaultKernel: 'rqbit',
+  executable: '',
+  dataDir: '',
+  metadataTimeoutMs: 60000,
+  stallTimeoutMs: 90000,
+  maxCacheBytes: 10 * 1024 * 1024 * 1024, // 10GiB，对齐 mediaLibrary.maxCacheSize
+});
+
+const MODES = new Set(['off', 'gray', 'on']);
+
+function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+
+function numOr(v, d) {
+  return typeof v === 'number' && Number.isFinite(v) ? v : d;
+}
+
+/** 覆盖层归一：只收白名单键；mode 枚举校验；数值必须为正数（maxCacheBytes 允许 ≥0）。 */
+function normalizeOverrides(raw) {
+  const src = isObj(raw) ? raw : {};
+  const out = {};
+  if (typeof src.mode === 'string' && MODES.has(src.mode)) out.mode = src.mode;
+  if (typeof src.defaultKernel === 'string' && src.defaultKernel) out.defaultKernel = src.defaultKernel;
+  if (typeof src.executable === 'string') out.executable = src.executable;
+  if (typeof src.dataDir === 'string') out.dataDir = src.dataDir;
+  const md = Number(src.metadataTimeoutMs);
+  if (Number.isFinite(md) && md > 0) out.metadataTimeoutMs = Math.round(md);
+  const st = Number(src.stallTimeoutMs);
+  if (Number.isFinite(st) && st > 0) out.stallTimeoutMs = Math.round(st);
+  const mc = Number(src.maxCacheBytes);
+  if (Number.isFinite(mc) && mc >= 0) out.maxCacheBytes = Math.round(mc);
+  return out;
+}
+
+/** 设置文件绝对路径（缺省 appData 时返回 null，调用方据此跳过持久化）。 */
+function resolveSettingsPath(appData) {
+  if (!appData || typeof appData !== 'string') return null;
+  try { return path.join(appData, SETTINGS_FILE_NAME); } catch (_) { return null; }
+}
+
+/**
+ * 读覆盖层：文件缺失/损坏一律返回 {}（不抛，不写日志）。
+ * 兼容两种落盘形状：本模块的 {version, overrides} 信封，以及裸覆盖对象。
+ */
+function readOverrides(filePath) {
+  if (!filePath) return {};
+  let raw = null;
+  try { raw = fs.readFileSync(filePath, 'utf8'); } catch (_) { return {}; }
+  let parsed = null;
+  try { parsed = JSON.parse(raw); } catch (_) { return {}; }
+  if (isObj(parsed) && isObj(parsed.overrides)) return normalizeOverrides(parsed.overrides);
+  return normalizeOverrides(parsed);
+}
+
+/**
+ * 原子写覆盖层（整份替换为 patch 归一后的结果）。
+ * @returns {object} 归一后的覆盖层
+ */
+function writeOverrides(filePath, patch) {
+  const normalized = normalizeOverrides(patch);
+  if (!filePath) {
+    const e = new Error('STREAM_SETTINGS_IO');
+    e.code = 'STREAM_SETTINGS_IO';
+    throw e;
+  }
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = filePath + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2);
+    fs.writeFileSync(tmp, JSON.stringify({ version: SETTINGS_VERSION, overrides: normalized }, null, 2), 'utf8');
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    const e = new Error('STREAM_SETTINGS_IO');
+    e.code = 'STREAM_SETTINGS_IO';
+    e.cause = err;
+    throw e;
+  }
+  return normalized;
+}
+
+module.exports = {
+  SETTINGS_FILE_NAME,
+  SETTINGS_VERSION,
+  DEFAULT_STREAM_KERNEL,
+  MODES,
+  normalizeOverrides,
+  resolveSettingsPath,
+  readOverrides,
+  writeOverrides,
+  numOr,
+};

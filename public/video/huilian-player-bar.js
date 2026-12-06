@@ -45,6 +45,8 @@
     var hash = opts.hash || '';
     var onClose = typeof opts.onClose === 'function' ? opts.onClose : function () {};
     var onError = typeof opts.onError === 'function' ? opts.onError : function () {};
+    // B3：流式失败/停滞时的「转完整下载」动作（由汇联页注入，复用最近提交的磁力走 qBt）
+    var onFallbackQbt = typeof opts.onFallbackQbt === 'function' ? opts.onFallbackQbt : function () {};
     var isStale = typeof opts.isStale === 'function' ? opts.isStale : function () { return false; };
     var player = bridge && bridge.player;
     // B2：流式任务起播源解析优先级——显式 stream_url（snake/camel）> 按 stream_btih
@@ -184,6 +186,16 @@
       subscribe('duration', function (p) { lastDurEventAt = global.Date.now(); applyDuration(eventValue(p)); });
       subscribe('property-change', onPropertyChange);
       subscribe('end-file', handleEnded);
+      // B3：内核/播放器侧停滞看门狗（mpv-controller profile==='stream' 时广播）→
+      // 复用既有状态通道弹面板，提供「转完整下载」手动回落。
+      subscribe('stalled', function () {
+        if (ended || cleaned) return;
+        showPanel('huilian-degraded-panel', '流式播放停滞（长时间无进展）', [
+          { id: 'huilian-fallback-qbt', label: '转完整下载', on: onFallbackQbt },
+          { id: 'huilian-retry-stream', label: '重试流式', on: function () { releaseOverlay(); startOverlay(lastStartSrc); } },
+          { id: 'huilian-switch', label: '换文件', on: function () { releaseOverlay(); onClose(); } },
+        ]);
+      });
       subscribe('shutdown', function () {
         if (ended || cleaned) return; // 播完/已清理后的进程退出属预期，不再降级
         showPanel('huilian-degraded-panel', '播放已中断（mpv 进程退出）', [
@@ -211,10 +223,23 @@
       (barNode || container).appendChild(box);
       panelNode = box;
     }
+    /*
+     * B3「不做种」落实：播毕即经内核移除任务（deleteFiles=false 保留本地数据），
+     * 停止做种/续传并清掉 store 索引与在用锁（主进程 stream-delete 内完成）。
+     * 语义对齐 B1 index.js 留档：「任务播后 / 删除时经 client.remove(id,{deleteFiles})」。
+     * 已知取舍（登记）：索引条目随 remove 一并清除，磁盘残留目录由后续清理批对账回收。
+     */
+    function stopStreamSeeding() {
+      var btih = file && file.stream_btih;
+      if (!btih || !bridge || !bridge.stream || typeof bridge.stream.remove !== 'function') return;
+      Promise.resolve(bridge.stream.remove(btih, false)).catch(function () {});
+    }
+
     // I6：播完面板统一入口——桌面 end-file 事件与轮询推导皆走此；ended/cleaned 双守卫，每次播放仅弹一次。
     function handleEnded() {
       if (ended || cleaned) return;
       ended = true;
+      stopStreamSeeding(); // B3：不做种——先停流式任务再弹「已播完」
       showPanel('huilian-done-panel', '已播完', [
         { id: 'huilian-done-del', label: '删任务+删文件', on: deleteTaskAndFiles },
         { id: 'huilian-done-keep', label: '保留任务', on: function () { keepOnly(); } },
@@ -288,7 +313,14 @@
           // I2：进程已退出（player not found）视为已停止，继续删任务；真实停止失败仍抛错中止不删文件
           if (res && res.ok === false && !isPlayerGoneError(res.error)) throw res;
           var del = Promise.resolve();
-          if (!hash || !bridge.download || typeof bridge.download.delete !== 'function') {
+          // B3：流式任务的删除通道走 stream.remove（client.remove + 清索引/在用锁）；
+          // qBt 任务沿用既有 download.delete，两条链路互不串味。
+          var streamBtih = file && file.stream_btih;
+          if (streamBtih && bridge.stream && typeof bridge.stream.remove === 'function') {
+            del = Promise.resolve(bridge.stream.remove(streamBtih, true))
+              .then(function (dres) { if (!dres || !dres.ok) report(dres, '删除流式任务失败'); })
+              .catch(function (err) { if (!destroyed) report(err, '删除流式任务失败'); });
+          } else if (!hash || !bridge.download || typeof bridge.download.delete !== 'function') {
             report(null, '缺少任务标识，无法删除任务');
           } else {
             del = Promise.resolve(bridge.download.delete(hash, true))
@@ -384,7 +416,19 @@
     var bootGen = gen;
     resolveStart().then(function (src) {
       if (stale(bootGen)) return api;              // 在途期间已卸载/换页
-      if (src.error) { report(null, src.text || src.error); return api; }
+      if (src.error) {
+        report(null, src.text || src.error);
+        // B3：可回落的流式失败（停滞/超时/内核不可用等）额外给出「转完整下载」动作，
+        // 与既有错误条并存（不改变旧文案，既有契约测不受影响）。
+        var q = SFV.huilianQueue;
+        if (q && typeof q.isStreamFallbackError === 'function' && q.isStreamFallbackError(src.error)) {
+          showPanel('huilian-degraded-panel', '流式起播失败，可改用完整下载（qBt）', [
+            { id: 'huilian-fallback-qbt', label: '转完整下载', on: onFallbackQbt },
+            { id: 'huilian-switch', label: '关闭', on: function () { onClose(); } },
+          ]);
+        }
+        return api;
+      }
       if (!src.url) {
         // streamUrl / stream_btih / content_path 皆不可得才判不可播
         report(null, '既无流式地址（streamUrl）也无本地文件路径（content_path），暂无法播放');

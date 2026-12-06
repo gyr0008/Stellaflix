@@ -51,11 +51,15 @@ const CHANNELS = {
   ffprobeProbe: 'stellaflix-video:ffprobe-probe',
   // quality（A3：渲染层质量探测客户端经此走主进程 probe-service）
   qualityProbe: 'stellaflix-video:quality-probe',
-  // stream-kernel（B2：rqbit 边下边播最小闭环）
+  // stream-kernel（B2：rqbit 边下边播最小闭环；B3：灰度路由/设置/状态）
   streamAdd: 'stellaflix-video:stream-add',
   streamList: 'stellaflix-video:stream-list',
   streamDelete: 'stellaflix-video:stream-delete',
   streamUrl: 'stellaflix-video:stream-url',
+  streamRoute: 'stellaflix-video:stream-route',
+  streamConfigGet: 'stellaflix-video:stream-config-get',
+  streamConfigSet: 'stellaflix-video:stream-config-set',
+  streamStatus: 'stellaflix-video:stream-status',
 };
 
 const player = {
@@ -107,13 +111,14 @@ const quality = {
   probe: (input) => ipcRenderer.invoke(CHANNELS.qualityProbe, { input }),
 };
 
-// stream-kernel 白名单：仅暴露 B2 四条操作（添加 magnet / 任务列表 / 删除 / 取流 URL）。
+// stream-kernel 白名单：B2 四条操作（添加 magnet / 任务列表 / 删除 / 取流 URL）
+// + B3 三条（灰度路由判定 / 设置读写 / 内核状态）。
 // 主进程侧同名 handler 一律走 handle() 的发送方校验；错误为固定码，不含内部路径。
 // 凭据口径：getUrl 只返回**无凭据** URL（rqbit Basic Auth userinfo 已剥离）；
 // 起播时把 taskId/btih 一并传给 player.createOverlay（opts.streamTaskId/streamBtih），
 // 由主进程在 mpv-overlay-create 内解析 Authorization 头注入 --http-header-fields——
 // 渲染层任何通道都拿不到可用凭据。addMagnet 仅接受 magnet:/http(s):// 源。
-// 说明：不做灰度三态/设置/诊断面板（B3），不暴露 kernel 进程细节与凭据。
+// 设置通道只收白名单字段（mode/路径/超时/缓存上限），凭据与 rqbit 端口不外泄。
 const stream = {
   addMagnet: (magnet, opts) => ipcRenderer.invoke(
     CHANNELS.streamAdd,
@@ -122,6 +127,13 @@ const stream = {
   list: () => ipcRenderer.invoke(CHANNELS.streamList),
   remove: (btih, deleteFiles) => ipcRenderer.invoke(CHANNELS.streamDelete, { btih, deleteFiles }),
   getUrl: (btih, fileIndex) => ipcRenderer.invoke(CHANNELS.streamUrl, { btih, fileIndex }),
+  // B3：灰度路由判定（渲染层 submitParams 分叉点）
+  route: (magnet) => ipcRenderer.invoke(CHANNELS.streamRoute, { magnet }),
+  // B3：设置读写（主进程落 <userData>/stream-kernel-settings.json，白名单字段）
+  getConfig: () => ipcRenderer.invoke(CHANNELS.streamConfigGet),
+  setConfig: (patch) => ipcRenderer.invoke(CHANNELS.streamConfigSet, patch || {}),
+  // B3：内核状态 + 缓存统计（诊断区数据源；不含凭据）
+  status: () => ipcRenderer.invoke(CHANNELS.streamStatus),
 };
 
 contextBridge.exposeInMainWorld('stellaflixVideo', {

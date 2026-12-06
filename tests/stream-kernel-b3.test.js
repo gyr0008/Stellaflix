@@ -1,0 +1,613 @@
+'use strict';
+
+/**
+ * B3：流式内核灰度与设置 / 失败回落 / 诊断 / 不做种 契约测。
+ * ----------------------------------------------------------------------------
+ * 覆盖（计划 Batch B3）：
+ *   - route 纯函数：mode=off/gray/on × v2 × 多文件（gray）的判定与原因码；
+ *   - settings-store：白名单归一、原子读写、损坏文件回空；
+ *   - video-config：init 真实产出 streamKernel 段（修复 getStreamRuntime 死路径），
+ *     且合并 <appData>/stream-kernel-settings.json 覆盖层；
+ *   - ipc-video：config-get/config-set/route/status 通道、mode 门禁、gray 多文件
+ *     复判、sizeBytes 排除 excluded、list 实时进度/完成态对账、删除幂等；
+ *   - 渲染层：汇联页路由分叉与自动回落、设置弹窗读写、播控条「转完整下载」与
+ *     播毕不做种（remove(btih,false)）。
+ *
+ * 手法：主进程侧 vm 载入 ipc-video 源码 + stub；渲染层复用 huilian-harness。
+ * 运行：node --test tests/stream-kernel-b3.test.js
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.join(__dirname, '..');
+const IPC_SRC = fs.readFileSync(path.join(ROOT, 'desktop', 'ipc-video.js'), 'utf8');
+const SETTINGS_SRC = fs.readFileSync(path.join(ROOT, 'public', 'video', 'stream-kernel-settings.js'), 'utf8');
+const realBtih = require('../desktop/stream-kernel/btih');
+const route = require('../desktop/stream-kernel/route');
+const settingsStore = require('../desktop/stream-kernel/settings-store');
+const videoConfig = require('../desktop/video-config');
+
+const MAGNET = 'magnet:?xt=urn:btih:43519d14444904f6015e1a0d92018068fb0a49fa&tr=https%3A%2F%2Fa%2Fannounce';
+const V2_MAGNET = 'magnet:?xt=urn:btmh:12200000000000000000000000000000000000000000&tr=https%3A%2F%2Fa%2Fannounce';
+const BTIH = '43519d14444904f6015e1a0d92018068fb0a49fa';
+
+const norm = (v) => JSON.parse(JSON.stringify(v));
+
+// ===========================================================================
+//  一、route 纯函数
+// ===========================================================================
+
+test('B3-route：mode 归一——非法/缺省一律 off（灰度安全默认）', () => {
+  assert.equal(route.normalizeMode(undefined), 'off');
+  assert.equal(route.normalizeMode('bogus'), 'off');
+  assert.equal(route.normalizeMode('gray'), 'gray');
+  assert.equal(route.normalizeMode('on'), 'on');
+});
+
+test('B3-route：三态判定——off 全 qBt；v2 任何模式都 qBt；gray 仅单文件走内核', () => {
+  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: MAGNET, mode: 'off' })),
+    { mode: 'off', decision: 'qbt', reason: 'MODE_OFF' });
+  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: V2_MAGNET, mode: 'on' })),
+    { mode: 'on', decision: 'qbt', reason: 'V2_UNSUPPORTED' });
+  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: MAGNET, fileCount: 2, mode: 'gray' })),
+    { mode: 'gray', decision: 'qbt', reason: 'GRAY_MULTI_FILE' });
+  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: MAGNET, fileCount: 1, mode: 'gray' })),
+    { mode: 'gray', decision: 'kernel', reason: 'OK' });
+  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: MAGNET, fileCount: 9, mode: 'on' })),
+    { mode: 'on', decision: 'kernel', reason: 'OK' });
+  // fileCount 未知（提交阶段）时 gray 先放行，由 add 拿到 metadata 后复判
+  assert.equal(route.resolveStreamRoute({ magnet: MAGNET, mode: 'gray' }).decision, 'kernel');
+});
+
+test('B3-route：可回落错误码集合与 isFallbackError', () => {
+  for (const c of ['STREAM_METADATA_TIMEOUT', 'STREAM_STALLED', 'STREAM_NOT_AVAILABLE',
+    'STREAM_UNSUPPORTED_V2', 'STREAM_NOT_FRIENDLY', 'STREAM_DISABLED']) {
+    assert.equal(route.isFallbackError(c), true, c);
+  }
+  assert.equal(route.isFallbackError('STREAM_TASK_NOT_FOUND'), false);
+  assert.equal(route.isFallbackError(undefined), false);
+});
+
+// ===========================================================================
+//  二、settings-store
+// ===========================================================================
+
+test('B3-settings：normalize 只收白名单键与合法值（mode 枚举/正数上限）', () => {
+  const out = settingsStore.normalizeOverrides({
+    mode: 'on', executable: ' C:\\x\\rqbit.exe ', dataDir: 'D:\\data',
+    metadataTimeoutMs: 'abc', stallTimeoutMs: -5, maxCacheBytes: 1024,
+    evil: 'nope',
+  });
+  assert.equal(out.mode, 'on');
+  assert.equal(out.executable, ' C:\\x\\rqbit.exe ');
+  assert.equal(out.dataDir, 'D:\\data');
+  assert.equal(out.maxCacheBytes, 1024);
+  assert.equal('metadataTimeoutMs' in out, false, '非正数丢弃');
+  assert.equal('stallTimeoutMs' in out, false, '负数丢弃');
+  assert.equal('evil' in out, false, '未知键丢弃');
+  assert.equal(settingsStore.normalizeOverrides({ mode: 'yolo' }).mode, undefined);
+});
+
+test('B3-settings：写读往返 + 原子性（无 .tmp 残留）+ 损坏文件回空', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-sk-'));
+  try {
+    const file = path.join(dir, settingsStore.SETTINGS_FILE_NAME);
+    const written = settingsStore.writeOverrides(file, { mode: 'gray', maxCacheBytes: 2048 });
+    assert.equal(written.mode, 'gray');
+    assert.deepEqual(settingsStore.readOverrides(file), { mode: 'gray', maxCacheBytes: 2048 });
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.indexOf('.tmp-') >= 0), [], '不得留临时文件');
+    fs.writeFileSync(file, '{ not json');
+    assert.deepEqual(settingsStore.readOverrides(file), {}, '损坏文件按无覆盖处理');
+    assert.deepEqual(settingsStore.readOverrides(null), {});
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ===========================================================================
+//  三、video-config：streamKernel 段真实产出 + 覆盖层合并
+// ===========================================================================
+
+test('B3-config：init 产出 streamKernel 默认段（mode=off），并合并 userData 覆盖层', () => {
+  const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-vc-'));
+  try {
+    const appPaths = { appData, exeDir: path.join(appData, 'exe') };
+    videoConfig.init(appPaths);
+    const sk = videoConfig.get().streamKernel;
+    assert.ok(sk, 'streamKernel 段必须存在（修复 getStreamRuntime 死路径）');
+    assert.equal(sk.mode, 'off', '默认 off');
+    assert.equal(sk.defaultKernel, 'rqbit');
+    assert.equal(sk.metadataTimeoutMs, 60000);
+    assert.equal(sk.stallTimeoutMs, 90000);
+    assert.equal(sk.maxCacheBytes, 10737418240);
+    assert.ok(/StellaMedia[\\/]stream-kernel$/.test(sk.dataDir), 'dataDir 收敛到 appData：' + sk.dataDir);
+
+    // 落一份用户覆盖层后重新加载模块再 init：覆盖显式键，其余保持默认
+    settingsStore.writeOverrides(path.join(appData, settingsStore.SETTINGS_FILE_NAME),
+      { mode: 'on', maxCacheBytes: 4096 });
+    delete require.cache[require.resolve('../desktop/video-config')];
+    const fresh = require('../desktop/video-config');
+    fresh.init(appPaths);
+    const sk2 = fresh.get().streamKernel;
+    assert.equal(sk2.mode, 'on');
+    assert.equal(sk2.maxCacheBytes, 4096);
+    assert.equal(sk2.stallTimeoutMs, 90000, '未覆盖键保持默认');
+
+    // 运行期覆盖（设置页保存路径）
+    fresh.applyStreamKernelOverrides({ mode: 'gray' });
+    assert.equal(fresh.get().streamKernel.mode, 'gray');
+    // 非法 mode 被白名单归一丢弃（保持原值，不写脏值）
+    fresh.applyStreamKernelOverrides({ mode: 'hacked' });
+    assert.equal(fresh.get().streamKernel.mode, 'gray', '非法 mode 不改值');
+  } finally {
+    fs.rmSync(appData, { recursive: true, force: true });
+  }
+});
+
+// ===========================================================================
+//  四、ipc-video：通道 / 路由 / 设置 / 诊断 / 删除
+// ===========================================================================
+
+function trustEnv() {
+  const winContents = { isDestroyed: () => false, getURL: () => 'file:///app/index.html' };
+  const mainWindow = { isDestroyed: () => false, webContents: winContents };
+  const checker = (event) => {
+    try {
+      if (!event || !event.sender || !mainWindow || mainWindow.isDestroyed()) return false;
+      if (event.sender !== mainWindow.webContents || event.sender.isDestroyed()) return false;
+      if (event.senderFrame && event.senderFrame.parent) return false;
+      const url = (event.senderFrame && event.senderFrame.url) || event.sender.getURL();
+      return url === 'file:///app/index.html';
+    } catch (_) { return false; }
+  };
+  return {
+    checker,
+    trusted: () => ({ sender: winContents, senderFrame: { url: 'file:///app/index.html' } }),
+    forged: () => ({ sender: winContents, senderFrame: { url: 'https://evil.example/index.html' } }),
+  };
+}
+
+function loadIpc(cfg, userDataPath) {
+  const env = trustEnv();
+  const handlers = {};
+  const mpvStub = {
+    setConfig: () => {}, setEventBroadcast: () => {},
+    createPlayer: () => Promise.resolve({}), destroyPlayer: () => Promise.resolve(true),
+    command: () => Promise.resolve({}), getProperty: () => Promise.resolve(0),
+    setProperty: () => Promise.resolve({}), seek: () => Promise.resolve({}),
+    stopAndClean: () => Promise.resolve({}), resolveMpvAssets: () => ({}), listPlayers: () => [],
+    createOverlay: () => Promise.resolve({ ok: true, data: {} }),
+    destroyOverlay: () => Promise.resolve(true), setOverlayRect: () => true,
+  };
+  const dlStub = {
+    setConfig: () => {}, start: () => Promise.resolve(), addTorrent: () => Promise.resolve({}),
+    listTorrents: () => Promise.resolve([]), getTorrentFiles: () => Promise.resolve([]),
+    deleteTorrent: () => Promise.resolve(true), getProgress: () => Promise.resolve({}),
+  };
+  const cfgBox = { current: cfg };
+  const stubs = {
+    electron: { ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } } },
+    './mpv-controller': mpvStub,
+    './download-manager': dlStub,
+    './ffprobe': { setConfig: () => {}, probe: () => Promise.resolve({}) },
+    './video-config': {
+      get: () => cfgBox.current,
+      applyStreamKernelOverrides: (p) => {
+        const n = settingsStore.normalizeOverrides(p || {});
+        Object.assign(cfgBox.current.streamKernel || {}, n);
+        if (cfgBox.current.streamKernel.mode !== 'gray' && cfgBox.current.streamKernel.mode !== 'on') {
+          cfgBox.current.streamKernel.mode = 'off';
+        }
+      },
+    },
+    './protocol-adapters': { emby: {}, alist: {}, aliyun: {}, webdav: {} },
+    './stream-kernel/btih': realBtih,
+    './stream-kernel/route': route,
+    './stream-kernel/settings-store': settingsStore,
+  };
+  const sandbox = {
+    require: (id) => (Object.prototype.hasOwnProperty.call(stubs, id) ? stubs[id] : {}),
+    console, module: { exports: {} }, __dirname: path.join(ROOT, 'desktop'),
+    setTimeout, clearTimeout, setImmediate,
+    Date, Map, Set, Number, String, Boolean, Array, Object, JSON, Promise, Error, RegExp, Math,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(IPC_SRC, sandbox, { filename: 'ipc-video.js' });
+  sandbox.module.exports.initIpc({ isTrustedSender: env.checker, userDataPath });
+  return { mod: sandbox.module.exports, handlers, env, cfgBox };
+}
+
+function fakeRuntime(overrides) {
+  const entries = new Map();
+  const calls = { addMagnet: [], remove: [], stats: [] };
+  const files = (overrides && overrides.files) || [
+    { name: 'a.mkv', size: 1048576, included: true },
+    { name: 'extra.nfo', size: 4096, included: false },
+  ];
+  const client = {
+    addMagnet: (magnet, opts) => { calls.addMagnet.push([magnet, opts]); return Promise.resolve({ ok: true, data: 'task-1' }); },
+    info: () => Promise.resolve({ ok: true, data: { name: '演示电影', files } }),
+    stats: (id) => { calls.stats.push(id); return Promise.resolve({ ok: true, data: {
+      progressBytes: 262144, totalBytes: 1048576, finished: false,
+      dlRateMbps: 2, ulRateMbps: 0.5, peers: { live: 7 },
+    } }); },
+    list: () => Promise.resolve({ ok: true, data: removed.has('task-1') ? [] : [liveTask] }),
+    updateOnlyFiles: () => Promise.resolve({ ok: true, data: {} }),
+    remove: (id, opts) => {
+      calls.remove.push([id, opts]);
+      removed.add(String(id)); // 内核语义：remove 后 list 不再返回该任务
+      return Promise.resolve({ ok: true, data: {} });
+    },
+    redactedStreamUrl: (id, idx) => 'http://127.0.0.1:9/torrents/' + id + '/stream/' + idx,
+    authHeader: () => 'Basic dGVzdDp0ZXN0',
+  };
+  const removed = new Set();
+  const liveTask = { id: 'task-1', infoHash: BTIH, name: '演示电影' };
+  const store = {
+    storePath: (b) => '/fake/StellaMedia/cache/stream/' + b,
+    get: (b) => entries.get(b) || null,
+    put: (e) => { entries.set(e.btih, Object.assign({}, e)); return entries.get(e.btih); },
+    list: () => Array.from(entries.values()),
+    touch: () => true,
+    setLocked: () => true,
+    remove: (b) => { entries.delete(b); return true; },
+    stats: () => ({ count: entries.size, totalBytes: 0, maxCacheBytes: 10737418240 }),
+  };
+  const kernel = { start: () => Promise.resolve(true), state: { running: true, available: true }, client };
+  return Object.assign({
+    store, kernel, client, calls, entries,
+    mode: 'on', maxCacheBytes: 10737418240,
+    cfg: { streamKernel: { mode: 'on', maxCacheBytes: 10737418240 } },
+    metadataTimeoutMs: 60000, stallTimeoutMs: 90000, metadataPollMs: 1, stallPollMs: 1,
+  }, overrides || {});
+}
+
+function setup(overrides, cfgOverrides) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-b3-'));
+  const cfg = Object.assign({
+    mediaLibrary: { rootDir: '/fake/StellaMedia', cacheDir: '/fake/StellaMedia/cache', maxCacheSize: 10737418240 },
+    streamKernel: { mode: 'on', dataDir: '/fake/sk', maxCacheBytes: 10737418240 },
+  }, cfgOverrides || {});
+  const { mod, handlers, env, cfgBox } = loadIpc(cfg, dir);
+  const rt = fakeRuntime(overrides);
+  mod._setStreamRuntimeForTest(rt);
+  return { mod, handlers, env, rt, cfgBox, dir };
+}
+
+const CH = {
+  add: 'stellaflix-video:stream-add', list: 'stellaflix-video:stream-list',
+  del: 'stellaflix-video:stream-delete', url: 'stellaflix-video:stream-url',
+  route: 'stellaflix-video:stream-route', cg: 'stellaflix-video:stream-config-get',
+  cs: 'stellaflix-video:stream-config-set', st: 'stellaflix-video:stream-status',
+};
+
+test('B3-ipc：新增四通道均已注册且走发送方校验', async () => {
+  const s = setup();
+  for (const ch of [CH.route, CH.cg, CH.cs, CH.st]) {
+    assert.equal(typeof s.handlers[ch], 'function', '缺少通道 ' + ch);
+    const r = await s.handlers[ch](s.env.forged(), {});
+    assert.deepEqual(norm(r), { ok: false, error: 'UNTRUSTED_SENDER' });
+  }
+});
+
+test('B3-ipc：mode=off 时 add 拒绝（STREAM_DISABLED）且不触达内核', async () => {
+  const s = setup(null, { streamKernel: { mode: 'off' } });
+  s.rt.mode = 'off';
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.deepEqual(norm(r), { ok: false, error: 'STREAM_DISABLED' });
+  assert.equal(s.rt.calls.addMagnet.length, 0);
+});
+
+test('B3-ipc：gray 多文件任务 add 复判为 STREAM_NOT_FRIENDLY 并 forget 清理', async () => {
+  const s = setup(null, { streamKernel: { mode: 'gray' } });
+  s.rt.mode = 'gray';
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.deepEqual(norm(r), { ok: false, error: 'STREAM_NOT_FRIENDLY' });
+  assert.deepEqual(norm(s.rt.calls.remove), [['task-1', { deleteFiles: false }]]);
+  assert.equal(s.rt.store.get(BTIH), null, '不得留下索引条目');
+});
+
+test('B3-ipc：sizeBytes 只计 included 文件（excluded 不进缓存体积）', async () => {
+  const s = setup();
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.equal(r.ok, true);
+  assert.equal(s.rt.store.get(BTIH).sizeBytes, 1048576, '应剔除 extra.nfo 的 4096');
+});
+
+test('B3-ipc：list 用实时 stats 修正进度/连接数/速率，finished 落 complete', async () => {
+  const s = setup();
+  await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  const r = await s.handlers[CH.list](s.env.trusted());
+  const row = r.data.find((x) => x.btih === BTIH);
+  assert.ok(row);
+  assert.ok(Math.abs(row.progress - 0.25) < 1e-9, 'progress=progressBytes/totalBytes，实际 ' + row.progress);
+  assert.equal(row.peers, 7);
+  assert.equal(row.dlRate, 2);
+  assert.equal(row.ulRate, 0.5);
+  assert.ok(typeof row.eta === 'number' && row.eta >= 0, '应给出非负 ETA（秒）');
+  assert.deepEqual(s.rt.calls.stats, ['task-1']);
+
+  // finished → 索引写 complete（原实现无写入方）
+  s.rt.client.stats = () => Promise.resolve({ ok: true, data: {
+    progressBytes: 1048576, totalBytes: 1048576, finished: true, dlRateMbps: 0, peers: { live: 0 },
+  } });
+  const r2 = await s.handlers[CH.list](s.env.trusted());
+  assert.equal(r2.data.find((x) => x.btih === BTIH).progress, 1);
+  assert.equal(s.rt.store.get(BTIH).complete, true);
+});
+
+test('B3-ipc：config-get 回显生效值；config-set 落盘并即时改 mode/缓存上限', async () => {
+  const s = setup();
+  const g = await s.handlers[CH.cg](s.env.trusted());
+  assert.equal(g.ok, true);
+  assert.equal(g.data.mode, 'on');
+  assert.equal(g.data.maxCacheBytes, 10737418240);
+
+  const w = await s.handlers[CH.cs](s.env.trusted(), { mode: 'gray', maxCacheBytes: 2048 });
+  assert.equal(w.ok, true, JSON.stringify(w));
+  assert.equal(w.data.mode, 'gray');
+  assert.equal(s.cfgBox.current.streamKernel.mode, 'gray');
+  assert.equal(s.rt.mode, 'gray', '运行期路由即时生效');
+  // 落盘文件可复核
+  const onDisk = settingsStore.readOverrides(path.join(s.dir, settingsStore.SETTINGS_FILE_NAME));
+  assert.equal(onDisk.mode, 'gray');
+  assert.equal(onDisk.maxCacheBytes, 2048);
+
+  // 非法字段被归一丢弃，不影响既有值
+  const bad = await s.handlers[CH.cs](s.env.trusted(), { mode: 'yolo', evil: 1 });
+  assert.equal(bad.ok, true);
+  assert.equal(s.cfgBox.current.streamKernel.mode, 'gray', '非法 mode 不改值');
+  fs.rmSync(s.dir, { recursive: true, force: true });
+});
+
+test('B3-ipc：route 通道随设置变化（off→qbt / on→kernel）', async () => {
+  const s = setup(null, { streamKernel: { mode: 'off' } });
+  s.rt.mode = 'off';
+  const a = await s.handlers[CH.route](s.env.trusted(), { magnet: MAGNET });
+  assert.deepEqual(norm(a.data), { mode: 'off', decision: 'qbt', reason: 'MODE_OFF' });
+  await s.handlers[CH.cs](s.env.trusted(), { mode: 'on' });
+  const b = await s.handlers[CH.route](s.env.trusted(), { magnet: MAGNET });
+  assert.deepEqual(norm(b.data), { mode: 'on', decision: 'kernel', reason: 'OK' });
+  fs.rmSync(s.dir, { recursive: true, force: true });
+});
+
+test('B3-ipc：status 返回运行态与缓存统计', async () => {
+  const s = setup();
+  const r = await s.handlers[CH.st](s.env.trusted());
+  assert.equal(r.ok, true);
+  assert.equal(r.data.running, true);
+  assert.equal(r.data.available, true);
+  assert.equal(r.data.mode, 'on');
+  assert.equal(r.data.store.count, 0);
+});
+
+test('B3-ipc：流式删除幂等——重复删除均成功且第二次不再触达内核', async () => {
+  const s = setup();
+  await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  const d1 = await s.handlers[CH.del](s.env.trusted(), { btih: BTIH, deleteFiles: true });
+  assert.equal(d1.ok, true);
+  assert.equal(d1.data.kernelRemoved, true);
+  assert.deepEqual(norm(s.rt.calls.remove), [['task-1', { deleteFiles: true }]]);
+  const d2 = await s.handlers[CH.del](s.env.trusted(), { btih: BTIH, deleteFiles: true });
+  assert.equal(d2.ok, true, '重复删除幂等成功');
+  assert.equal(s.rt.calls.remove.length, 1, '条目已清，第二次不再调内核');
+});
+
+test('B3-ipc：错误归一透传本模块固定码（不被收敛成 INTERNAL）', () => {
+  const { normalizeStreamError, STREAM_ERR } = loadIpc({
+    mediaLibrary: {}, streamKernel: {},
+  }, fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-b3-x-'))).mod;
+  assert.equal(normalizeStreamError('STREAM_DISABLED'), STREAM_ERR.DISABLED);
+  assert.equal(normalizeStreamError('STREAM_NOT_FRIENDLY'), STREAM_ERR.NOT_FRIENDLY);
+  assert.equal(normalizeStreamError(new Error('fail D:/x/y')), STREAM_ERR.INTERNAL);
+});
+
+// ===========================================================================
+//  五、渲染层：汇联页路由/回落、设置弹窗、播控条诊断与不做种
+// ===========================================================================
+
+const { loadPage, fire } = require('./helpers/huilian-harness');
+
+const flush = () => new Promise((r) => setImmediate(r));
+
+function memStorage() {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+    _map: m,
+  };
+}
+
+function uiSetup(opts) {
+  const o = opts || {};
+  const calls = {
+    route: [], streamAdd: [], qbtAdd: [], streamRemove: [],
+    getConfig: [], setConfig: [], status: [], fallback: [],
+  };
+  const loaded = loadPage({
+    bridge: {
+      download: {
+        list: () => Promise.resolve({ ok: true, data: [] }),
+        files: () => Promise.resolve({ ok: true, data: [] }),
+        addTorrent: (p) => { calls.qbtAdd.push(p); return Promise.resolve({ ok: true, data: {} }); },
+      },
+      player: {
+        createOverlay: () => Promise.resolve({ ok: true, data: { playerId: 'mpv-b3' } }),
+        destroyOverlay: () => Promise.resolve({ ok: true, data: true }),
+        setBounds: () => Promise.resolve({ ok: true, data: true }),
+        getProperty: () => Promise.resolve({ ok: true, data: null }),
+        setProperty: () => Promise.resolve({ ok: true, data: null }),
+        seek: () => Promise.resolve({ ok: true, data: null }),
+        stopAndClean: () => Promise.resolve({ ok: true, data: true }),
+        // 不覆盖 onEvent：保留 harness 的事件订阅登记表（events）供断言
+      },
+    },
+  });
+  loaded.sandbox.localStorage = memStorage();
+  loaded.sandbox.Date = { now: () => 10000 };
+  const timers = [];
+  loaded.sandbox.setInterval = (fn, delay) => { timers.push({ fn, delay, id: timers.length + 1 }); return timers.length; };
+  loaded.sandbox.clearInterval = () => {};
+  loaded.page.mount(loaded.host);
+  loaded.stage = loaded.doc.querySelector('.huilian-stage');
+  loaded.stage._rect = { x: 0, y: 0, width: 640, height: 360 };
+
+  loaded.bridge.stream = {
+    route: (m) => { calls.route.push(m); return Promise.resolve(o.routeRes !== undefined ? o.routeRes : { ok: true, data: { mode: 'on', decision: 'kernel', reason: 'OK' } }); },
+    addMagnet: (m) => { calls.streamAdd.push(m); return Promise.resolve(o.streamRes !== undefined ? o.streamRes : { ok: true, data: {} }); },
+    list: () => Promise.resolve({ ok: true, data: [] }),
+    getUrl: (btih, idx) => Promise.resolve({
+      ok: true, data: { btih, taskId: 'task-1', fileIndex: idx, url: 'http://127.0.0.1:9/torrents/task-1/stream/' + idx },
+    }),
+    remove: (b, d) => { calls.streamRemove.push([b, d]); return Promise.resolve({ ok: true, data: {} }); },
+    getConfig: () => { calls.getConfig.push(1); return Promise.resolve({
+      ok: true, data: { mode: 'off', executable: 'C:\\rqbit\\rqbit.exe', dataDir: 'D:\\StellaMedia\\stream-kernel', maxCacheBytes: 10737418240 },
+    }); },
+    setConfig: (p) => { calls.setConfig.push(p); return Promise.resolve({ ok: true, data: { overrides: p, mode: p.mode } }); },
+    status: () => { calls.status.push(1); return Promise.resolve({
+      ok: true, data: { available: true, running: true, store: { count: 1, totalBytes: 5368709120, maxCacheBytes: 10737418240 } },
+    }); },
+  };
+  // 设置弹窗源码按 index.html 顺序在页面脚本之后加载
+  vm.runInContext(SETTINGS_SRC, loaded.sandbox, { filename: 'stream-kernel-settings.js' });
+  return Object.assign(loaded, { calls, timers });
+}
+
+function addViaUi(t, magnet) {
+  t.doc.querySelector('#huilian-input').value = magnet;
+  fire(t.doc.querySelector('#huilian-add'), 'click');
+  return flush();
+}
+
+test('B3-ui：提交路由分叉——route=kernel 走流式，route=qbt/桥异常走 qBt', async () => {
+  const a = uiSetup();
+  await addViaUi(a, MAGNET);
+  assert.deepEqual(a.calls.route, [MAGNET]);
+  assert.deepEqual(a.calls.streamAdd, [MAGNET]);
+  assert.equal(a.calls.qbtAdd.length, 0);
+
+  const b = uiSetup({ routeRes: { ok: true, data: { mode: 'off', decision: 'qbt', reason: 'MODE_OFF' } } });
+  await addViaUi(b, MAGNET);
+  assert.equal(b.calls.streamAdd.length, 0, 'qBt 决策不得调流式内核');
+  assert.equal(b.calls.qbtAdd.length, 1);
+  assert.equal(b.calls.qbtAdd[0].url, MAGNET);
+});
+
+test('B3-ui：流式加入失败（可回落码）自动改走 qBt 完整下载', async () => {
+  const t = uiSetup({ streamRes: { ok: false, error: 'STREAM_METADATA_TIMEOUT' } });
+  await addViaUi(t, MAGNET);
+  assert.equal(t.calls.streamAdd.length, 1);
+  assert.equal(t.calls.qbtAdd.length, 1, '应自动回落 qBt');
+  assert.equal(t.calls.qbtAdd[0].url, MAGNET, '回落提交的是同一磁力');
+  // 回落成功后提示条被清空（失败原因已在回落瞬间明示，不残留为最终态）
+  assert.equal(t.doc.querySelector('.huilian-error').textContent, '');
+});
+
+test('B3-ui：设置入口打开弹窗，保存写白名单字段并镜像 localStorage', async () => {
+  const t = uiSetup();
+  const btn = t.doc.querySelector('#huilian-stream-settings');
+  assert.ok(btn, '汇联页应有流式设置入口');
+  fire(btn, 'click');
+  await flush();
+  const modal = t.doc.getElementById('sfv-stream-settings-modal');
+  assert.ok(modal, '点击后应挂载设置弹窗');
+  const inputs = modal.querySelectorAll('.sfv-tmdb-settings-input');
+  assert.equal(inputs.length, 3, '模式(select)/可执行文件(input)/缓存上限(input)');
+  const dirEl = modal.querySelector('[data-role="stream-datadir"]');
+  assert.ok(dirEl, '应有 dataDir 只读展示位');
+  // 主进程真值回填（getConfig 异步）
+  await flush();
+  assert.equal(inputs[0].value, 'off', '默认 off');
+  assert.equal(inputs[1].value, 'C:\\rqbit\\rqbit.exe');
+  assert.ok(String(dirEl.textContent).indexOf('D:\\StellaMedia\\stream-kernel') >= 0, 'dataDir 只读展示');
+
+  inputs[0].value = 'gray';
+  inputs[1].value = 'D:\\tools\\rqbit.exe';
+  inputs[2].value = '2';
+  // 假 DOM 选择器不支持 .a.b 复合形式，取按钮组第一个（保存）
+  const primary = modal.querySelectorAll('.sfv-tmdb-settings-btn')[0];
+  fire(primary, 'click');
+  await flush();
+  await flush();
+  assert.equal(t.calls.setConfig.length, 1);
+  assert.equal(t.calls.setConfig[0].mode, 'gray');
+  assert.equal(t.calls.setConfig[0].executable, 'D:\\tools\\rqbit.exe');
+  assert.equal(t.calls.setConfig[0].maxCacheBytes, 2 * 1024 * 1024 * 1024);
+  assert.equal(t.sandbox.localStorage.getItem('stellaflix-stream-kernel-settings').indexOf('"mode":"gray"') >= 0, true,
+    'localStorage 镜像应写入');
+});
+
+test('B3-ui：stalled 事件弹面板，「转完整下载」回调页面回落动作', async () => {
+  const t = uiSetup();
+  const created = t.sandbox.StellaflixVideo.huilianPlayerBar.create({
+    bridge: t.bridge,
+    container: t.stage,
+    file: { name: 's.mkv', size: 1048576, stream_btih: BTIH, stream_index: 0 },
+    hash: BTIH,
+    onClose: () => {},
+    onError: () => {},
+    onFallbackQbt: () => { t.calls.fallback.push(1); },
+    isStale: () => false,
+  });
+  await flush();
+  await flush();
+  const stalled = t.events.find((e) => e.event === 'stalled' && !e.removed);
+  assert.ok(stalled, '应订阅 stalled 事件');
+  stalled.cb({});
+  await flush();
+  const fb = t.doc.querySelector('#huilian-fallback-qbt');
+  assert.ok(fb, '停滞面板应提供「转完整下载」按钮');
+  fire(fb, 'click');
+  assert.equal(t.calls.fallback.length, 1, '点击应触发页面回落');
+  assert.ok(created, 'bar 实例应可用');
+});
+
+test('B3-ui：播毕（end-file）落实不做种——stream.remove(btih,false)', async () => {
+  const t = uiSetup();
+  t.sandbox.StellaflixVideo.huilianPlayerBar.create({
+    bridge: t.bridge,
+    container: t.stage,
+    file: { name: 's.mkv', size: 1048576, stream_btih: BTIH, stream_index: 0 },
+    hash: BTIH,
+    onClose: () => {},
+    onError: () => {},
+    isStale: () => false,
+  });
+  await flush();
+  await flush();
+  const ended = t.events.find((e) => e.event === 'end-file' && !e.removed);
+  assert.ok(ended, '应订阅 end-file 事件');
+  ended.cb({});
+  await flush();
+  assert.deepEqual(norm(t.calls.streamRemove), [[BTIH, false]], '播毕应 forget（保留文件）停做种');
+});
+
+test('B3-ui：删除按钮对流式任务走 stream.remove(true)，不误调 qBt download.delete', async () => {
+  const t = uiSetup();
+  const delCalls = [];
+  t.bridge.download.delete = (h, d) => { delCalls.push([h, d]); return Promise.resolve({ ok: true, data: true }); };
+  t.sandbox.StellaflixVideo.huilianPlayerBar.create({
+    bridge: t.bridge,
+    container: t.stage,
+    file: { name: 's.mkv', size: 1048576, stream_btih: BTIH, stream_index: 0 },
+    hash: BTIH,
+    onClose: () => {},
+    onError: () => {},
+    isStale: () => false,
+  });
+  await flush();
+  await flush();
+  const delBtn = t.doc.querySelector('#huilian-close-del');
+  assert.ok(delBtn, '控件条应有删任务+删文件按钮');
+  fire(delBtn, 'click');
+  await flush();
+  await flush();
+  assert.deepEqual(norm(t.calls.streamRemove), [[BTIH, true]]);
+  assert.equal(delCalls.length, 0, '流式任务不得走 qBt 删除通道');
+});

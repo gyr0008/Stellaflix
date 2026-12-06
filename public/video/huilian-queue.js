@@ -99,6 +99,22 @@
   }
 
   /*
+   * B3：流式内核失败后应回落 qBt 的错误码（与 desktop/stream-kernel/route.js 的
+   * FALLBACK_ERRORS 逐项对齐）。渲染层据此在提交/起播失败时自动或手动改走完整下载。
+   */
+  var STREAM_FALLBACK_ERRORS = [
+    'STREAM_METADATA_TIMEOUT',
+    'STREAM_STALLED',
+    'STREAM_NOT_AVAILABLE',
+    'STREAM_UNSUPPORTED_V2',
+    'STREAM_NOT_FRIENDLY',
+    'STREAM_DISABLED',
+  ];
+  function isStreamFallbackError(code) {
+    return STREAM_FALLBACK_ERRORS.indexOf(code) >= 0;
+  }
+
+  /*
    * torrent 列表 → 任务视图模型（字段固定顺序，pct 为整数百分比）。
    * 输出：[{hash, name, state, progress, pct, dlspeed, upspeed}]
    */
@@ -137,5 +153,7 @@
     matchHash: matchHash,
     isPlayable: isPlayable,
     reduceTasks: reduceTasks,
+    STREAM_FALLBACK_ERRORS: STREAM_FALLBACK_ERRORS,
+    isStreamFallbackError: isStreamFallbackError,
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -31,6 +31,7 @@ const ffprobe = require('./ffprobe');
 const videoConfig = require('./video-config');
 const protocolAdapters = require('./protocol-adapters');
 const streamBtih = require('./stream-kernel/btih');
+const streamRoute = require('./stream-kernel/route');
 
 let _log = () => {};
 
@@ -101,14 +102,20 @@ function checkProperty(name, value) {
 // {ok:true,data} / {ok:false,error}，error 为固定英文串——内部绝对路径 /
 // rqbit 凭据 / 完整 magnet token 一律不外泄（见 normalizeStreamError）。
 //
-// 职责边界：本层只做「路由 + 超时 + 归一错误」，BT 细节在 desktop/stream-kernel/*。
-// 不做的事（留给后续 Batch）：mode=off/gray/on 灰度、设置 UI、失败回落 qBt 的三态
-// 与诊断面板、播毕自动 remove（不做种契约在 B3 落实）；qBt 既有链路完全不动。
+// 职责边界：本层做「灰度路由 + 超时 + 归一错误 + 设置读写/状态」，BT 细节在
+// desktop/stream-kernel/*。B3 起 mode=off/gray/on 三态在此生效（route 纯函数），
+// 失败回落 qBt 由渲染层按 FALLBACK_ERRORS 重试；qBt 既有链路完全不动。
+// 仍不做（留给后续 Batch）：打包签名（B4）、真机整链路验收（B5）。
 const STREAM_CHANNELS = Object.freeze({
   add: 'stellaflix-video:stream-add',
   list: 'stellaflix-video:stream-list',
   delete: 'stellaflix-video:stream-delete',
   url: 'stellaflix-video:stream-url',
+  // B3：灰度路由判定 / 设置读写 / 内核状态（诊断面板数据源）
+  route: 'stellaflix-video:stream-route',
+  configGet: 'stellaflix-video:stream-config-get',
+  configSet: 'stellaflix-video:stream-config-set',
+  status: 'stellaflix-video:stream-status',
 });
 
 const STREAM_ERR = Object.freeze({
@@ -120,6 +127,10 @@ const STREAM_ERR = Object.freeze({
   TASK_NOT_FOUND: 'STREAM_TASK_NOT_FOUND',
   STORE_FAILED: 'STREAM_STORE_FAILED',
   KERNEL_ERROR: 'STREAM_KERNEL_ERROR',
+  // B3：mode=off 时内核不可用；gray 多文件任务不走内核（调用方应回落 qBt）
+  DISABLED: 'STREAM_DISABLED',
+  NOT_FRIENDLY: 'STREAM_NOT_FRIENDLY',
+  SETTINGS_FAILED: 'STREAM_SETTINGS_FAILED',
   INTERNAL: 'STREAM_INTERNAL',
 });
 
@@ -154,6 +165,10 @@ const STREAM_KNOWN_KERNEL_ERRORS = new Set([
  */
 function normalizeStreamError(err) {
   const raw = typeof err === 'string' ? err : String((err && err.message) || err || '');
+  // 本模块自定义固定码原样透传（否则会被当成内部异常收敛成 INTERNAL）
+  for (const k of Object.keys(STREAM_ERR)) {
+    if (STREAM_ERR[k] === raw) return raw;
+  }
   if (raw === 'RQBIT_INVALID_MAGNET') return STREAM_ERR.INVALID_MAGNET;
   if (STREAM_KNOWN_KERNEL_ERRORS.has(raw)) return raw;
   if (err && err.code === 'STREAM_STORE_IO') return STREAM_ERR.STORE_FAILED;
@@ -206,10 +221,14 @@ async function streamTaskExists(client, taskId) {
   return !!(ir && ir.ok);
 }
 
+/**
+ * B3 修正：索引 sizeBytes 只累计**纳入下载**的文件（included !== false）。
+ * 旧实现把被 update_only_files 排除的剧集/样片也算进缓存体积，导致 LRU 计数偏大。
+ */
 function streamTotalBytes(files) {
   let total = 0;
   for (const f of (Array.isArray(files) ? files : [])) {
-    if (f && typeof f.size === 'number' && Number.isFinite(f.size)) total += f.size;
+    if (f && f.included !== false && typeof f.size === 'number' && Number.isFinite(f.size)) total += f.size;
   }
   return total;
 }
@@ -260,6 +279,8 @@ async function waitForStreamPlayablePrefix(client, taskId, rt) {
 // 运行时惰性装配：kernel（B1 托管）+ store（B2 索引/LRU）+ 超时配置。
 // 索引/缓存固定在 appData（video-config.mediaLibrary，默认 StellaMedia），不用 tmpdir。
 let _streamRt = null;
+// B3：用户设置落盘目录（initIpc 注入，优先于 electron app.getPath('userData')）
+let _streamUserDataPath = '';
 
 function getStreamRuntime(cfg) {
   if (_streamRt) return _streamRt;
@@ -268,13 +289,15 @@ function getStreamRuntime(cfg) {
   const sk = c.streamKernel || {};
   const rootDir = ml.rootDir || path.join(process.cwd(), 'StellaMedia');
   const cacheDir = ml.cacheDir || path.join(rootDir, 'cache');
+  // B3：缓存上限取 streamKernel.maxCacheBytes（设置页可改），回退 mediaLibrary.maxCacheSize
+  const maxCacheBytes = streamNum(sk.maxCacheBytes, streamNum(ml.maxCacheSize, 10737418240));
   // 延迟 require：本模块也会被裁剪过依赖的 vm 测试加载，未触达 stream 通道时不装配
   const { createStreamStore } = require('./stream-kernel/stream-store');
   const kernelMod = require('./stream-kernel');
   const store = createStreamStore({
     indexPath: path.join(rootDir, 'stream-index.json'),
     cacheDir,
-    maxCacheBytes: ml.maxCacheSize,
+    maxCacheBytes,
     logger: (...a) => _log('stream-store', ...a),
   });
   store.load();
@@ -286,12 +309,73 @@ function getStreamRuntime(cfg) {
     cfg: c,
     store,
     kernel,
+    mode: streamRoute.normalizeMode(sk.mode),
+    maxCacheBytes,
     metadataTimeoutMs: streamNum(sk.metadataTimeoutMs, STREAM_METADATA_TIMEOUT_MS),
     stallTimeoutMs: streamNum(sk.stallTimeoutMs, STREAM_STALL_TIMEOUT_MS),
     metadataPollMs: streamNum(sk.metadataPollMs, STREAM_METADATA_POLL_MS),
     stallPollMs: streamNum(sk.stallPollMs, STREAM_STALL_POLL_MS),
   };
   return _streamRt;
+}
+
+/**
+ * B3：用户设置的持久化路径与写入。
+ * - userDataPath 由 initIpc({userDataPath}) 注入（main.js 传 app.getPath('userData')）；
+ *   未注入时回退 electron app.getPath('userData')；仍拿不到则只改内存不落盘。
+ * - settings-store 缺失（裁剪依赖的 vm 测试）时降级为内存态，绝不抛错拖垮 IPC。
+ */
+function streamSettingsPath() {
+  let dir = _streamUserDataPath;
+  if (!dir) {
+    try {
+      const { app } = require('electron');
+      dir = app && typeof app.getPath === 'function' ? app.getPath('userData') : '';
+    } catch (_) { dir = ''; }
+  }
+  try {
+    const store = require('./stream-kernel/settings-store');
+    return store.resolveSettingsPath(dir);
+  } catch (_) { return null; }
+}
+
+function applyStreamUserSettings(patch) {
+  let store = null;
+  try { store = require('./stream-kernel/settings-store'); } catch (_) { store = null; }
+  if (!store || typeof store.writeOverrides !== 'function') {
+    // 裁剪依赖的测试环境：仅改内存态，返回归一结果（无持久化能力）
+    const normalized = {};
+    if (typeof (patch || {}).mode === 'string') normalized.mode = (patch || {}).mode;
+    videoConfig.applyStreamKernelOverrides(normalized);
+    return normalized;
+  }
+  const file = streamSettingsPath();
+  const normalized = store.writeOverrides(file, patch); // file 为 null 时抛 SETTINGS_IO
+  videoConfig.applyStreamKernelOverrides(normalized);
+  // 运行期即时生效：mode 影响路由；maxCacheBytes 立即并入 LRU 判定
+  let mode = normalized.mode;
+  try {
+    const c = videoConfig.get();
+    if (c && c.streamKernel && c.streamKernel.mode) mode = c.streamKernel.mode;
+  } catch (_) { /* 未初始化时用归一值 */ }
+  const rt = _streamRt;
+  if (rt) {
+    rt.mode = streamRoute.normalizeMode(mode);
+    if (normalized.maxCacheBytes !== undefined && rt.store && typeof rt.store.setMaxCacheBytes === 'function') {
+      rt.store.setMaxCacheBytes(normalized.maxCacheBytes);
+    }
+    if (!rt.cfg) rt.cfg = {};
+    if (!rt.cfg.streamKernel) rt.cfg.streamKernel = {};
+    Object.assign(rt.cfg.streamKernel, normalized);
+  }
+  return normalized;
+}
+
+function readStreamUserSettings() {
+  try {
+    const store = require('./stream-kernel/settings-store');
+    return store.readOverrides(streamSettingsPath());
+  } catch (_) { return {}; }
 }
 
 /** 测试缝：注入假运行时（结构 {store,kernel,metadataTimeoutMs,...}），避免装配真实内核。 */
@@ -338,6 +422,8 @@ function loadProbeService() {
 function initIpc(options) {
   const opts = options || {};
   _isTrustedSender = typeof opts.isTrustedSender === 'function' ? opts.isTrustedSender : null;
+  // B3：用户设置落盘目录（main.js 传 app.getPath('userData')）
+  if (typeof opts.userDataPath === 'string' && opts.userDataPath) _streamUserDataPath = opts.userDataPath;
 
   const cfg = videoConfig.get();
   mpvCtrl.setConfig(cfg);
@@ -505,6 +591,16 @@ function initIpc(options) {
   handle(STREAM_CHANNELS.add, async ({ magnet, name, fileIndex } = {}) => {
     try {
       const rt = getStreamRuntime(cfg);
+      // B3 灰度路由：mode=off 一律 qBt（行为与旧链路等价）；v2/hybrid 亦直接 qBt。
+      // gray 的多文件判定需 metadata，放到下方拿到 files 后复判。
+      const preRoute = streamRoute.resolveStreamRoute({ magnet, mode: rt.mode });
+      if (preRoute.decision === 'qbt') {
+        return {
+          ok: false,
+          error: preRoute.reason === streamRoute.REASON.V2_UNSUPPORTED
+            ? STREAM_ERR.UNSUPPORTED_V2 : STREAM_ERR.DISABLED,
+        };
+      }
       // 显式 scheme 白名单：只接受 magnet: 与 http(s):// 源（rqbit addMagnet 支持），
       // 拒绝本地路径 / ftp / 其它协议，杜绝把本地文件当磁力提交。
       if (typeof magnet !== 'string' || !STREAM_SOURCE_RE.test(magnet.trim())) {
@@ -534,6 +630,15 @@ function initIpc(options) {
         // 认领失败即 forget（不删文件），避免内核残留孤儿任务
         try { await client.remove(taskId, { deleteFiles: false }); } catch (_) {}
         return { ok: false, error: meta.error };
+      }
+      // B3 gray 复判：多文件种子不属于「流式友好」范畴，forget 后交回 qBt
+      // （其 filePrio 批量能力更完整）；on 模式不受限，由内核选择性下载兜住。
+      const postRoute = streamRoute.resolveStreamRoute({
+        magnet, fileCount: Array.isArray(meta.files) ? meta.files.length : 0, mode: rt.mode,
+      });
+      if (postRoute.decision === 'qbt') {
+        try { await client.remove(taskId, { deleteFiles: false }); } catch (_) {}
+        return { ok: false, error: STREAM_ERR.NOT_FRIENDLY };
       }
       const chosen = pickStreamFileIndex(meta.files, fileIndex);
       const entry = rt.store.put({
@@ -570,20 +675,48 @@ function initIpc(options) {
         const r = await rt.kernel.client.list();
         if (r && r.ok && Array.isArray(r.data)) live = r.data;
       }
+      const client = (rt.kernel.state.running && rt.kernel.client) || null;
       const byTask = new Map(live.map((t) => [String(t.id), t]));
       const seen = new Set();
       const rows = [];
       for (const e of rt.store.list()) {
         seen.add(e.taskId);
         const t = e.taskId ? byTask.get(e.taskId) : null;
+        // B3 展示修正：拉实时 stats 填 progress/peers/速率/ETA（旧实现这些恒为 0，
+        // 仅 complete 二元态），并在 finished 时把 complete 落进索引（原来无写入方）。
+        let st = null;
+        if (client && e.taskId && typeof client.stats === 'function') {
+          const sr = await client.stats(e.taskId);
+          if (sr && sr.ok && sr.data) st = sr.data;
+        }
+        const total = st && Number(st.totalBytes) > 0 ? Number(st.totalBytes) : 0;
+        const done = st ? Number(st.progressBytes) || 0 : 0;
+        let progress = e.complete ? 1 : 0;
+        if (st) {
+          if (st.finished) progress = 1;
+          else if (total > 0) progress = Math.max(0, Math.min(1, done / total));
+          else if (done > 0) progress = 0.01;
+        }
+        if (st && st.finished && !e.complete) {
+          try {
+            rt.store.put(Object.assign({}, e, {
+              complete: true,
+              sizeBytes: total > 0 ? total : (e.sizeBytes || 0),
+            }));
+          } catch (_) { /* 对账写失败不阻塞列表 */ }
+        }
+        const dlMbps = st ? Number(st.dlRateMbps) || 0 : 0;
         rows.push({
           btih: e.btih,
           taskId: e.taskId,
           name: e.name || (t && t.name) || '',
-          state: t ? 'streaming' : 'cached',
-          progress: e.complete ? 1 : 0,
-          sizeBytes: e.sizeBytes || 0,
-          peers: 0, dlRate: 0, ulRate: 0, eta: 0,
+          state: (st && st.state) ? st.state : (t ? 'streaming' : 'cached'),
+          progress,
+          sizeBytes: (e.sizeBytes || 0) || total,
+          peers: st && st.peers && typeof st.peers.live === 'number' ? st.peers.live : 0,
+          dlRate: dlMbps,
+          ulRate: st ? Number(st.ulRateMbps) || 0 : 0,
+          eta: (st && total > 0 && dlMbps > 0) ? Math.max(0, Math.round((total - done) / (dlMbps * 1e6))) : 0,
           selected: e.selected.slice(),
           lastPlayedAt: e.lastPlayedAt,
         });
@@ -699,6 +832,87 @@ function initIpc(options) {
     }
   });
 
+  // ---- B3：灰度路由判定 / 设置读写 / 内核状态（诊断面板数据源）----
+  // route：渲染层提交前判定走流式还是 qBt（submitParams 的分叉点）。
+  handle(STREAM_CHANNELS.route, async ({ magnet } = {}) => {
+    try {
+      const rt = getStreamRuntime(cfg);
+      if (typeof magnet !== 'string' || !streamBtih.normalizeBtih(magnet)) {
+        return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
+      }
+      const r = streamRoute.resolveStreamRoute({ magnet, mode: rt.mode });
+      return { ok: true, data: { mode: r.mode, decision: r.decision, reason: r.reason } };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
+  // config-get：设置页回显当前生效值 + 用户覆盖层（不含任何凭据）。
+  handle(STREAM_CHANNELS.configGet, async () => {
+    try {
+      const rt = getStreamRuntime(cfg);
+      let sk = {};
+      try { sk = (videoConfig.get() && videoConfig.get().streamKernel) || {}; } catch (_) {}
+      return {
+        ok: true,
+        data: {
+          mode: rt.mode,
+          defaultKernel: sk.defaultKernel || 'rqbit',
+          executable: sk.executable || '',
+          dataDir: sk.dataDir || '',
+          maxCacheBytes: rt.maxCacheBytes,
+          metadataTimeoutMs: rt.metadataTimeoutMs,
+          stallTimeoutMs: rt.stallTimeoutMs,
+          overrides: readStreamUserSettings(),
+        },
+      };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
+  // config-set：白名单字段落盘 + 内存即时生效；非法字段由 store 归一丢弃。
+  handle(STREAM_CHANNELS.configSet, async (patch) => {
+    try {
+      if (!patch || typeof patch !== 'object') return { ok: false, error: STREAM_ERR.SETTINGS_FAILED };
+      let normalized;
+      try {
+        normalized = applyStreamUserSettings(patch);
+      } catch (e) {
+        return { ok: false, error: STREAM_ERR.SETTINGS_FAILED };
+      }
+      let mode = normalized.mode;
+      try {
+        const c = videoConfig.get();
+        if (c && c.streamKernel && c.streamKernel.mode) mode = c.streamKernel.mode;
+      } catch (_) {}
+      return { ok: true, data: { overrides: normalized, mode: streamRoute.normalizeMode(mode) } };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
+  // status：内核运行态 + 缓存统计（设置页「诊断」区与失败回落提示共用）。
+  handle(STREAM_CHANNELS.status, async () => {
+    try {
+      const rt = getStreamRuntime(cfg);
+      const k = (rt.kernel && rt.kernel.state) || {};
+      return {
+        ok: true,
+        data: {
+          mode: rt.mode,
+          running: !!k.running,
+          ready: !!k.ready,
+          available: k.available !== false,
+          lastError: k.lastError || null,
+          store: (rt.store && typeof rt.store.stats === 'function') ? rt.store.stats() : null,
+        },
+      };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
   // ---- ffmpeg ----
   handle('stellaflix-video:ffprobe-probe', async ({ input }) => {
     try { const r = await ffprobe.probe(input); return { ok: true, data: r }; }
@@ -719,7 +933,6 @@ function initIpc(options) {
     }
     });
 
-
   _log('video IPC handlers registered');
 }
 
@@ -727,7 +940,7 @@ module.exports = {
   initIpc,
   MPV_COMMAND_ALLOWLIST,
   MPV_PROPERTY_ALLOWLIST,
-  // B2 stream-kernel 桥接（通道/错误码/超时供 preload 与单测对齐）
+  // B2/B3 stream-kernel 桥接（通道/错误码/超时供 preload 与单测对齐）
   STREAM_CHANNELS,
   STREAM_ERR,
   STREAM_METADATA_TIMEOUT_MS,
@@ -735,6 +948,9 @@ module.exports = {
   normalizeStreamError,
   _setStreamRuntimeForTest,
   _clearStreamRuntimeForTest,
+  // B3 设置持久化测试缝
+  _setStreamUserDataPathForTest(p) { _streamUserDataPath = p; },
+  _getStreamRtForTest() { return _streamRt; },
   // A3 质量探测桥接（通道/错误码供 preload 与渲染层客户端对齐）
   QUALITY_PROBE_CHANNEL,
   QUALITY_PROBE_ERR,

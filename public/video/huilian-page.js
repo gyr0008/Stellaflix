@@ -246,6 +246,8 @@
       hash: hash,
       onClose: function () { if (bar === created) bar = null; },
       onError: showError,
+      // B3：流式失败/stalled 面板的「转完整下载」动作（复用最近一次提交的磁力）
+      onFallbackQbt: fallbackToQbt,
       // 挂载代次失效（unmount/重挂）→ 播控条丢弃在途 overlay，不把控件条画进新页
       isStale: function () { return gen !== mountGen; },
     });
@@ -291,17 +293,85 @@
   }
 
   // ---- 加入任务 ----
-  function submitParams(params) {
+  // B3：最近一次提交的磁力原文（仅内存），供「转 qBt 重试 / 失败回落」复用，
+  // 不进 DOM、不落盘、不写日志（magnet token 属敏感信息）。
+  var lastSubmittedMagnet = '';
+
+  function addViaQbt(params) {
     var b = bridge();
-    if (!b || !params) return Promise.resolve();
+    if (!b || !b.download || typeof b.download.addTorrent !== 'function') {
+      fail(null, '下载桥不可用，无法加入任务');
+      return Promise.resolve();
+    }
     return b.download.addTorrent(params).then(function (res) {
       if (!res || !res.ok) { fail(res, '加入任务失败'); return; }
       showError('');
       // 磁力分支：add 无返回 hash，置 pending 等轮询认领；torrent 分支：交给 list 直接出现
-      if (params.url) pending = { magnet: params.url };
+      if (params && params.url) pending = { magnet: params.url };
       render();
       ensurePolling();
     }).catch(function (err) { fail(err, '加入任务失败'); });
+  }
+
+  /*
+   * B3 手动回落：把最近一次提交的磁力改交 qBt 完整下载（播控条 stalled/失败面板
+   * 的「转完整下载」按钮、以及提交失败后的重试都走这里）。幂等去重由 reduceTasks
+   * 的 btihKey 归一承担，重复提交不会重复占盘。
+   */
+  function fallbackToQbt() {
+    if (!lastSubmittedMagnet) { showError('缺少可回落的磁力地址，请重新粘贴后重试'); return; }
+    var b = bridge();
+    if (!b || !b.download || typeof b.download.addTorrent !== 'function') {
+      showError('下载桥不可用，无法转完整下载');
+      return;
+    }
+    showError('已改用完整下载（qBt）…');
+    b.download.addTorrent({ url: lastSubmittedMagnet }).then(function (res) {
+      if (!res || !res.ok) { fail(res, '转完整下载失败'); return; }
+      showError('');
+      pending = { magnet: lastSubmittedMagnet };
+      render();
+      ensurePolling();
+    }).catch(function (err) { fail(err, '转完整下载失败'); });
+  }
+
+  function submitParams(params) {
+    var b = bridge();
+    if (!b || !params) return Promise.resolve();
+    var magnet = params && params.url ? String(params.url) : '';
+    // B3 路由分叉：仅磁力参与灰度（.torrent / 本地路径一律既有 qBt）；
+    // 桥缺失或 route 异常时保守走 qBt，绝不因流式链故障阻断加入任务。
+    var routePromise = (magnet && b.stream && typeof b.stream.route === 'function')
+      ? Promise.resolve(b.stream.route(magnet)).catch(function () { return null; })
+      : Promise.resolve(null);
+    return routePromise.then(function (rr) {
+      var useStream = !!(rr && rr.ok && rr.data && rr.data.decision === 'kernel');
+      if (magnet) lastSubmittedMagnet = magnet;
+      if (!useStream) return addViaQbt(params);
+      return Promise.resolve(b.stream.addMagnet(magnet, {})).then(function (res) {
+        if (res && res.ok) {
+          showError('');
+          ensurePolling();
+          render();
+          return;
+        }
+        // 失败自动回落：内核禁用/元数据超时/停滞/v2/gray 多文件 → 改走 qBt 完整下载
+        var code = (res && res.error) || '';
+        var q = queue();
+        if (q && q.isStreamFallbackError(code)) {
+          showError('流式内核不可用（' + code + '），已改用完整下载');
+          return addViaQbt(params);
+        }
+        fail(res, '加入流式任务失败');
+      }).catch(function (err) {
+        var q = queue();
+        if (q && q.isStreamFallbackError(String((err && err.message) || err))) {
+          showError('流式内核异常，已改用完整下载');
+          return addViaQbt(params);
+        }
+        fail(err, '加入流式任务失败');
+      });
+    });
   }
 
   function onAdd() {
@@ -377,6 +447,16 @@
     var browseBtn = el('button', { id: 'huilian-browse-btn', cls: 'huilian-btn' });
     browseBtn.textContent = '浏览…';
     browseBtn.addEventListener('click', function () { browse.click && browse.click(); });
+    // B3：流式内核灰度/设置入口（复用既有设置页风格，见 public/video/stream-kernel-settings.js）
+    var settingsBtn = el('button', { id: 'huilian-stream-settings', cls: 'huilian-btn' });
+    settingsBtn.textContent = '流式设置';
+    settingsBtn.addEventListener('click', function () {
+      if (SFV.streamKernelSettings && typeof SFV.streamKernelSettings.open === 'function') {
+        SFV.streamKernelSettings.open();
+      } else {
+        showError('流式设置模块未加载');
+      }
+    });
     var error = el('div', { cls: 'huilian-error' });
     // 视频容器：mpv overlay 覆盖其矩形；播控条由 huilian-player-bar.js 追加到同一父节点之后
     var playWrap = el('div', { cls: 'huilian-play-wrap' });
@@ -398,6 +478,7 @@
       document.addEventListener('visibilitychange', onDocVisibility);
     }
     row.appendChild(input); row.appendChild(btn); row.appendChild(browse); row.appendChild(browseBtn);
+    row.appendChild(settingsBtn);
     wrap.appendChild(row); wrap.appendChild(error); wrap.appendChild(playWrap); wrap.appendChild(list);
     host.appendChild(wrap);
     nodes = { input: input, browse: browse, list: list, error: error, stage: stage };
@@ -424,6 +505,8 @@
     mount: mount,
     unmount: unmount,
     handoff: handoff,
+    // B3：供播控条「转完整下载」按钮调用（最近一次提交的磁力 → qBt）
+    fallbackToQbt: fallbackToQbt,
     back: function () { page.unmount(); return false; },
   };
   // 命名空间常驻：播放侧要靠 SFV.huilianPage.handoff 转交磁力，不能只在无路由时才挂

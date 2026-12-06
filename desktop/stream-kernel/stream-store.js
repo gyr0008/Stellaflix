@@ -14,8 +14,8 @@
  * magnet 原文只入索引（用户自行添加的任务），日志不得回显完整 magnet token。
  *
  * 依赖：仅 node:fs / node:path（无 Electron），可被主进程与 node:test 直接使用。
- * 说明：「不做种」的 remove 调用在 IPC 桥接层（B2 接入、B3 落实播毕自动 remove），
- *   本模块只提供 remove({deleteFiles}) 能力。
+ * 说明：「不做种」的 remove 调用在 IPC 桥接层（B2 接入删除通道；B3 已落实播毕
+ *   自动 remove + 清在用锁），本模块只提供 remove({deleteFiles}) / setLocked 能力。
  */
 
 const fs = require('fs');
@@ -255,7 +255,7 @@ function createStreamStore(opts) {
     /**
      * 在用锁：任务创建 / 取流地址 / 起播期间置 true，LRU 跳过；删除或播放结束后清除。
      * B2 由 IPC 桥接在 add/url 置锁、delete 清锁（remove 本身即删条目）；
-     * 「不做种」的播毕自动清理归 B3。
+     * B3 已落实播毕经 remove(btih,false) 停做种并清索引/在用锁。
      */
     setLocked(btih, flag) {
       assertBtih(btih);
@@ -304,7 +304,7 @@ function createStreamStore(opts) {
     evict() {
       load();
       const total = api.stats().totalBytes;
-      if (total <= maxCacheBytes) return [];
+      if (total <= api.maxCacheBytes) return [];
       const victims = api.list()
         .filter((e) => !e.locked)
         .sort((a, b) => ((a.lastPlayedAt || a.addedAt || 0) - (b.lastPlayedAt || b.addedAt || 0))
@@ -327,7 +327,20 @@ function createStreamStore(opts) {
       load();
       let totalBytes = 0;
       for (const k of Object.keys(entries)) totalBytes += sizeOfDir(storePathOf(k));
-      return { count: Object.keys(entries).length, totalBytes, maxCacheBytes };
+      return { count: Object.keys(entries).length, totalBytes, maxCacheBytes: api.maxCacheBytes };
+    },
+
+    /**
+     * B3：运行期调整缓存上限（设置页）。立即按新上限执行一次 LRU 淘汰；
+     * 非有限正数时忽略（保持原值），返回生效后的上限。
+     */
+    setMaxCacheBytes(bytes) {
+      const n = Number(bytes);
+      if (!Number.isFinite(n) || n < 0) return maxCacheBytes;
+      // 用对象属性而非闭包变量，保证 api.maxCacheBytes 与 evict 判定一致
+      api.maxCacheBytes = Math.round(n);
+      try { api.evict(); } catch (_) { /* 淘汰失败不影响上限生效 */ }
+      return api.maxCacheBytes;
     },
 
     /** 测试/运维缝：丢弃内存态重新读盘。 */

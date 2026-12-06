@@ -120,7 +120,42 @@ function init(appPaths) {
         cacheEnabled: raw.quality?.probe?.cacheEnabled !== false,
       },
     },
+    // Batch B3：流式内核（rqbit sidecar）配置。默认 mode=off（完全走既有 qBt），
+    // 修复 B2 遗留的「getStreamRuntime 读不到 cfg.streamKernel」死路径——本段现在
+    // 在 init 时真实产出，package.json 未配置也有完整默认值。
+    // 用户覆盖层（设置页）从 <appData>/stream-kernel-settings.json 合并，仅覆盖显式键。
+    streamKernel: resolveStreamKernelSection(raw, R),
   };
+}
+
+/**
+ * 组装 streamKernel 段：package.json 原值为底，叠加 userData 下的用户覆盖层。
+ * 延迟 require 设置 store：本模块也会被裁剪过依赖的 vm 测试加载，
+ * 未触达 streamKernel 时不应因缺依赖而抛错。
+ */
+function resolveStreamKernelSection(raw, appPaths) {
+  const sk = raw.streamKernel && typeof raw.streamKernel === 'object' ? raw.streamKernel : {};
+  const base = {
+    mode: sk.mode || 'off',
+    defaultKernel: sk.defaultKernel || 'rqbit',
+    executable: resolvePlaceholders(sk.executable || '', appPaths),
+    // 默认数据目录收敛到 appData（B1 的 tmpdir 仅为内核模块无配置时的兜底）
+    dataDir: resolvePlaceholders(sk.dataDir || '__appData__/StellaMedia/stream-kernel', appPaths),
+    metadataTimeoutMs: sk.metadataTimeoutMs || 60000,
+    stallTimeoutMs: sk.stallTimeoutMs || 90000,
+    // 复用 mediaLibrary.maxCacheSize 语义（默认 10GiB），流式缓存计入其中
+    maxCacheBytes: sk.maxCacheBytes || raw.mediaLibrary?.maxCacheSize || 10737418240,
+  };
+  let overrides = {};
+  try {
+    const store = require('./stream-kernel/settings-store');
+    const p = store.resolveSettingsPath(appPaths && appPaths.appData);
+    overrides = store.readOverrides(p);
+  } catch (_) { /* 无覆盖层依赖/无 appData：按包配置默认 */ }
+  const merged = Object.assign({}, base, overrides);
+  // mode 兜底：非法值一律回到 off（灰度安全默认）
+  if (merged.mode !== 'gray' && merged.mode !== 'on') merged.mode = 'off';
+  return merged;
 }
 
 /** ffprobe 可执行文件缺失的固定错误码（供上层诊断，禁止静默回退） */
@@ -204,10 +239,27 @@ function initOnce(appPaths) {
   return _config;
 }
 
+/**
+ * 运行期应用用户覆盖（B3 设置页）：只改内存态 streamKernel 段，不落盘。
+ * 落盘由调用方（ipc-video 的设置通道）经 settings-store 完成，避免本模块
+ * 产生写副作用、保持「配置只读」的既有语义。
+ * @param {object} patch 已归一的覆盖字段
+ */
+function applyStreamKernelOverrides(patch) {
+  if (!_config || !_config.streamKernel) return;
+  const store = require('./stream-kernel/settings-store');
+  const normalized = store.normalizeOverrides(patch || {});
+  Object.assign(_config.streamKernel, normalized);
+  if (_config.streamKernel.mode !== 'gray' && _config.streamKernel.mode !== 'on') {
+    _config.streamKernel.mode = 'off';
+  }
+}
+
 module.exports = {
   init: initOnce,
   get,
   readRaw,
+  applyStreamKernelOverrides,
   FFPROBE_NOT_FOUND,
   ffprobeCandidates,
   resolveFfprobePath,

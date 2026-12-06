@@ -75,6 +75,7 @@ function loadIpc(cfg) {
     './video-config': { get: () => cfg },
     './protocol-adapters': { emby: {}, alist: {}, aliyun: {}, webdav: {} },
     './stream-kernel/btih': realBtih,
+    './stream-kernel/route': require('../desktop/stream-kernel/route'),
   };
   const sandbox = {
     require: (id) => (Object.prototype.hasOwnProperty.call(stubs, id) ? stubs[id] : {}),
@@ -120,6 +121,8 @@ function fakeRuntime(overrides) {
   const kernel = { start: () => Promise.resolve(true), state: { running: true, available: true }, client };
   const rt = Object.assign({
     store, kernel, client, calls, entries,
+    // B3：夹具显式 on，与 setup 的 cfg.streamKernel.mode 对齐（默认 off 会把任务路由去 qBt）
+    mode: 'on', maxCacheBytes: 10737418240,
     metadataTimeoutMs: 60000, stallTimeoutMs: 90000, metadataPollMs: 1, stallPollMs: 1,
   }, overrides || {});
   if (overrides && overrides.client) Object.assign(client, overrides.client);
@@ -129,7 +132,8 @@ function fakeRuntime(overrides) {
 function setup(overrides) {
   const cfg = {
     mediaLibrary: { rootDir: '/fake/StellaMedia', cacheDir: '/fake/StellaMedia/cache', maxCacheSize: 10737418240 },
-    streamKernel: {},
+    // B3 起 mode 生效：测试夹具显式开灰度上限（on），避免默认 off 把 add/url 全路由去 qBt
+    streamKernel: { mode: 'on' },
   };
   const { mod, handlers, env, overlayCalls } = loadIpc(cfg);
   const rt = fakeRuntime(overrides);
