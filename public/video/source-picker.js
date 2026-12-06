@@ -13,6 +13,14 @@
  *
  * 铁律：零业务逻辑进 index.html；本模块仅提供 SFV.sourcePicker.open()/close()/setStatus()。
  * 单文件 ≤ 500 行。
+ *
+ * A4（视频功能深度改革）：接入 public/video/quality/panel-filters.js——
+ *   ① 行内「画质徽章」升级为 主标签 + 副标（实测/清单 · 码率 · HDR/DV · 封装），
+ *      文本推断档与 probe/manifest 实测档以 data-mode + 视觉样式区分；
+ *   ② 筛选条（最低清晰度 + 来源站类别 CMS/Kazumi/drpy），状态存于
+ *      SearchFilterState（缺 Core 时退化为同字段纯对象），跨次打开保留；
+ *   ③ 排序仅在存在 probe/manifest 证据时作辅助权重（稳定兜底，无证据=原序）。
+ *   只展示语义：不改自动选源；无事实不渲染、绝不出现「未知」。
  */
 (function (global) {
   'use strict';
@@ -31,6 +39,8 @@
   var pillEls = {};       // sourceKey -> Tab DOM
   var sectionEls = {};    // sourceKey -> 源内条目容器 DOM
   var onEsc = null;       // Esc 关闭（捕获阶段，优先于详情页/浏览层）
+  var filterState = null; // A4：面板筛选状态（SearchFilterState 或同字段纯对象；跨次打开保留）
+  var filterBoxEl = null; // A4：筛选条根节点（重渲染即整体替换，避免逐按钮同步出错）
 
   function d() { return global.document; }
   function esc(s) {
@@ -53,6 +63,7 @@
     backdrop = null; root = null; onPick = null; current = null;
     groups = []; statusMap = {}; activeKey = null; pillEls = {}; sectionEls = {};
     groupRefs = {}; aliasesByKey = {}; currentTitle = '';
+    filterBoxEl = null; // 筛选状态本体保留（跨次打开沿用用户选择）
     if (onEsc && global.document) {
       try { global.document.removeEventListener('keydown', onEsc, true); } catch (e) {}
     }
@@ -94,6 +105,186 @@
     });
   }
 
+  /* ==================================================================
+   * A4：面板筛选状态 + 徽章模型（委托 SFV.panelFilters，缺席时优雅降级）
+   * ================================================================== */
+
+  function panelFiltersApi() { return SFV.panelFilters || null; }
+  function filterCore() { return SFV.SearchFilterCore || null; }
+
+  function createFilterState(seed) {
+    var C = filterCore();
+    if (C && typeof C.SearchFilterState === 'function') return new C.SearchFilterState(seed || {});
+    // 降级：与 SearchFilterState A4 字段同形态的纯对象（模块缺席时面板仍可用）
+    seed = seed || {};
+    return {
+      minResolutionClass: seed.minResolutionClass != null ? seed.minResolutionClass : null,
+      includeSourceIds: Array.isArray(seed.includeSourceIds) ? seed.includeSourceIds.slice() : [],
+      excludeSourceIds: Array.isArray(seed.excludeSourceIds) ? seed.excludeSourceIds.slice() : []
+    };
+  }
+
+  function getFilterState() {
+    if (!filterState) filterState = createFilterState();
+    return filterState;
+  }
+
+  /** 用外部状态（如调用方持久化的筛选）播种；仅覆盖显式给出的字段。 */
+  function seedFilterState(seed) {
+    if (!seed) return getFilterState();
+    var st = getFilterState();
+    if (seed.minResolutionClass !== undefined) {
+      st.minResolutionClass = (seed.minResolutionClass != null && seed.minResolutionClass !== '')
+        ? String(seed.minResolutionClass) : null;
+    }
+    if (Array.isArray(seed.includeSourceIds)) st.includeSourceIds = seed.includeSourceIds.slice();
+    if (Array.isArray(seed.excludeSourceIds)) st.excludeSourceIds = seed.excludeSourceIds.slice();
+    return st;
+  }
+
+  function resetFilter() { filterState = null; return getFilterState(); }
+
+  function badgeModelFor(c) {
+    var PF = panelFiltersApi();
+    var ref = (c && c.sourceKey && groupRefs[c.sourceKey]) ? groupRefs[c.sourceKey] : null;
+    if (PF && typeof PF.badgeModel === 'function') {
+      try { return PF.badgeModel(c, ref); } catch (e) { /* 降级旧文本行为 */ }
+    }
+    if (c && c.quality) {
+      return { show: true, main: String(c.quality), sub: '', mode: 'text', siteKind: 'unknown' };
+    }
+    return { show: false, main: null, sub: '', mode: null, siteKind: 'unknown' };
+  }
+
+  /** 当前分组经「过滤 + 辅助排序」后的条目（同一候选对象引用，便于回查扁平下标）。 */
+  function visibleEntries(g) {
+    var PF = panelFiltersApi();
+    var st = getFilterState();
+    var cands = g.items.map(function (e) { return e.c; });
+    var kept = PF ? PF.filterCandidates(cands, st, { refsByKey: groupRefs }) : cands.slice();
+    var sorted = PF ? PF.sortCandidates(kept) : kept;
+    // 注意：候选是对象，必须用 Map 回查（用普通对象做键会全部塌成 '[object Object]'）
+    var byC = new Map();
+    g.items.forEach(function (e) { byC.set(e.c, e); });
+    var out = [];
+    sorted.forEach(function (c) {
+      var ent = byC.get(c);
+      if (ent) out.push(ent);
+    });
+    return out;
+  }
+
+  /** 按来源类别归集当前候选的 sourceKey（drpy 需经 groupRefs 的源记录识别）。 */
+  function collectSourceKinds() {
+    var PF = panelFiltersApi();
+    if (!PF) return [];
+    var byKey = {}, order = [];
+    groups.forEach(function (g) {
+      var ref = groupRefs[g.sourceKey] || null;
+      g.items.forEach(function (e) {
+        var kind = PF.sourceSiteKind(e.c, ref);
+        if (kind === 'unknown') return;
+        var key = (e.c && typeof e.c.sourceKey === 'string') ? e.c.sourceKey : '';
+        if (!key) return;
+        if (!byKey[kind]) { byKey[kind] = []; order.push(kind); }
+        if (byKey[kind].indexOf(key) < 0) byKey[kind].push(key);
+      });
+    });
+    return order.map(function (k) { return { kind: k, keys: byKey[k] }; });
+  }
+
+  /** 清空旧行 → 按当前筛选/排序重挂（保留「搜索中…」占位与错误部件，错误部件恒在末尾）。 */
+  function renderGroupRows(g) {
+    var sec = sectionEls[g.sourceKey];
+    if (!sec) return;
+    var ph = sec.querySelector('.sfv-picker-source-ph');
+    var err = sec.querySelector('.sfv-picker-error');
+    var old = sec.querySelectorAll('.sfv-picker-row');
+    for (var i = old.length - 1; i >= 0; i--) {
+      if (old[i].parentNode) old[i].parentNode.removeChild(old[i]);
+    }
+    if (ph && ph.parentNode) ph.parentNode.removeChild(ph);
+    if (err && err.parentNode) err.parentNode.removeChild(err);
+    var entries = visibleEntries(g);
+    entries.forEach(function (ent) { sec.appendChild(makeRow(ent.c, ent.i)); });
+    if (!entries.length && !g.items.length && ph) sec.appendChild(ph);
+    if (err) sec.appendChild(err);
+  }
+
+  function applyPanelView() {
+    groups.forEach(renderGroupRows);
+    updateCount();
+    renderFilterBar();
+  }
+
+  // 最低清晰度选项（'' = 不限）；档位文案与 quality-core 全序一致（2K < 1440P）
+  var MIN_RES_OPTIONS = [['', '不限'], ['720P', '720P'], ['1080P', '1080P'], ['2K', '2K'], ['1440P', '1440P'], ['4K', '4K']];
+
+  function renderFilterBar() {
+    var doc = d();
+    var PF = panelFiltersApi();
+    var st = getFilterState();
+    var box = filterBoxEl;
+    if (!doc || !box) return;
+    // 清空旧内容后整体重画（筛选条无独立状态，避免逐按钮同步出错；假 DOM 亦支持 innerHTML）
+    if ('innerHTML' in box) box.innerHTML = '';
+    else {
+      (box.children || []).slice().forEach(function (k) { if (k.parentNode) k.parentNode.removeChild(k); });
+    }
+
+    var row = doc.createElement('div');
+    row.className = 'sfv-picker-filter-row';
+
+    var lab1 = doc.createElement('span');
+    lab1.className = 'sfv-picker-filter-label';
+    lab1.textContent = '最低清晰度';
+    row.appendChild(lab1);
+
+    MIN_RES_OPTIONS.forEach(function (opt) {
+      var b = doc.createElement('button');
+      b.type = 'button';
+      b.className = 'sfv-picker-filter-opt' + (String(st.minResolutionClass || '') === opt[0] ? ' is-selected' : '');
+      b.setAttribute('data-min-res', opt[0]);
+      b.textContent = opt[1];
+      b.addEventListener('click', function () {
+        st.minResolutionClass = opt[0] || null;
+        applyPanelView();
+      });
+      row.appendChild(b);
+    });
+
+    var kinds = collectSourceKinds();
+    if (kinds.length) {
+      var sep = doc.createElement('span');
+      sep.className = 'sfv-picker-filter-sep';
+      row.appendChild(sep);
+      var lab2 = doc.createElement('span');
+      lab2.className = 'sfv-picker-filter-label';
+      lab2.textContent = '来源站';
+      row.appendChild(lab2);
+      kinds.forEach(function (entry) {
+        var on = PF.isSourceKindOn(st, entry.kind, entry.keys);
+        var b = doc.createElement('button');
+        b.type = 'button';
+        b.className = 'sfv-picker-filter-opt' + (on ? ' is-selected' : '');
+        b.setAttribute('data-src-kind', entry.kind);
+        b.textContent = PF.sourceSiteLabel(entry.kind) || entry.kind;
+        b.addEventListener('click', function () {
+          PF.toggleSourceKind(st, entry.kind, !on, entry.keys);
+          applyPanelView();
+        });
+        row.appendChild(b);
+      });
+    }
+    box.appendChild(row);
+
+    var note = doc.createElement('div');
+    note.className = 'sfv-picker-filter-note';
+    note.title = '「实测」= ffprobe 直链探测；「清单」= 源声明。2K 指 DCI 2048×1080，2560×1440 记为 1440P。未探测或清晰度未知的条目默认保留。';
+    note.textContent = '「实测」来自 ffprobe 直链探测；2K 指 DCI 2048×1080，2560×1440 记为 1440P；未探测/未知清晰度的条目默认保留。';
+    box.appendChild(note);
+  }
+
   /*
    * @param {Object} opt
    *   title    {string}  影片名（弹窗标题）
@@ -114,6 +305,8 @@
     groupRefs = {}; aliasesByKey = {};
     (opt.groups || []).forEach(function (g) { if (g && g.sourceKey) groupRefs[g.sourceKey] = g.ref || null; });
     currentTitle = opt.title || '';
+    // A4：用调用方状态播种面板筛选（缺省沿用上次选择；resetFilter() 可清空）
+    seedFilterState(opt.filterState);
     // 阶段2 流式：调用方可显式预建 groups（按源单元 key/name 先建 Tab）；
     // 否则回退按 candidates 聚合分组（兼容旧调用）。
     if (opt.groups && opt.groups.length) {
@@ -192,6 +385,11 @@
     });
     root.appendChild(tabbar);
 
+    // A4：筛选条容器（位于 Tab 栏与列表之间；内容由 renderFilterBar 重画）
+    filterBoxEl = doc.createElement('div');
+    filterBoxEl.className = 'sfv-picker-filter';
+    root.appendChild(filterBoxEl);
+
     // 片源多时 Tab 栏被截断且滚动条已隐藏——滚轮映射为横向滚动是唯一的滚动发现路径。
     // passive:false 保证 Chromium 下 preventDefault 生效（阻止穿透滚背后页面）。
     tabbar.addEventListener('wheel', function (e) {
@@ -213,9 +411,6 @@
         var sec = doc.createElement('div');
         sec.className = 'sfv-picker-source' + (g.sourceKey === activeKey ? ' is-active' : '');
         sec.setAttribute('data-key', g.sourceKey);
-        g.items.forEach(function (ent) {
-          sec.appendChild(makeRow(ent.c, ent.i));
-        });
         // 阶段2 流式：预建 groups 时（无初始候选）显示「搜索中」占位
         if (!g.items.length) {
           var ph = doc.createElement('div');
@@ -228,6 +423,9 @@
       });
     }
     root.appendChild(list);
+
+    // A4：按当前筛选/排序渲染各行 + 挂载筛选条（放在 list 之前）
+    applyPanelView();
 
     (doc.body || doc.documentElement).appendChild(backdrop);
     (doc.body || doc.documentElement).appendChild(root);
@@ -261,13 +459,37 @@
     var badge = doc.createElement('span');
     badge.className = 'sfv-picker-row-badge ' + (c.isEmbed ? 'sfv-picker-badge-embed' : 'sfv-picker-badge-direct');
     badge.textContent = c.isEmbed ? '内嵌' : '直链';
-    // 画质徽章：仅当片源自证事实（c.quality）时渲染；无事实不渲染，绝不出现「未知」
+    // A4 画质徽章：读取 enrich 产出的事实字段（resolutionClass/sourceQuality/bitrateKbps/
+    // hdr/dolbyVision/containerFormat）。铁律不变：无事实不渲染，绝不出现「未知」。
+    // mode=text（文本推断）与 probe/manifest（实测/清单）以 data-mode + 样式区分；
+    // 副标只在 probe/manifest 下给出。先写主标签文本再挂副标节点（兼容既有选择器读取）。
+    var bm = badgeModelFor(c);
     var qchip = null;
-    if (c.quality) {
+    if (bm && bm.show) {
       qchip = doc.createElement('span');
-      qchip.className = 'sfv-picker-row-q';
-      qchip.setAttribute('data-q', c.quality);
-      qchip.textContent = c.quality;
+      qchip.className = 'sfv-picker-row-q' + (bm.mode ? ' sfv-picker-row-q--' + bm.mode : '');
+      qchip.setAttribute('data-q', bm.main);
+      if (bm.mode) qchip.setAttribute('data-mode', bm.mode);
+      qchip.textContent = bm.main;
+      if (bm.sub) {
+        var qsub = doc.createElement('span');
+        qsub.className = 'sfv-picker-row-q-sub';
+        qsub.textContent = bm.sub;
+        qchip.appendChild(qsub);
+      }
+    }
+    // A4 来源站类别（CMS/Kazumi/drpy；无法识别则不渲染，绝不写「未知」）
+    var siteEl = null;
+    if (bm && bm.siteKind && bm.siteKind !== 'unknown') {
+      var PF = panelFiltersApi();
+      var siteLabel = (PF && typeof PF.sourceSiteLabel === 'function')
+        ? PF.sourceSiteLabel(bm.siteKind) : bm.siteKind;
+      if (siteLabel) {
+        siteEl = doc.createElement('span');
+        siteEl.className = 'sfv-picker-row-site';
+        siteEl.setAttribute('data-site-kind', bm.siteKind);
+        siteEl.textContent = siteLabel;
+      }
     }
     var txt = doc.createElement('span');
     txt.className = 'sfv-picker-row-txt';
@@ -281,7 +503,10 @@
     var go = doc.createElement('span');
     go.className = 'sfv-picker-row-go';
     go.textContent = '播放 ▸';
-    row.appendChild(ic); row.appendChild(badge); if (qchip) row.appendChild(qchip); row.appendChild(txt); row.appendChild(go);
+    row.appendChild(ic); row.appendChild(badge);
+    if (qchip) row.appendChild(qchip);
+    if (siteEl) row.appendChild(siteEl);
+    row.appendChild(txt); row.appendChild(go);
     row.addEventListener('click', function () { pick(i); });
     return row;
   }
@@ -462,19 +687,28 @@
    */
   function appendSource(sourceKey, items) {
     if (!sourceKey || !sectionEls[sourceKey]) return;
-    var sec = sectionEls[sourceKey];
-    // 先清旧 placeholder（如有）
-    var ph = sec.querySelector('.sfv-picker-source-ph');
-    if (ph) ph.parentNode.removeChild(ph);
-    (items || []).forEach(function (ent) {
-      // 避免重复：同下标已渲染则跳过
-      if (sec.querySelector('[data-idx="' + ent.i + '"]')) return;
-      sec.appendChild(makeRow(ent.c, ent.i));
-    });
-    // 更新该源状态点：P1-2 修复——按源内累积行数判定（重查落空/全重叠时
-    // 本轮无新增，但旧行仍在，不得翻成 none 冒出「无结果」部件）。
-    var total = sec.querySelectorAll('.sfv-picker-row').length;
-    setStatus(sourceKey, total ? 'ok' : 'none');
+    // A4：g.items 为该源唯一真相——增量并入后统一走 renderGroupRows
+    // （自带过滤/排序；同下标去重防止重查重叠时重复入池渲染）。
+    var g = null;
+    (groups || []).forEach(function (x) { if (x.sourceKey === sourceKey) g = x; });
+    var list = Array.isArray(items) ? items : [];
+    if (g) {
+      var seen = {};
+      g.items.forEach(function (e) { if (e) seen[e.i] = true; });
+      list.forEach(function (ent) {
+        if (!ent || seen[ent.i]) return;
+        seen[ent.i] = true;
+        g.items.push(ent);
+      });
+      renderGroupRows(g);
+    }
+    // 更新该源状态点：按源内累积条目判定（重查落空/全重叠时本轮无新增，但旧条目仍在，
+    // 不得翻成 none 冒出「无结果」部件）。注意用 g.items 而非可见行数——
+    // 用户筛选把行隐藏时不得误判为「无结果」（A4）。
+    var hasItems = g
+      ? g.items.length > 0
+      : sectionEls[sourceKey].querySelectorAll('.sfv-picker-row').length > 0;
+    setStatus(sourceKey, hasItems ? 'ok' : 'none');
     // 更新标题计数
     updateCount();
   }
@@ -519,12 +753,18 @@
     open: open, close: close, isOpen: isOpen, setStatus: setStatus,
     appendSource: appendSource, setSourceWaiting: setSourceWaiting,
     showAliasDialog: showAliasDialog, showManualDialog: showManualDialog,
+    // A4：面板筛选状态（跨次打开保留；调用方可经 open({filterState}) 播种）
+    getFilterState: getFilterState, resetFilter: resetFilter,
     _test: {
       groupBySource: groupBySource, statusToDot: statusToDot,
       getTitle: function () { return currentTitle; },
       getGroupRef: function (k) { return groupRefs[k] || null; },
       renderErrorWidget: renderErrorWidget, removeErrorWidget: removeErrorWidget,
-      syncErrorWidget: syncErrorWidget, toastMsg: toastMsg
+      syncErrorWidget: syncErrorWidget, toastMsg: toastMsg,
+      badgeModelFor: badgeModelFor, visibleEntries: visibleEntries,
+      collectSourceKinds: collectSourceKinds, applyPanelView: applyPanelView,
+      renderFilterBar: renderFilterBar, getFilterBox: function () { return filterBoxEl; },
+      getGroups: function () { return groups; }
     }
   };
 })(typeof window !== 'undefined' ? window : this);

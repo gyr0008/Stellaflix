@@ -430,7 +430,42 @@
     this.excludeBeforeYear = (opts.excludeBeforeYear != null) ? opts.excludeBeforeYear : null; // 隐藏早于该年的
     this.minScore = (opts.minScore != null) ? opts.minScore : null;       // 隐藏低于该分的（TMDB 补全）
     this.excludeEpisodeAbove = (opts.excludeEpisodeAbove != null) ? opts.excludeEpisodeAbove : null; // 隐藏集数超过该值的（竖屏短剧识别，默认关）
+    // A4：最低清晰度（ResolutionClass 字符串或 null；null=不限）。
+    //   比较走 SFV.panelFilters.passesMinResolution（内部用 qualityCore.resolutionRank）；
+    //   未知/无证据条目默认放行，避免误伤（面板 UI 有同口径说明）。
+    this.minResolutionClass = (opts.minResolutionClass != null && opts.minResolutionClass !== '')
+      ? String(opts.minResolutionClass) : null;
+    // A4：来源站白/黑名单（作用于候选 sourceKey，如 'cms:1' / 'kazumi:规则名'）。
+    //   includeSourceIds 非空=白名单（仅保留其中）；excludeSourceIds 命中即隐藏；皆空=不过滤。
+    this.includeSourceIds = opts.includeSourceIds ? opts.includeSourceIds.slice() : [];
+    this.excludeSourceIds = opts.excludeSourceIds ? opts.excludeSourceIds.slice() : [];
   }
+
+  /**
+   * A4：状态序列化（纯数据快照，供持久化 / 跨模块传递 / 测试断言）。
+   * 数组一律复制，避免外部改写污染状态本体。
+   */
+  SearchFilterState.prototype.toJSON = function () {
+    return {
+      id: this.id,
+      keyword: this.keyword,
+      sort: this.sort,
+      excludeKeywords: this.excludeKeywords.slice(),
+      excludeRegions: this.excludeRegions.slice(),
+      excludeTypes: this.excludeTypes.slice(),
+      excludeBeforeYear: this.excludeBeforeYear,
+      minScore: this.minScore,
+      excludeEpisodeAbove: this.excludeEpisodeAbove,
+      minResolutionClass: this.minResolutionClass,
+      includeSourceIds: this.includeSourceIds.slice(),
+      excludeSourceIds: this.excludeSourceIds.slice()
+    };
+  };
+
+  /** A4：从 toJSON()/普通对象还原状态（缺失字段走构造默认值）。 */
+  SearchFilterState.fromJSON = function (obj) {
+    return new SearchFilterState(obj || {});
+  };
 
   /**
    * 返回「智能屏蔽」默认排除项（垃圾视频：AI 漫剧 / 竖屏短剧 / 微短剧等）。
@@ -455,6 +490,9 @@
       this.excludeBeforeYear != null ||
       this.minScore != null ||
       this.excludeEpisodeAbove != null ||
+      this.minResolutionClass != null ||
+      this.includeSourceIds.length > 0 ||
+      this.excludeSourceIds.length > 0 ||
       this.sort !== 'heat';
   };
 
@@ -469,7 +507,10 @@
       excludeTypes: o.excludeTypes !== undefined ? o.excludeTypes : this.excludeTypes,
       excludeBeforeYear: o.excludeBeforeYear !== undefined ? o.excludeBeforeYear : this.excludeBeforeYear,
       minScore: o.minScore !== undefined ? o.minScore : this.minScore,
-      excludeEpisodeAbove: o.excludeEpisodeAbove !== undefined ? o.excludeEpisodeAbove : this.excludeEpisodeAbove
+      excludeEpisodeAbove: o.excludeEpisodeAbove !== undefined ? o.excludeEpisodeAbove : this.excludeEpisodeAbove,
+      minResolutionClass: o.minResolutionClass !== undefined ? o.minResolutionClass : this.minResolutionClass,
+      includeSourceIds: o.includeSourceIds !== undefined ? o.includeSourceIds : this.includeSourceIds,
+      excludeSourceIds: o.excludeSourceIds !== undefined ? o.excludeSourceIds : this.excludeSourceIds
     });
   };
 
