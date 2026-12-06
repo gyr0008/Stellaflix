@@ -32,7 +32,8 @@ const VENDORED = (() => {
   return read('public/vendor/folia/' + src[1]);
 })();
 
-// 隐藏规则的唯一形态：按 aria-label 匹配（容忍属性值/花括号内空白），中英文案都要覆盖。
+// 隐藏规则的已知形态：按 aria-label 匹配（容忍属性值/花括号内空白），中英文案都要覆盖。
+// 注：只覆盖目前见过的这一种写法，不等于穷举所有可能的隐藏手段。
 const hideRulePattern = (label) => new RegExp(
   `button\\[aria-label=["']\\s*${label}\\s*["']\\]\\s*\\{\\s*display\\s*:\\s*none`,
   'i',

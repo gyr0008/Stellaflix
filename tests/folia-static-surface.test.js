@@ -164,6 +164,11 @@ test('产物 local-poster 网格基础样式齐全（黑屏/堆叠回归）', ()
   assert.ok(linkedCss.length > 0, 'index.html 未链接任何 assets/*.css');
 
   // 返回命中的规则体，并确保它所在的 CSS 文件确实被 index.html 链接。
+  //
+  // 已知局限（别高估这条守卫的边界）：正则对每个 CSS 文件只取**第一条**命中规则，
+  // 同文件里后追加的覆盖规则（例如再写一条 `.local-stage{position:static}` 盖掉前一条）
+  // 不会被检查——「先合法、后被覆盖改坏」的回归仍会漏报；多文件命中时同样只看先遍历到的那条。
+  // 需要更严的口径时应改为收集全部命中并逐个断言。
   const ruleBody = (selector) => {
     const pattern = new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{([^}]*)\\}');
     for (const [name, text] of cssText) {
