@@ -6,9 +6,12 @@
  * 只负责「与本地 rqbit HTTP API 通信」，不做进程管理（见同目录 index.js）。
  *
  * 契约：
+ *   - 合规边界：仅处理用户自行添加的磁力任务，BT 只为本机播放消费；不提供任何
+ *     导航 / 搜索 / 站点入口；Basic Auth 凭据与完整 URL 绝不写日志。
  *   - 所有方法返回 { ok:true, data } / { ok:false, error }，error 一律是固定英文串；
  *   - 每个请求带 Authorization: Basic ...（凭据来自构造参数）；
- *   - URL、Authorization、凭据绝不写入日志或错误对象（错误只用状态码/错误码归类）。
+ *   - 传输层异常不回显原始 message（可能含 host/端口等上下文），只做归一分类；
+ *     遗留：index.js 抛出的 Error 文本可能含绝对路径，B2 桥接层须归一后再展示 UI。
  *
  * 实测端点（rqbit v9.1.0，见 _scratch/poc-b 与 B1 复核）：
  *   GET  /                                   → 可用 API 清单（探活用）
@@ -258,13 +261,13 @@ function createRqbitClient(cfg) {
   return {
     health, list, info, stats, addMagnet, updateOnlyFiles,
     pause, resume, remove, streamUrl, redactedStreamUrl, redactedBaseUrl,
-    __internals: { buildPath, classifyError, parseJsonBody, baseUrl, authorization },
+    __internals: { buildPath, classifyError, parseJsonBody, baseUrl },
   };
 }
 
-// ---------------------------------------------------------------------------
-//  归一化（rqbit snake_case → 渲染层友好的 camelCase）
-// ---------------------------------------------------------------------------
+// 归一化（rqbit snake_case → 渲染层友好的 camelCase）
+// 遗留：stats/v1 的 live.snapshot / live.download_speed 等子字段仅按 POC 实测样本映射，
+// 未逐项真机验证；B2 接入 UI 前建议对多种状态（live/paused/finished/error）抽样核对。
 
 function normalizeSummary(t) {
   if (!t || typeof t !== 'object') return t;

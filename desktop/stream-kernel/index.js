@@ -13,13 +13,27 @@
  *   - HTTP API 仅回环 127.0.0.1:随机高位端口（监听 0 由系统分配后关闭）；
  *   - 随机强 Basic Auth（RQBIT_HTTP_BASIC_AUTH_USERPASS=user:random）；
  *   - 禁用 UPnP 端口转发、禁用 LSD 局域网宣告、禁用 mDNS；
- *   - BT 监听地址可由 cfg.listenIp 配置（默认同样仅回环，收紧攻击面）；
+ *   - BT 监听地址可由 cfg.listenIp 配置（默认同样仅回环，收紧攻击面；
+ *     注意：改成 0.0.0.0 / :: 会把 BT 监听暴露到局域网，非受控网络勿用）；
  *   - 会话持久化目录落在 dataDir 内；DHT 持久化按 POC 结论禁用
  *     （rqbit 无「DHT 目录」选项，启用会让多实例争抢固定 UDP 端口）。
+ *
+ * 合规边界（与用户约定一致）：内核只处理用户自行添加的磁力任务；BT 仅为本机
+ * 播放消费；不提供任何导航/搜索/站点入口；Basic Auth 凭据与 URL 绝不落日志。
+ *
+ * 「不做种」决策留档：rqbit v9.1.0 没有 seeding/ratio 开关，实测仅有全局
+ * `--ratelimit-upload`。本设计采取「任务级不做种」语义——任务播后 / 删除时经
+ * `client.remove(id, { deleteFiles })` 清理，非常驻做种。**契约：B2 必须在
+ * handleEnded / 删除路径调用 remove，才能兑现该语义**；可选 `cfg.rateLimitUploadBps`
+ * 设置时映射为 `--ratelimit-upload`（默认不传，即不做额外限速，靠 remove 控制做种）。
  *
  * Windows Job Object 托管语义与 download-manager.js :118-134 完全一致：
  *   typeof (jobObject && jobObject.assign) === 'function' 守卫 + 局部 pid 引用 +
  *   try/catch + Promise.resolve 包裹；非 Windows / 无 assign 时降级为普通 kill。
+ *
+ * 遗留（登记，不在本批修）：dataDir 未配置时默认临时目录，应由 B3 改为 appData；
+ * ensureDataDirs 抛出的 Error 文本含绝对路径（当前不写日志），B2 桥接层必须
+ * 归一后再展示给 UI；stats/v1 的 live.* 子字段仅按实测样本映射，未逐项真机验证。
  */
 
 const { spawn, spawnSync } = require('child_process');
@@ -52,10 +66,14 @@ function normalizeKernelCfg(cfg) {
   const sk = Object.assign({}, nested, raw);
   return {
     executable: sk.executable || sk.exePath || '',
+    // 遗留：默认临时目录仅为无配置时的兜底，正式由 B3 改为 appData 下的固定目录
     dataDir: sk.dataDir || path.join(os.tmpdir(), 'Stellaflix', 'stream-kernel'),
     port: Number.isFinite(Number(sk.port)) ? Number(sk.port) : 0,
     authUser: sk.authUser || KERNEL_DEFAULTS.authUser,
     authPassword: typeof sk.authPassword === 'string' ? sk.authPassword : '',
+    // 「不做种」契约的可选补充：>0 时映射 --ratelimit-upload（B2/B3 决定是否启用）
+    rateLimitUploadBps: Number.isFinite(Number(sk.rateLimitUploadBps)) && Number(sk.rateLimitUploadBps) > 0
+      ? Number(sk.rateLimitUploadBps) : 0,
     timeoutMs: Number.isFinite(Number(sk.timeoutMs)) && Number(sk.timeoutMs) > 0
       ? Number(sk.timeoutMs) : KERNEL_DEFAULTS.timeoutMs,
     readyTimeoutMs: Number.isFinite(Number(sk.readyTimeoutMs)) && Number(sk.readyTimeoutMs) > 0
@@ -134,9 +152,14 @@ function diagnoseRqbitExecutable(cfg) {
  * 构造 rqbit 启动参数数组——绝不拼接 shell 字符串。
  * 注意：全局选项必须在 `server start` 子命令之前，`--persistence-location`
  * 与 OUTPUT_FOLDER 属于 `server start`。
+ * o.listenIp 默认 127.0.0.1；改成 0.0.0.0 / :: 会把 BT 监听暴露到局域网。
  */
 function buildLaunchArgs(opts) {
   const o = opts || {};
+  // 「不做种」补充项：仅显式配置时才下发全局限速；默认不传
+  const rateLimit = Number(o.rateLimitUploadBps) > 0
+    ? ['--ratelimit-upload', String(o.rateLimitUploadBps)]
+    : [];
   const args = [
     '--http-api-listen-addr', '127.0.0.1:' + o.apiPort,
     '--listen-port', String(o.btPort),
@@ -146,6 +169,7 @@ function buildLaunchArgs(opts) {
     '--disable-dht-persistence',
     '--disable-lsd',
     '--experimental-enable-utp-listen',
+    ...rateLimit,
     'server', 'start',
     '--persistence-location', o.sessionDir,
     o.downloadsDir,
@@ -362,7 +386,8 @@ function createStreamKernel(cfg) {
     state.startedAt = Date.now();
 
     const args = buildLaunchArgs({
-      apiPort, btPort, listenIp: sk.listenIp, sessionDir, downloadsDir,
+      apiPort, btPort, listenIp: sk.listenIp,
+      sessionDir, downloadsDir, rateLimitUploadBps: sk.rateLimitUploadBps,
     });
 
     // 环境：复制后清掉所有 RQBIT_*，只注入本次随机口令（防外部变量干扰监听/认证）
@@ -403,6 +428,9 @@ function createStreamKernel(cfg) {
   }
 
   async function start() {
+    // 反向并发：stop 进行中时先等它彻底结束（含进程回收），再起新实例，
+    // 避免「旧进程还在退出、新进程已被拉起」的双实例/状态错乱。
+    if (_stopping) { try { await _stopping; } catch (_) { /* stop 失败也要放行 */ } }
     if (_starting) return _starting;
     if (_proc && _proc.exitCode === null) return true;
     _starting = doStart();
@@ -445,7 +473,15 @@ function createStreamKernel(cfg) {
 
   function stop() {
     if (_stopping) return _stopping;
-    _stopping = doStop().finally(() => { _stopping = null; });
+    // 正向竞态修复：start() 可能正让出在 pickFreePort / 就绪轮询。必须先等它落地
+    // （成功则拿到 _proc，失败则其自身已回收），再执行 doStop；
+    // 否则会返回「已停止 true」而 doStart 随后又把子进程拉起的悬空运行。
+    _stopping = (async () => {
+      if (_starting) {
+        try { await _starting; } catch (_) { /* doStart 失败路径已清理，继续收尾 */ }
+      }
+      return await doStop();
+    })().finally(() => { _stopping = null; });
     return _stopping;
   }
 

@@ -73,7 +73,7 @@ function loadKernel(opts) {
   const netStub = {
     createServer: () => {
       const srv = new EventEmitter();
-      srv.listen = (port, host, cb) => { srv._port = ++portSeq; setImmediate(cb); };
+      srv.listen = (port, host, cb) => { srv._port = ++portSeq; setTimeout(cb, o.portDelayMs || 0); };
       srv.address = () => ({ port: srv._port });
       srv.close = (cb) => setImmediate(cb);
       return srv;
@@ -186,6 +186,21 @@ test('B1-proc：buildLaunchArgs 为纯数组、无 shell 拼接、安全默认�
     assert.strictEqual(/;\s|&&\s|\|\s/.test(a), false, '参数不得含 shell 元字符：' + a);
     assert.notStrictEqual(a, 'server start', '不得把子命令拼成一个字符串');
   }
+});
+
+test('B1-proc：rateLimitUploadBps>0 才映射 --ratelimit-upload（不做种契约补充）', () => {
+  const h = loadKernel({});
+  const base = h.mod.buildLaunchArgs({
+    apiPort: 21000, btPort: 21001, sessionDir: 'D:/data/session', downloadsDir: 'D:/data/downloads',
+  });
+  assert.strictEqual(base.includes('--ratelimit-upload'), false, '默认不应下发限速');
+  const limited = h.mod.buildLaunchArgs({
+    apiPort: 21000, btPort: 21001, sessionDir: 'D:/data/session', downloadsDir: 'D:/data/downloads',
+    rateLimitUploadBps: 1048576,
+  });
+  assert.strictEqual(limited[limited.indexOf('--ratelimit-upload') + 1], '1048576');
+  assert.ok(limited.indexOf('--ratelimit-upload') < limited.indexOf('server'),
+    '--ratelimit-upload 必须位于 server 子命令之前');
 });
 
 // ---------------------------------------------------------------------------
@@ -311,7 +326,41 @@ test('B1-proc：SIGTERM 不退时走强杀（taskkill /T /F）', async () => {
 }, 10000);
 
 // ---------------------------------------------------------------------------
-//  6. Job Object 守卫（对齐 download-manager 测试语义）
+//  6. start/stop 并发竞态
+// ---------------------------------------------------------------------------
+
+test('B1-proc：start 进行中调用 stop——stop 返回后不得有存活子进程', async () => {
+  const h = loadKernel({ existsSync: () => true, portDelayMs: 60 });
+  const kernel = makeKernel(h);
+  const starting = kernel.start();
+  await sleep(5); // 让 start 卡在 pickFreePort
+  assert.strictEqual(h.procs.length, 0, '此刻不应已 spawn');
+  const stopped = await kernel.stop();
+  assert.strictEqual(stopped, true, 'stop 应等 start 落地后完成回收');
+  await starting.catch(() => {});
+  assert.strictEqual(kernel.state.running, false, 'stop 返回后不得仍处于运行态');
+  assert.strictEqual(kernel.state.ready, false);
+  assert.ok(h.procs.length >= 1, 'start 应已把进程拉起（随后被 stop 收掉）');
+  const live = h.procs.filter((p) => p.exitCode === null && !p.killed);
+  assert.strictEqual(live.length, 0, 'stop 返回后不得有存活子进程');
+});
+
+test('B1-proc：stop 进行中调用 start——等待停止完成后安全起新实例', async () => {
+  const h = loadKernel({ existsSync: () => true });
+  const kernel = makeKernel(h);
+  await kernel.start();
+  const stopping = kernel.stop();
+  const restarting = kernel.start();
+  assert.strictEqual(await stopping, true);
+  assert.strictEqual(await restarting, true);
+  assert.strictEqual(h.spawnCalls.length, 2, '应为全新实例再 spawn 一次');
+  assert.strictEqual(kernel.state.running, true);
+  assert.strictEqual(kernel.state.pid, 4322);
+  await kernel.stop();
+});
+
+// ---------------------------------------------------------------------------
+//  7. Job Object 守卫（对齐 download-manager 测试语义）
 // ---------------------------------------------------------------------------
 
 test('B1-proc：jobObject 桩为 {}/undefined/null 时 start 不被 TypeError 拖垮', async () => {
@@ -389,7 +438,7 @@ test('B1-proc：assign promise 延迟 reject 不产生 unhandledRejection', asyn
 });
 
 // ---------------------------------------------------------------------------
-//  7. 看门狗（轻量）
+//  8. 看门狗（轻量）
 // ---------------------------------------------------------------------------
 
 test('B1-proc：看门狗连续健康失败后标记不可用', async () => {

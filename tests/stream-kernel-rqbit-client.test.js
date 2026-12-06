@@ -80,6 +80,9 @@ test('B1-client：模块在 vm 沙盒可加载且导出工厂与纯函数', () =
   assert.strictEqual(typeof mod.createRqbitClient, 'function');
   assert.strictEqual(typeof mod.buildPath, 'function');
   assert.strictEqual(mod.buildPath('/torrents', { a: 'b c' }), '/torrents?a=b+c');
+  // 不导出凭据暴露面（authorization 曾挂在 __internals，已移除）
+  const c = mod.createRqbitClient({ baseUrl: BASE, authUser: USER, authPassword: PASS });
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(c.__internals, 'authorization'), false);
 });
 
 test('B1-client：所有请求都带 Basic Auth 头', async () => {
