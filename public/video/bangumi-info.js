@@ -30,6 +30,16 @@
   var NEXT = 'https://next.bgm.tv';
   var V0 = 'https://api.bgm.tv';
 
+  // ---- 日志 URL 摘要（E1：复用 source-adapter-core.urlSummary，避免 token 外泄）----
+  function logUrl(u) {
+    try {
+      if (SFV && SFV.sourceAdapterCore && typeof SFV.sourceAdapterCore.urlSummary === 'function') {
+        return SFV.sourceAdapterCore.urlSummary(u);
+      }
+    } catch (e) {}
+    return String(u == null ? '' : u).slice(0, 120);
+  }
+
   var API = {
     subject: function (id) { return NEXT + '/p1/subjects/' + id; },
     characters: function (id) { return V0 + '/v0/subjects/' + id + '/characters'; },
@@ -78,7 +88,7 @@
 
   function safeFetch(url) {
     return fetchJSON(url).catch(function (e) {
-      console.warn('[bangumiInfo] 取数失败', url, e && e.message);
+      console.warn('[bangumiInfo] 取数失败', logUrl(url), e && e.message);
       return null;
     });
   }

@@ -288,6 +288,24 @@ function dailyHotPerPlatformLimit(limit) {
   return Math.min(60, Math.max(25, Math.ceil(limit / sources.length) + 15));
 }
 
+// ---- 日志 URL 摘要（E1：与 source-adapter-core.safeUrlSummaryFallback 同算法）----
+// 主进程不能 require 渲染层文件，故内联复刻；只输出 scheme://host[:port]。
+function summarizeUrl(u) {
+  const s = String(u == null ? '' : u).trim();
+  if (!s) return '(empty)';
+  const m = /^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\/([^\/?#\s]*)/.exec(s);
+  if (m) {
+    let authority = m[2];
+    const at = authority.lastIndexOf('@');
+    if (at >= 0) authority = authority.slice(at + 1);
+    if (authority && !/[\x00-\x1f<>]/.test(authority)) return m[1] + '://' + authority;
+    return '(invalid-url)';
+  }
+  const cut = s.search(/[?#]/);
+  const head = cut >= 0 ? s.slice(0, cut) : s;
+  return head.length > 120 ? head.slice(0, 117) + '...' : head;
+}
+
 // ---------------------------------------------------------------- 工厂
 
 function createDailyHotApi(apiOptions = {}) {
@@ -322,7 +340,7 @@ function createDailyHotApi(apiOptions = {}) {
         if (songs.length) return songs.slice(0, limit);
       } catch (err) {
         lastError = err;
-        console.warn('[DailyHotSeeds]', endpoint, err.message || err);
+        console.warn('[DailyHotSeeds]', summarizeUrl(endpoint), err.message || err);
       }
     }
     if (lastError) throw lastError;

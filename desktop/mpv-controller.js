@@ -43,6 +43,33 @@ const MPV_EXTRA_ARG_KEYS = new Set([
   'cache-pause-initial',
 ]);
 
+// ---- 日志 URL 摘要（E1：与 source-adapter-core.safeUrlSummaryFallback 同算法）----
+function summarizeUrl(u) {
+  const s = String(u == null ? '' : u).trim();
+  if (!s) return '(empty)';
+  const m = /^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\/([^\/?#\s]*)/.exec(s);
+  if (m) {
+    let authority = m[2];
+    const at = authority.lastIndexOf('@');
+    if (at >= 0) authority = authority.slice(at + 1);
+    if (authority && !/[\x00-\x1f<>]/.test(authority)) return m[1] + '://' + authority;
+    return '(invalid-url)';
+  }
+  const cut = s.search(/[?#]/);
+  const head = cut >= 0 ? s.slice(0, cut) : s;
+  return head.length > 120 ? head.slice(0, 117) + '...' : head;
+}
+
+// extraArgs 是 `--key=value` 配置项（非 URL）：保留 key，URL 形态的 value 走摘要，其余截断。
+function summarizeExtraArg(item) {
+  const eq = item.indexOf('=');
+  if (eq < 0) return item.length > 60 ? item.slice(0, 57) + '...' : item;
+  const key = item.slice(0, eq);
+  const val = item.slice(eq + 1);
+  if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//.test(val)) return key + '=' + summarizeUrl(val);
+  return key + '=' + (val.length > 60 ? val.slice(0, 57) + '...' : val);
+}
+
 // lazy require electron（避免顶层 require 在 electron 尚未 boot 时失败）
 let _electron = null;
 function getElectron() {
@@ -203,7 +230,7 @@ function createPlayer(opts) {
       for (const item of opts.extraArgs) {
         if (typeof item !== 'string' || !item) continue;
         const key = item.split('=', 1)[0].replace(/^--?/, '').toLowerCase();
-        if (!MPV_EXTRA_ARG_KEYS.has(key)) { _log('extraArg 已拦截:', item); continue; }
+        if (!MPV_EXTRA_ARG_KEYS.has(key)) { _log('extraArg 已拦截:', summarizeExtraArg(item)); continue; }
         args.push(item);
       }
     }

@@ -24,6 +24,16 @@
   if (!HC) { throw new Error('[SFV home] homeCore 未加载，请检查 index.html 加载顺序'); }
   var fmtTime = HC.fmtTime, escHtml = HC.escHtml, escAttr = HC.escAttr;
 
+  // ---- 日志 URL 摘要（E1：复用 source-adapter-core.urlSummary，避免 token 外泄）----
+  function logUrl(u) {
+    try {
+      if (SFV && SFV.sourceAdapterCore && typeof SFV.sourceAdapterCore.urlSummary === 'function') {
+        return SFV.sourceAdapterCore.urlSummary(u);
+      }
+    } catch (e) {}
+    return String(u == null ? '' : u).slice(0, 120);
+  }
+
   var SLOT = 'home';
   var urlBar = null;
 
@@ -620,7 +630,7 @@
         } catch (e4) { /* ignore */ }
       }
     } catch (e) { /* ignore */ }
-    console.log('[SFV-HOME] _readMusicPosterNow:', result.syncUrl ? result.syncUrl.slice(0, 60) + '...' : '(empty)', 'blobPromise:', !!result.blobPromise);
+    console.log('[SFV-HOME] _readMusicPosterNow:', result.syncUrl ? logUrl(result.syncUrl) : '(empty)', 'blobPromise:', !!result.blobPromise);
     return result;
   }
 

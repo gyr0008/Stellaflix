@@ -53,6 +53,16 @@
     try { global.localStorage.setItem(key, JSON.stringify(val)); return true; } catch (e) { return false; }
   }
 
+  // ---- 日志 URL 摘要（E1：复用 source-adapter-core.urlSummary，避免 token 外泄）----
+  function logUrl(u) {
+    try {
+      if (SFV && SFV.sourceAdapterCore && typeof SFV.sourceAdapterCore.urlSummary === 'function') {
+        return SFV.sourceAdapterCore.urlSummary(u);
+      }
+    } catch (e) {}
+    return String(u == null ? '' : u).slice(0, 120);
+  }
+
   // ---- CMS10 / API 模式直接解析（桥接层实现，绕过 engine 的 api 请求配置层级 bug，严格对齐 Kazumi 苹果CMS v10，零改动 kazumi/ 内部）----
 
   /**
@@ -409,7 +419,8 @@
 
     // 策略1：入口已是直链，直接返回
     if (/\.(m3u8|m3u|mp4|flv|webm)(\?|$)/i.test(episodePageUrl)) {
-      console.log('[KazumiBridge] resolvePlayUrl [' + ruleName + '] 入口即直链，直接返回');
+      console.log('[KazumiBridge] resolvePlayUrl [' + ruleName + '] 入口即直链，直接返回: '
+        + logUrl(episodePageUrl));
       return { url: episodePageUrl, method: 'direct-media', embed: false };
     }
 
@@ -417,7 +428,7 @@
     try {
       var viaWv = await resolvePlayUrlWebview(episodePageUrl, ruleName, 15000);
       if (viaWv && viaWv.url) {
-        console.log('[KazumiBridge] resolvePlayUrl [' + ruleName + '] webview 命中: ' + viaWv.url.slice(0, 120));
+        console.log('[KazumiBridge] resolvePlayUrl [' + ruleName + '] webview 命中: ' + logUrl(viaWv.url));
         return viaWv;
       }
     } catch (e) {
@@ -473,7 +484,7 @@
    * @returns {Promise<{url:string, method:string, embed:boolean}|null>}
    */
   async function resolvePlayUrlWebview(episodePageUrl, ruleName, timeoutMs) {
-    console.log('[KazumiBridge] 隐藏窗口嗅探策略启动:', (episodePageUrl || '').slice(0, 120));
+    console.log('[KazumiBridge] 隐藏窗口嗅探策略启动:', logUrl(episodePageUrl || ''));
 
     // 优先使用主进程隔离隐藏窗口嗅探（Electron v24 + contextIsolation 下渲染进程
     // <webview>.getWebContents() 返回 null，无法注册 webRequest，故改为可靠的主进程路径）。
@@ -495,7 +506,7 @@
           if (/^https?:\/\//i.test(rawUrl)) {
             try { playUrl = '/api/proxy?url=' + encodeURIComponent(rawUrl); } catch (e) {}
           }
-          console.log('[KazumiBridge] 隐藏窗口嗅探命中(score=' + (best.score || 0) + '): ' + rawUrl.slice(0, 120));
+          console.log('[KazumiBridge] 隐藏窗口嗅探命中(score=' + (best.score || 0) + '): ' + logUrl(rawUrl));
           return { url: playUrl, method: 'media-sniff', embed: false };
         }
         console.log('[KazumiBridge] 隐藏窗口嗅探未命中', sniffRes && sniffRes.error ? ('(' + sniffRes.error + ')') : '');
@@ -538,7 +549,7 @@
           // 解析器页面用 wasm/JS 客户端解密真实流，无法提取直链，只能整体嵌入。
           var embed = (strategy.name === 'iframe-src') && isParserUrl(found);
           console.log('[KazumiBridge] resolvePlayUrlHtml [' + ruleName + '] 策略' + strategy.name +
-            '命中: ' + found.slice(0, 120) + (embed ? ' → 解析器iframe(嵌入播放)' : ''));
+            '命中: ' + logUrl(found) + (embed ? ' → 解析器iframe(嵌入播放)' : ''));
           return { url: found, method: strategy.name, embed: embed };
         }
       }
@@ -548,7 +559,7 @@
       for (var fi = 0; fi < iframeMatches.length; fi++) {
         var im = iframeMatches[fi].match(/src=["']([^"']+)["']/i);
         if (im && im[1] && isParserUrl(im[1])) {
-          console.log('[KazumiBridge] resolvePlayUrlHtml [' + ruleName + '] 兜底命中解析器iframe: ' + im[1].slice(0, 120));
+          console.log('[KazumiBridge] resolvePlayUrlHtml [' + ruleName + '] 兜底命中解析器iframe: ' + logUrl(im[1]));
           return { url: im[1], method: 'iframe-src', embed: true };
         }
       }

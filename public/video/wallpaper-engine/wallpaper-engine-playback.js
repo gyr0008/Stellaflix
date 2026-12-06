@@ -1,3 +1,12 @@
+// ---- 日志 URL 摘要（E1：复用 source-adapter-core.urlSummary，避免 token 外泄）----
+function _sfvWallpaperLogUrl(u) {
+  try {
+    var C = (typeof window !== 'undefined' && window.StellaflixVideo && window.StellaflixVideo.sourceAdapterCore) || null;
+    if (C && typeof C.urlSummary === 'function') return C.urlSummary(u);
+  } catch (e) {}
+  return String(u == null ? '' : u).slice(0, 120);
+}
+
 function requestWallpaperEngineVideoPlayback(video, item, kind, token, revealLayer, attempt) {
   cancelWallpaperEngineVideoRetry();
   if (!video || token !== wallpaperEngineLayerToken || !wallpaperEngineSelection.active) return;
@@ -138,7 +147,7 @@ function describeWallpaperEngineMediaFailure(item, error) {
   else reason = '音视频编码不被浏览器支持';
   console.warn('[Wallpaper Engine Media] 解码失败诊断：MediaError.code=' + code + ' message=' + msg
     + ' | projectType=' + projectType + ' mediaType=' + mediaType + ' safetyMode=' + safetyMode
-    + ' | src=' + src);
+    + ' | src=' + _sfvWallpaperLogUrl(src));
   return '动态媒体解码失败' + title + '：' + reason + '，已切换到安全预览';
 }
 

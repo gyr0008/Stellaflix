@@ -40,6 +40,25 @@ const {
   appendBounded,
   DEFAULTS: DIAG_LOG_DEFAULTS,
 } = diagLogPolicy;
+
+// ---- 日志 URL 摘要（E1：与 source-adapter-core.safeUrlSummaryFallback 同算法）----
+// 主进程不能 require 渲染层文件，故内联复刻；只输出 scheme://host[:port]。
+function summarizeUrl(u) {
+  const s = String(u == null ? '' : u).trim();
+  if (!s) return '(empty)';
+  const m = /^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\/([^\/?#\s]*)/.exec(s);
+  if (m) {
+    let authority = m[2];
+    const at = authority.lastIndexOf('@');
+    if (at >= 0) authority = authority.slice(at + 1);
+    if (authority && !/[\x00-\x1f<>]/.test(authority)) return m[1] + '://' + authority;
+    return '(invalid-url)';
+  }
+  const cut = s.search(/[?#]/);
+  const head = cut >= 0 ? s.slice(0, cut) : s;
+  return head.length > 120 ? head.slice(0, 117) + '...' : head;
+}
+
 const { autoUpdater } = require('electron-updater');
 
 registerWallpaperEngineScheme(protocol);
@@ -6037,6 +6056,8 @@ function sfvSettleSniff(force) {
 const SFV_SNIFF_INJECT = `(function () {
   if (window.__sfvSniffHooked) return;
   window.__sfvSniffHooked = true;
+  // E1：注入脚本内同样只打印 scheme://host[:port] 摘要，避免 token 外泄
+  var summarize = ${summarizeUrl};
   function report(url, tag) {
     try {
       if (!url) return;
@@ -6044,7 +6065,7 @@ const SFV_SNIFF_INJECT = `(function () {
       if (u.indexOf('blob:') === 0 || u.indexOf('data:') === 0) return;
       if (/googleads|googlesyndication|adtrafficquality|doubleclick/i.test(u)) return;
       if (window.__sfvSniff && window.__sfvSniff.report) window.__sfvSniff.report(u, tag || '');
-      else console.log(${JSON.stringify(SFV_SNIFF_MARK)} + (tag || '') + u);
+      else console.log(${JSON.stringify(SFV_SNIFF_MARK)} + (tag || '') + summarize(u));
     } catch (e) {}
   }
   window.__sfvSniffReport = report;
@@ -6787,7 +6808,7 @@ async function createWindowOnce() {
   });
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
-    console.warn('[StartupWindow] did-fail-load:', errorCode, errorDescription, validatedURL || '');
+    console.warn('[StartupWindow] did-fail-load:', errorCode, errorDescription, summarizeUrl(validatedURL || ''));
   });
   win.webContents.on('render-process-gone', (_event, details) => {
     // Batch 7：渲染进程消失后必须回收在线 mpv 内核与 overlay，否则崩溃重载后旧播放器成孤儿；
@@ -7150,7 +7171,9 @@ if (!_lock) {
   });
   app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
     console.log('[SingleInstance] second-instance received; focusing main window', {
-      argv: Array.isArray(argv) ? argv.slice(0, 3) : undefined,
+      argv: Array.isArray(argv)
+        ? argv.slice(0, 3).map((a) => (typeof a === 'string' && /^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//.test(a) ? summarizeUrl(a) : a))
+        : undefined,
       additionalData,
     });
     // 始终尝试把已有窗口拉到前台（即使 startup 尚未完成）。

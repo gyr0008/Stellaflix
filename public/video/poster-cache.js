@@ -25,6 +25,16 @@
     return !!(global.desktopWindow && typeof global.desktopWindow.posterCache === 'function');
   }
 
+  // ---- 日志 URL 摘要（E1：复用 source-adapter-core.urlSummary，避免 token 外泄）----
+  function logUrl(u) {
+    try {
+      if (SFV && SFV.sourceAdapterCore && typeof SFV.sourceAdapterCore.urlSummary === 'function') {
+        return SFV.sourceAdapterCore.urlSummary(u);
+      }
+    } catch (e) {}
+    return String(u == null ? '' : u).slice(0, 120);
+  }
+
   function readLS(key) {
     try {
       var raw = global.localStorage.getItem(LS_KEY);
@@ -100,7 +110,7 @@
       }
       return dataUrl;
     }).catch(function (e) {
-      console.warn('[SFV poster-cache] cache failed:', key, url, e && e.message);
+      console.warn('[SFV poster-cache] cache failed:', key, logUrl(url), e && e.message);
       return null;
     }).finally(function () {
       delete inflight[key];

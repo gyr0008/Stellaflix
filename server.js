@@ -45,6 +45,31 @@ let ffmpegStaticPath = null;
 try { ffmpegStaticPath = require('ffmpeg-static'); } catch (_) { ffmpegStaticPath = null; }
 let ffmpegBinaryReady = !!(ffmpegStaticPath && fs.existsSync(ffmpegStaticPath));
 
+// ---- 日志 URL 摘要（E1：与 source-adapter-core.safeUrlSummaryFallback 同算法）----
+// 服务端不能 require 渲染层文件，故内联复刻；只输出 scheme://host[:port]。
+function summarizeUrl(u) {
+  const s = String(u == null ? '' : u).trim();
+  if (!s) return '(empty)';
+  const m = /^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\/([^\/?#\s]*)/.exec(s);
+  if (m) {
+    let authority = m[2];
+    const at = authority.lastIndexOf('@');
+    if (at >= 0) authority = authority.slice(at + 1);
+    if (authority && !/[\x00-\x1f<>]/.test(authority)) return m[1] + '://' + authority;
+    return '(invalid-url)';
+  }
+  const cut = s.search(/[?#]/);
+  const head = cut >= 0 ? s.slice(0, cut) : s;
+  return head.length > 120 ? head.slice(0, 117) + '...' : head;
+}
+
+// ---- 上游错误文本脱敏（E1）：只红掉文本内嵌的 http(s) URL，保留可读报错与标点 ----
+function redactDetailText(s) {
+  let t = String(s == null ? '' : s);
+  t = t.replace(/https?:\/\/[^\s"'<>]+/gi, (m) => summarizeUrl(m));
+  return t.length > 200 ? t.slice(0, 197) + '...' : t;
+}
+
 // ============ AI 助手语音双引擎（自 Mineradio-LX-Music GPL-3.0 移植，2026-09-22） ============
 // 引擎 A（主）：faster-whisper（Python）— 前端 MediaRecorder 音频 → /transcribe 高精度转写
 // 引擎 B（兜底直采）：Windows SpeechRecognitionEngine — 服务端麦克风直听 /recognize
@@ -387,7 +412,7 @@ function setArtistMetaStoreProvider(provider) {
   try {
     const r = setupGlobalProxy(process.env);
     if (r.enabled) {
-      console.log('[Proxy] 全局出口代理已启用 -> ' + r.proxy + ' (agent=' + r.kind + ')');
+      console.log('[Proxy] 全局出口代理已启用 -> ' + summarizeUrl(r.proxy) + ' (agent=' + r.kind + ')');
     } else if (r.error) {
       console.warn('[Proxy] 全局代理初始化失败：' + r.error);
     }
@@ -3405,7 +3430,7 @@ const server = http.createServer(async (req, res) => {
         } finally { clearTimeout(timer); }
       } catch (fetchErr) {
         // 连接类错误（UND_ERR_CONNECT_TIMEOUT / ECONNREFUSED / ETIMEDOUT）包装为 502
-        console.error('[Cover] fetch failed:', fetchErr.message, coverUrl);
+        console.error('[Cover] fetch failed:', fetchErr.message, summarizeUrl(coverUrl));
         res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8', ...(res._cors || {}) });
         res.end('Cover fetch failed: ' + fetchErr.message);
         return;
@@ -3495,7 +3520,7 @@ const server = http.createServer(async (req, res) => {
       imageColorCache.set(target, color);
       sendColor(color);
     } catch (err) {
-      console.warn('[ImageColor]', err.message || err, target);
+      console.warn('[ImageColor]', err.message || err, summarizeUrl(target));
       res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('image-color upstream failed');
     }
@@ -3581,7 +3606,7 @@ const server = http.createServer(async (req, res) => {
         up = await fetch(target, fetchOpts);
       } catch (fetchErr) {
         clearTimeout(timer);
-        console.error('[Proxy] fetch failed:', fetchErr.message, target);
+        console.error('[Proxy] fetch failed:', fetchErr.message, summarizeUrl(target));
         try { res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8', ...(res._cors || {}) }); } catch (e) {}
         res.end('Proxy upstream connect failed: ' + fetchErr.message);
         return;
@@ -3591,7 +3616,7 @@ const server = http.createServer(async (req, res) => {
       // CDN 防盗链 403、源站 5xx、SSRF 私网拦截（isPrivateHost）导致上游失败都会
       // 在这里暴露出来，避免黑盒地表现为播放器黑屏。
       if (!up.ok || up.status < 200 || up.status >= 400) {
-        console.warn('[Proxy-ERR] upstream status=' + up.status + ' url=' + target);
+        console.warn('[Proxy-ERR] upstream status=' + up.status + ' url=' + summarizeUrl(target));
       }
       // HLS 资源自适应 MIME 覆盖：部分 CDN 将分片伪装为 .png/.jpg 等非视频扩展名，
       // 原样透传其 Content-Type 会导致 hls.js 拒绝解码（预期 video/* 或 application/octet-stream）。
@@ -3614,7 +3639,7 @@ const server = http.createServer(async (req, res) => {
         try {
           jsonBuf = Buffer.from(await up.text(), 'utf8');
         } catch (readErr) {
-          console.warn('[Proxy] tmdb json read failed:', readErr.message, target);
+          console.warn('[Proxy] tmdb json read failed:', readErr.message, summarizeUrl(target));
           try { res.writeHead(502); } catch (e) {}
           res.end('tmdb json read failed');
           return;
@@ -3638,7 +3663,7 @@ const server = http.createServer(async (req, res) => {
         try {
           imgBuf = Buffer.from(await up.arrayBuffer());
         } catch (readErr) {
-          console.warn('[Proxy] image read failed:', readErr.message, target);
+          console.warn('[Proxy] image read failed:', readErr.message, summarizeUrl(target));
           try { res.writeHead(502); } catch (e) {}
           res.end('image read failed');
           return;
@@ -3671,7 +3696,7 @@ const server = http.createServer(async (req, res) => {
         try {
           rawText = await up.text();
         } catch (readErr) {
-          console.warn('[Proxy] m3u8 read failed:', readErr.message, target);
+          console.warn('[Proxy] m3u8 read failed:', readErr.message, summarizeUrl(target));
           try { res.writeHead(502); } catch (e) {}
           res.end('m3u8 read failed');
           return;
@@ -3681,7 +3706,7 @@ const server = http.createServer(async (req, res) => {
           const filtered = hlsAdFilter.filterHlsAds(rawText, target);
           if (filtered.changed) {
             bodyText = filtered.content;
-            console.log('[HLS-AdFilter]', 'removed=' + filtered.removed, target);
+            console.log('[HLS-AdFilter]', 'removed=' + filtered.removed, summarizeUrl(target));
           }
         }
         const buf = Buffer.from(bodyText, 'utf8');
@@ -3716,7 +3741,7 @@ const server = http.createServer(async (req, res) => {
         out['Cache-Control'] = up.headers.get('cache-control') || 'public, max-age=86400';
       }
       res.writeHead(up.status, out);
-      if (upstreamIsImage) console.log('[Proxy-IMG]', up.status, ct, target);
+      if (upstreamIsImage) console.log('[Proxy-IMG]', up.status, ct, summarizeUrl(target));
       if (!up.body) { res.end(); return; }
       const reader = up.body.getReader();
       // 客户端中止传播：渲染端（hls.js 切档/退出播放/XHR abort）断开连接后，
@@ -3780,9 +3805,9 @@ const server = http.createServer(async (req, res) => {
           if (!u) continue;
           try {
             const pu = new URL(u);
-            if (isPrivateHost(pu.hostname)) { console.warn('[BangumiSearch] 覆盖源被 SSRF 守卫拦截：' + u); continue; }
+            if (isPrivateHost(pu.hostname)) { console.warn('[BangumiSearch] 覆盖源被 SSRF 守卫拦截：' + summarizeUrl(u)); continue; }
             parsed.push({ url: u, label: pu.hostname });
-          } catch (e) { console.warn('[BangumiSearch] 覆盖源 URL 非法：' + u); }
+          } catch (e) { console.warn('[BangumiSearch] 覆盖源 URL 非法：' + summarizeUrl(u)); }
         }
         if (parsed.length) candidates = parsed;
       }
@@ -3810,7 +3835,7 @@ const server = http.createServer(async (req, res) => {
           try { detail = extractUpstreamErrorDetail((await r.text()).slice(0, 300)); } catch (e2) {}
           detail = String(detail).trim();
           failures.push({ label, status: r.status, ...(detail ? { message: detail } : {}) });
-          console.warn('[BangumiSearch] 上游 ' + label + ' 返回 ' + r.status + (detail ? ' (' + detail + ')' : '') + '，尝试下一源');
+          console.warn('[BangumiSearch] 上游 ' + label + ' 返回 ' + r.status + (detail ? ' (' + redactDetailText(detail) + ')' : '') + '，尝试下一源');
         } catch (e) {
           const msg = (e && e.message) || String(e);
           failures.push({ label, error: msg });

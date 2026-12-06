@@ -655,8 +655,27 @@
     _activeBlobUrl = null;
   }
 
+  // ---- 日志 URL 摘要（E1：统一走 source-adapter-core.urlSummary，避免 token 外泄）----
+  function logUrl(u) {
+    try {
+      if (SFV && SFV.sourceAdapterCore && typeof SFV.sourceAdapterCore.urlSummary === 'function') {
+        return SFV.sourceAdapterCore.urlSummary(u);
+      }
+    } catch (e) {}
+    return String(u == null ? '' : u).slice(0, 120);
+  }
+
+  // ---- 失败 URL 标记生命周期（E1）----
+  // __sfv_failed_url / __sfv_failed_playUrl 只在「上一次起播失败」期间可见（DevTools 诊断用）。
+  // 新一次起播入口（openUrl/openFile/prepareForPlay）与关闭播放器时必须清除，
+  // 避免旧失败 URL 常驻全局、误导后续排查。
+  function clearFailedUrlMarkers() {
+    try { delete global.__sfv_failed_url; delete global.__sfv_failed_playUrl; } catch (e) {}
+  }
+
   function openFile(file) {
     if (!file) return false;
+    clearFailedUrlMarkers();
     playbackSeq++; // 新会话：使任何在途异步挂载失效
     ensureOverlay();
     clearEmbed();
@@ -750,6 +769,7 @@
   // 供 HLS 路径复用：hls.js 接管 src 设置。
   function prepareForPlay(id, title) {
     playbackSeq++; // 新会话：使任何在途异步挂载失效
+    clearFailedUrlMarkers();
     console.log('[SFV-FREEZE] M1 prepareForPlay entry id=' + id);
     ensureOverlay();
     // 换源清理：暂停并清空上一会话的媒体（含 blob: URL），避免旧媒体继续缓冲/发声。
@@ -812,6 +832,7 @@
   // 原始 URL，而非代理后的 URL。不传时行为与旧版完全一致（向后兼容）。
   function openUrl(url, opts) {
     if (!url) return false;
+    clearFailedUrlMarkers();
     opts = opts || {};
     ensureOverlay();
     clearEmbed();
@@ -819,7 +840,7 @@
     currentUrl = url;
     prepareForPlay(id, opts.title);
     if (opts.subtitle || opts.cover) setMeta({ subtitle: opts.subtitle || '', cover: opts.cover || '' });
-    console.log('[SFV-FREEZE] M9 openUrl before src, url=' + String(url).slice(0, 160));
+    console.log('[SFV-FREEZE] M9 openUrl before src, url=' + logUrl(url));
     videoEl.src = url;
     console.log('[SFV-FREEZE] M9b openUrl after src');
     var p = videoEl.play();
@@ -831,6 +852,7 @@
   function close() {
     if (!overlay) return;
     playbackSeq++; // 失效任何在途异步挂载（HLS/FLV/原生回退），避免退出后仍在后台起播
+    clearFailedUrlMarkers();
     // 若处于全屏（影视态全屏基于 documentElement），先退出全屏，避免关闭播放器后仍留在系统全屏露出背景
     var d = getDoc();
     if (d && d.fullscreenElement && d.exitFullscreen) {

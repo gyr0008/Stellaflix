@@ -254,6 +254,32 @@
   }
 
   /**
+   * 解析失败/catch 时的安全兜底：只输出 scheme://host[:port]，绝不带 path/query/hash，
+   * 因此畸形 URL 里夹带的 token 也不会进入日志。
+   * 说明：本函数同样用于主进程/server 侧内联复刻（见 desktop/main.js、server.js），
+   *      三处算法必须保持一致。
+   * @param {*} url
+   * @returns {string}
+   */
+  function safeUrlSummaryFallback(url) {
+    var s = String(url == null ? '' : url).trim();
+    if (!s) return '(empty)';
+    // 畸形但可识别 scheme://authority → 只留 authority（去掉 userinfo 与后续一切）
+    var m = /^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\/([^\/?#\s]*)/.exec(s);
+    if (m) {
+      var authority = m[2];
+      var at = authority.lastIndexOf('@');
+      if (at >= 0) authority = authority.slice(at + 1);
+      if (authority && !/[\x00-\x1f<>]/.test(authority)) return m[1] + '://' + authority;
+      return '(invalid-url)';
+    }
+    // 非 URL 文本：截断并在 ? / # 前收口，避免把 query/token 尾部带进日志
+    var cut = s.search(/[?#]/);
+    var head = cut >= 0 ? s.slice(0, cut) : s;
+    return head.length > 120 ? head.slice(0, 117) + '...' : head;
+  }
+
+  /**
    * 分析并截断 URL 用于日志/展示（隐藏敏感参数但保留结构信息）。
    * @param {string} url
    * @returns {string} 可安全打印的 URL 摘要
@@ -262,7 +288,7 @@
     if (!url || typeof url !== 'string') return '(empty)';
     try {
       var u = parseUrl(url);
-      if (!u) return url.substring(0, 120);
+      if (!u || !u.hostname) return safeUrlSummaryFallback(url);
       var summary = u.protocol + '//' + u.hostname;
       if (u.port) summary += ':' + u.port;
       var path = u.pathname;
@@ -271,7 +297,7 @@
       if (u.search) summary += '?...';
       return summary;
     } catch (e) {
-      return url.substring(0, 120);
+      return safeUrlSummaryFallback(url);
     }
   }
 
@@ -434,6 +460,7 @@
     nativeHlsSupported: nativeHlsSupported,
     resolve: resolve,
     urlSummary: urlSummary,
+    _urlSummaryFallback: safeUrlSummaryFallback,
     sanitizeHlsUrl: sanitizeHlsUrl,
     looksLikeRealM3u8: looksLikeRealM3u8,
     isSupportedPlayUrl: isSupportedPlayUrl,
