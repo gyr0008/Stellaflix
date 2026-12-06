@@ -32,7 +32,8 @@
  *   - 优先流级 bit_rate（对 VBR 更齐 PDF §5.2）
  *   - 容器级 format.bit_rate 次之
  *   - duration + size 反推作为兜底
- *   - ffprobe 路径从 video-config 读，可执行文件不存在时 graceful 降级
+ *   - ffprobe 路径从 video-config 读；质量探测服务（quality/probe-service）先显式解析，
+ *     缺失时返回 FFPROBE_NOT_FOUND（不静默降级）；本模块直调时仍兜底裸名 ffprobe
  */
 
 const { spawn } = require('child_process');
@@ -47,6 +48,10 @@ const MAX_CONCURRENT_PROBES = 3;
 let activeProbes = 0;
 const probeWaiters = [];
 const probeInflight = new Map();
+
+// Batch A2：probeFast 真正生效的探测缓冲上限（与 spec §3.5 一致）
+const DEFAULT_FAST_PROBESIZE = '3M';
+const DEFAULT_FAST_ANALYZEDURATION = '2M';
 
 function acquireProbeSlot() {
   if (activeProbes < MAX_CONCURRENT_PROBES) {
@@ -69,15 +74,22 @@ function releaseProbeSlot() {
 }
 
 function inflightKey(input, opts) {
-  const timeoutMs = (opts && opts.timeoutMs) || 15000;
-  return String(input || '') + '|' + timeoutMs;
+  const o = opts || {};
+  const timeoutMs = o.timeoutMs || 15000;
+  // 探测参数不同则结果口径不同，必须分开去重，避免 fast/普通探测互相顶替
+  const probesize = o.probesize || '-';
+  const analyzeduration = o.analyzeduration || '-';
+  return String(input || '') + '|' + timeoutMs + '|' + probesize + '|' + analyzeduration;
 }
 
 function setConfig(cfg) {
   _config = cfg;
 }
 
-function getFfprobePath() {
+function getFfprobePath(opts) {
+  const o = opts || {};
+  // 调用方可显式指定可执行文件（质量探测服务解析后注入），优先级最高
+  if (o.ffprobePath && fs.existsSync(o.ffprobePath)) return o.ffprobePath;
   if (_config && _config.mpv && _config.mpv.ffprobePath && fs.existsSync(_config.mpv.ffprobePath)) {
     return _config.mpv.ffprobePath;
   }
@@ -89,10 +101,12 @@ function getFfprobePath() {
  * 执行 ffprobe 并返回 JSON
  * @param {string} input - URL 或文件路径
  * @param {object} opts.timeoutMs（默认 15000）
+ * @param {object} opts.probesize / opts.analyzeduration - 探测缓冲上限（Batch A2）
+ * @param {object} opts.ffprobePath - 显式指定可执行文件（存在时优先）
  */
 function probeRaw(input, opts) {
   opts = opts || {};
-  const ffprobe = getFfprobePath();
+  const ffprobe = getFfprobePath(opts);
   const timeoutMs = opts.timeoutMs || 15000;
   return new Promise((resolve, reject) => {
     const args = [
@@ -101,8 +115,10 @@ function probeRaw(input, opts) {
       '-show_format',
       '-show_streams',
       '-show_entries', 'stream=index,codec_type,codec_name,width,height,bit_rate,r_frame_rate,color_space,color_transfer,color_primaries,profile,language,title:stream_disposition=:format=duration,size,bit_rate,format_name',
-      input,
     ];
+    if (opts.probesize) args.push('-probesize', String(opts.probesize));
+    if (opts.analyzeduration) args.push('-analyzeduration', String(opts.analyzeduration));
+    args.push(input);
     let stdout = '';
     let stderr = '';
     const child = spawn(ffprobe, args, { windowsHide: true });
@@ -211,12 +227,19 @@ function probe(input, opts) {
 }
 
 /**
- * 快速探测：只拿前 N 秒（fast=true 时加 -analyzeduration / -probesize）
- * 用于协议适配器的"可用性校验"，不拉全片信息。
+ * 快速探测：只拿头部几何/码率信息，不拉全片。
+ * fast=true（显式开启）时注入 -probesize 3M -analyzeduration 2M 限制探测缓冲，
+ * 并把超时压到 8s；fast 未开启时仅缩短超时（保持既有调用点行为）。
+ * 用于协议适配器的"可用性校验"与质量探测服务的低成本直探。
  */
 function probeFast(input, opts) {
   opts = opts || {};
-  return probe(input, { timeoutMs: opts.timeoutMs || 8000 });
+  const o = { timeoutMs: opts.timeoutMs || 8000 };
+  if (opts.fast) {
+    o.probesize = opts.probesize || DEFAULT_FAST_PROBESIZE;
+    o.analyzeduration = opts.analyzeduration || DEFAULT_FAST_ANALYZEDURATION;
+  }
+  return probe(input, o);
 }
 
 module.exports = { probe, probeFast, probeRaw, normalize, setConfig };

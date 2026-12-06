@@ -107,6 +107,80 @@ function init(appPaths) {
       aliyun: raw.protocols?.aliyun?.enabled !== false,
       webdav: raw.protocols?.webdav?.enabled !== false,
     },
+    // Batch A2：质量探测（ffprobe）配置。默认候选沿用 _up_/ffmpeg/ffprobe.exe，
+    // 解析失败由 resolveFfprobePath 返回固定错误码，不静默降级。
+    quality: {
+      probe: {
+        enabled: raw.quality?.probe?.enabled !== false,
+        ffprobePath: resolvePlaceholders(raw.quality?.probe?.ffprobePath || '_up_/ffmpeg/ffprobe.exe', R),
+        timeoutMs: raw.quality?.probe?.timeoutMs || 8000,
+        cacheEnabled: raw.quality?.probe?.cacheEnabled !== false,
+      },
+    },
+  };
+}
+
+/** ffprobe 可执行文件缺失的固定错误码（供上层诊断，禁止静默回退） */
+const FFPROBE_NOT_FOUND = 'FFPROBE_NOT_FOUND';
+
+/** 在 PATH 中按平台扩展名查找裸命令名（绝对/相对路径交给 findExecutable） */
+function lookupOnPath(name) {
+  const dirs = String(process.env.PATH || '').split(path.delimiter);
+  const exts = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const p = path.join(dir, name + ext);
+      try { if (fs.existsSync(p)) return p; } catch (_) { /* 无权限目录跳过 */ }
+    }
+  }
+  return null;
+}
+
+/** 判定单个候选是否可用：绝对路径直接存在性；相对路径按 cwd；裸名走 PATH */
+function findExecutable(p) {
+  try {
+    if (path.isAbsolute(p)) return fs.existsSync(p) ? p : null;
+    if (p.indexOf('/') >= 0 || p.indexOf('\\') >= 0) {
+      const abs = path.resolve(p);
+      return fs.existsSync(abs) ? abs : null;
+    }
+    return lookupOnPath(p);
+  } catch (_) {
+    return null;
+  }
+}
+
+/** ffprobe 候选顺序：质量探测配置 → 旧 mpv.ffprobePath（向后兼容）→ PATH 裸名 */
+function ffprobeCandidates(cfg) {
+  const out = [];
+  const push = (p) => { if (typeof p === 'string' && p && out.indexOf(p) < 0) out.push(p); };
+  const q = cfg && cfg.quality && cfg.quality.probe;
+  if (q) push(q.ffprobePath);
+  if (cfg && cfg.mpv) push(cfg.mpv.ffprobePath);
+  push('ffprobe');
+  return out;
+}
+
+/**
+ * 解析可用的 ffprobe 可执行文件。
+ * 成功：{ ok:true, path, candidates }
+ * 失败：{ ok:false, error:{ code:'FFPROBE_NOT_FOUND', message, candidates } }
+ * 设计：本模块不做「找不到就用裸名碰运气」的静默降级，结论交给调用方。
+ */
+function resolveFfprobePath(cfg) {
+  const candidates = ffprobeCandidates(cfg);
+  for (const c of candidates) {
+    const hit = findExecutable(c);
+    if (hit) return { ok: true, path: hit, candidates };
+  }
+  return {
+    ok: false,
+    error: {
+      code: FFPROBE_NOT_FOUND,
+      message: '未找到可用的 ffprobe 可执行文件（候选：' + candidates.join(' / ') + '）',
+      candidates,
+    },
   };
 }
 
@@ -126,4 +200,11 @@ function initOnce(appPaths) {
   return _config;
 }
 
-module.exports = { init: initOnce, get, readRaw };
+module.exports = {
+  init: initOnce,
+  get,
+  readRaw,
+  FFPROBE_NOT_FOUND,
+  ffprobeCandidates,
+  resolveFfprobePath,
+};
