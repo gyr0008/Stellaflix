@@ -1475,6 +1475,17 @@ html:fullscreen body.video-space-active #sfv-search-page {
   cursor: pointer;
 }
 .sfv-reg-priority:focus { outline: none; border-color: rgba(255, 255, 255, .34); }
+/* A6 注册表说明条：可见弱提示（.sfv-src-notice 被全局 display:none，不复用） */
+.sfv-reg-notice {
+  padding: 8px 10px;
+  font-size: 10.5px;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, .62);
+  background: rgba(0, 0, 0, .16);
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 8px;
+  margin-bottom: 8px;
+}
 
 /* 状态圆点 —— 三态：灰=未启用 / 绿=功能正常 / 红=功能故障 */
 .sfv-src-dot {

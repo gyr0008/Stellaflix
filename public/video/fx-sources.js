@@ -168,12 +168,22 @@
    */
   function buildRegistryBodyHtml() {
     return '' +
-      '<div class="sfv-src-notice">' +
+      '<div class="sfv-reg-notice">' +
         '这里是<strong>聚合视图</strong>：只读投影你已导入的片源与规则，用于统一启用 / 禁用与调整搜索优先级。' +
         '改动会写回各自原有存储，不新增也不迁移数据。' +
       '</div>' +
       '<div class="sfv-section-label">聚合片源</div>' +
       '<div class="sfv-registry-list"></div>';
+  }
+
+  /**
+   * A6：两个既有面板（CMS10 / 规则）直接写回原 store 后，主动刷新注册表投影并通知订阅者，
+   * 避免「一个面板直接改、另一个面板仍显示旧投影」的静默失配（P2 返修）。
+   */
+  function syncRegistry() {
+    var R = SFV.sourceRegistry;
+    if (!R || typeof R.refresh !== 'function') return;
+    try { R.refresh(); } catch (e) { /* 刷新失败不影响原面板操作 */ }
   }
 
   // ---------------------------------------------------------------- 外置规则仓库（drpy/T4）面板
@@ -610,6 +620,7 @@
         if (t.classList.contains('sfv-rule-del') && kz && kz.removeRule) {
           kz.removeRule(rid);
           renderRulesList();
+          syncRegistry();
           return;
         }
         if (t.classList.contains('sfv-rule-toggle') && kz && kz.listRules) {
@@ -622,6 +633,7 @@
             kz.setEnabled(targetRule.name, !targetRule.enabled);
           }
           renderRulesList();
+          syncRegistry();
           return;
         }
       }
@@ -649,6 +661,7 @@
       if (t.classList.contains('sfv-src-del')) {
         SFV.sources.removeSource(sid);
         renderList();
+        syncRegistry();
         return;
       }
       if (t.classList.contains('sfv-src-toggle')) {
@@ -658,6 +671,7 @@
         if (!cur) return;
         SFV.sources.setEnabled(sid, !cur.enabled);
         renderList();
+        syncRegistry();
         return;
       }
       if (t.classList.contains('sfv-src-test')) {

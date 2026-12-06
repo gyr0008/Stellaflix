@@ -144,7 +144,7 @@ test('A6 优先级只入投影，不污染既有源存储（白名单重建约�
   assert.equal(SFV.sourceRegistry.get('cms:x').priority, 80);
 });
 
-test('A6 setEnabled 写回各自原 store 并记录投影覆盖', () => {
+test('A6 setEnabled 写回成功即删投影覆盖；store 与注册表保持一致', () => {
   const storage = makeLocalStorage();
   const kz = kazumiStub([{ name: '规则甲', enabled: true }]);
   const SFV = loadRegistry(storage, kz);
@@ -159,14 +159,49 @@ test('A6 setEnabled 写回各自原 store 并记录投影覆盖', () => {
   assert.equal(SFV.sourceRegistry.setEnabled('kazumi:规则甲', false), true);
   assert.deepEqual(kz.calls[kz.calls.length - 1], ['规则甲', false]);
 
-  // 覆盖也被持久化（原 store 不可用时的兜底）
+  // P2：写回成功必须删除投影覆盖，避免两面板显示相反状态
   const raw = JSON.parse(storage.getItem('stellaflix-video-source-registry-v1'));
-  assert.equal(raw.overrides['cms:c1'], false);
-  assert.equal(raw.overrides['kazumi:规则甲'], false);
+  assert.ok(!Object.prototype.hasOwnProperty.call(raw.overrides, 'cms:c1'),
+    'CMS 写回成功后不得残留 override');
+  assert.ok(!Object.prototype.hasOwnProperty.call(raw.overrides, 'kazumi:规则甲'),
+    'Kazumi 写回成功后不得残留 override');
 
-  // 恢复启用
   SFV.sourceRegistry.setEnabled('cms:c1', true);
   assert.equal(SFV.sources.getSources()[0].enabled, true);
+});
+
+test('A6 setEnabled 写回失败才保留投影兜底', () => {
+  const storage = makeLocalStorage();
+  const SFV = loadRegistry(storage);
+  SFV.sources.addSource({ id: 'c1', name: '站一', api: 'https://a.example/x' });
+  SFV.sources.setEnabled = function () { return { ok: false }; }; // 模拟写回失败
+
+  assert.equal(SFV.sourceRegistry.setEnabled('cms:c1', false), true);
+  assert.equal(SFV.sources.getSources()[0].enabled, true, 'store 未变（写回确实失败）');
+  assert.equal(SFV.sourceRegistry.get('cms:c1').enabled, false, '投影层兜底生效');
+  const raw = JSON.parse(storage.getItem('stellaflix-video-source-registry-v1'));
+  assert.equal(raw.overrides['cms:c1'], false, '失败时才保留 override');
+});
+
+test('A6 跨面板一致性（P2 回归）：直接改原 store 与注册表写回最终同态', () => {
+  const storage = makeLocalStorage();
+  const SFV = loadRegistry(storage);
+  SFV.sources.addSource({ id: 'c1', name: '站一', api: 'https://a.example/x' });
+
+  // CMS 面板路径：直接写回 store → 注册表刷新后投影跟随
+  SFV.sources.setEnabled('c1', false);
+  SFV.sourceRegistry.refresh();
+  assert.equal(SFV.sourceRegistry.get('cms:c1').enabled, false);
+  assert.equal(SFV.sources.getSources()[0].enabled, false);
+
+  // 注册表路径写回，成功后覆盖被清除；随后 CMS 面板反向修改也不产生旧覆盖误导
+  assert.equal(SFV.sourceRegistry.setEnabled('cms:c1', true), true);
+  assert.equal(SFV.sources.getSources()[0].enabled, true);
+  SFV.sources.setEnabled('c1', false);
+  SFV.sourceRegistry.refresh();
+  assert.equal(SFV.sourceRegistry.get('cms:c1').enabled, false,
+    '反向直改后注册表必须与 store 一致（无残留 override）');
+  assert.equal(SFV.sources.getSources()[0].enabled, false);
 });
 
 test('A6 投影一致性：原 store 增删后 list() 自动跟随（无需刷新调用）', () => {
@@ -210,16 +245,20 @@ test('A6 订阅：变更即通知快照，退订后不再通知', () => {
   assert.equal(seen, 2, '退订后不得再收到通知');
 });
 
-test('A6 优先级边界：越界收敛、非数拒绝', () => {
+test('A6 优先级边界：仅接受有限非负数，越界收敛、非法拒绝', () => {
   const storage = makeLocalStorage();
   const SFV = loadRegistry(storage);
   SFV.sources.addSource({ id: 'c', name: 'C', api: 'https://c.example/x' });
   assert.equal(SFV.sourceRegistry.normalizePriority(120), 100);
-  assert.equal(SFV.sourceRegistry.normalizePriority(-5), 0);
+  assert.equal(SFV.sourceRegistry.normalizePriority(0), 0);
   assert.equal(SFV.sourceRegistry.normalizePriority('77'), 77);
   assert.equal(SFV.sourceRegistry.normalizePriority(12.6), 13);
-  assert.equal(SFV.sourceRegistry.normalizePriority('abc'), null);
+  // P2 顺手修：拒绝 null / true / '' / 负数 / NaN / 非数字字符串（避免空值静默变 0）
+  [null, true, false, '', '   ', -1, -5, NaN, 'abc', {}, []].forEach((v) => {
+    assert.strictEqual(SFV.sourceRegistry.normalizePriority(v), null, `${String(v)} 应拒绝`);
+  });
   assert.equal(SFV.sourceRegistry.setPriority('cms:c', 'abc'), false);
+  assert.equal(SFV.sourceRegistry.setPriority('cms:c', -3), false);
   assert.equal(SFV.sourceRegistry.setPriority('cms:c', 120), true);
   assert.equal(SFV.sourceRegistry.get('cms:c').priority, 100);
   assert.equal(SFV.sourceRegistry.resetPriority('cms:c'), true);

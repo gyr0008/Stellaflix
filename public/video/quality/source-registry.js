@@ -68,13 +68,15 @@
   }
 
   /* ------------------------------------------------------------------
-   * 优先级归一：整数、0..100；非法返回 null（调用方据此拒绝写入）
+   * 优先级归一：仅接受有限非负数（数字或纯数字字符串），整数化并收敛到 0..100。
+   * 拒绝 null / true / '' / 负数 / NaN / 非数字字符串（避免 "空值变 0" 的静默污染）。
    * ------------------------------------------------------------------ */
   function normalizePriority(p) {
-    var n = Number(p);
-    if (!isFinite(n)) return null;
+    if (p === null || p === undefined || typeof p === 'boolean') return null;
+    var n = (typeof p === 'number') ? p
+      : ((typeof p === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(p)) ? Number(p) : NaN);
+    if (!isFinite(n) || n < 0) return null;
     n = Math.round(n);
-    if (n < PRIORITY_MIN) n = PRIORITY_MIN;
     if (n > PRIORITY_MAX) n = PRIORITY_MAX;
     return n;
   }
@@ -215,22 +217,26 @@
   }
 
   /**
-   * 启用 / 禁用：先写回各自原 store（CMS/drpy → sources.setEnabled；Kazumi → kazumi.setEnabled），
-   * 再记录投影层覆盖（原 store 不可用时兜底）。无论写回是否成功都返回 true（投影已生效）；
-   * id 不存在返回 false。
+   * 启用 / 禁用：先写回各自原 store（CMS/drpy → sources.setEnabled；Kazumi → kazumi.setEnabled）。
+   * 写回**成功**即删除该 id 的投影覆盖（让注册表始终跟随原 store，避免两个面板显示相反状态）；
+   * 仅当写回失败 / store 不可用时保留覆盖作为兜底。id 不存在返回 false。
    */
   function setEnabled(id, on) {
     var e = findRawEntry(id);
     if (!e) return false;
     var next = !!on;
+    var wrote = false;
     try {
       if ((e.kind === 'cms' || e.kind === 'drpy') && SFV.sources && typeof SFV.sources.setEnabled === 'function') {
-        SFV.sources.setEnabled(e.refId, next);
+        var res = SFV.sources.setEnabled(e.refId, next);
+        wrote = !!(res && res.ok);
       } else if (e.kind === 'kazumi' && SFV.kazumi && typeof SFV.kazumi.setEnabled === 'function') {
         SFV.kazumi.setEnabled(e.refId, next);
+        wrote = true;
       }
-    } catch (err) { /* 写回失败仍保留投影覆盖，UI 不被阻断 */ }
-    _state.overrides[id] = next;
+    } catch (err) { wrote = false; /* store 抛错：走投影兜底 */ }
+    if (wrote) delete _state.overrides[id];
+    else _state.overrides[id] = next;
     persist();
     emit();
     return true;
