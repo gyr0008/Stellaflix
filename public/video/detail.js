@@ -19,6 +19,31 @@
   // 本文件在其上叠加 DOM 层（build / enrich / 播放接线），并补充 build。
   var D = SFV.detail;
 
+  // A6 IMDb 存在性：详情信息区展示 imdb_id（O2 只做存在性，不做评分筛选）。
+  // 请求代次守卫：同一详情页反复 enrich 时，只有最后一次的结果允许落笔。
+  var _imdbSeq = 0;
+  function appendImdbChip(meta, tm) {
+    if (!meta || !tm || !tm.id) return;
+    var IP = SFV.imdbPresence;
+    var TM = SFV.tmdb;
+    if (!TM || typeof TM.getExternalIds !== 'function') return;
+    var seq = ++_imdbSeq;
+    TM.getExternalIds(tm.id, tm.mediaType).then(function (ext) {
+      if (seq !== _imdbSeq) return; // 陈旧响应整条丢弃
+      if (!meta.parentNode) return; // 详情页已销毁
+      var raw = ext ? (ext.imdbId != null ? ext.imdbId : ext.imdb_id) : null;
+      var id = (IP && typeof IP.normalizeImdbId === 'function') ? IP.normalizeImdbId(raw) : null;
+      if (!id) return; // 缺失降级：不渲染任何标识
+      var href = (IP && typeof IP.href === 'function') ? IP.href(id) : ('https://www.imdb.com/title/' + id + '/');
+      var chip = el('a', 'sfv-plex-meta-cell sfv-plex-imdb', 'IMDb ' + id.toUpperCase());
+      chip.href = href;
+      chip.target = '_blank';
+      chip.rel = 'noopener noreferrer';
+      chip.title = 'IMDb 页面';
+      meta.appendChild(chip);
+    }).catch(function () { /* 无 key / 网络失败：静默降级，不打扰详情渲染 */ });
+  }
+
   function el(tag, cls, text) {
     var n = doc.createElement(tag);
     if (cls) n.className = cls;
@@ -365,6 +390,8 @@
         if (b.genres && b.genres.length) {
           meta.appendChild(el('span', 'sfv-plex-meta-cell sfv-plex-genres', b.genres.join(' / ')));
         }
+        // A6：IMDb 存在性标识（有 imdb_id 才渲染，缺失不出现任何占位）
+        appendImdbChip(meta, tm);
         // 简介 + 展开（>120 字显示展开按钮）
         if (b.overview) {
           overview.textContent = b.overview;

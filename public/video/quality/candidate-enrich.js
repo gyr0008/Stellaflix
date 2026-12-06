@@ -126,6 +126,18 @@
       if (hasOwn(src, k)) out[k] = src[k];
     }
     var b = bundle || {};
+    // A6 IMDb 存在性：仅当调用方显式给出 imdbId 时写入（O2：只做存在性，不做评分）。
+    // 归一委托 imdb-presence（缺失时退化为「只接受 tt+7~8 位数字」的保守口径）。
+    if (b.imdbId !== undefined) {
+      var IP = SFV.imdbPresence;
+      var rawImdb = (b.imdbId != null && typeof b.imdbId === 'object')
+        ? (b.imdbId.imdbId != null ? b.imdbId.imdbId : b.imdbId.imdb_id)
+        : b.imdbId;
+      var imdbId = (IP && typeof IP.normalizeImdbId === 'function')
+        ? IP.normalizeImdbId(rawImdb)
+        : (/^tt\d{7,8}$/i.test(String(rawImdb || '').trim()) ? String(rawImdb).trim().toLowerCase() : null);
+      out.imdbId = imdbId || null;
+    }
     var textClass = (b.textClass !== undefined) ? b.textClass : textClassOf(src);
     var manifest = b.manifest ? normalizeManifest(b.manifest) : null;
     var probe = b.probe ? normalizeProbe(b.probe) : null;

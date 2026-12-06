@@ -25,13 +25,16 @@
 
   var CMS10_GROUP = 'cms10';
   var RULES_GROUP = 'rules';
+  var REGISTRY_GROUP = 'registry';
   var SYSTEM_TAB_KEY = 'system';
 
-  var rootEl = null;        // 包裹两个折叠面板的容器
+  var rootEl = null;        // 包裹折叠面板的容器
   var cms10Fold = null;     // CMS10 折叠面板 section
   var rulesFold = null;     // 规则折叠面板 section
+  var registryFold = null;  // 源注册表折叠面板 section（A6：投影视图）
   var listEl = null;        // CMS10 已添加列表
   var rulesListEl = null;   // 规则已导入列表
+  var registryListEl = null;// 注册表聚合列表
   var injected = false;
   var pollTimer = null;
   var pollCount = 0;
@@ -39,6 +42,13 @@
   var repoPanelLoading = false;
   var repoPanelLoaded = false;
   var drpyPanelEl = null;   // 外置规则仓库（drpy/T4）glass 面板
+
+  // A6 注册表优先级三档（数值写入 source-registry，越界由其收敛到 0..100）
+  var PRIORITY_TIERS = [
+    { value: 30, label: '低' },
+    { value: 50, label: '中' },
+    { value: 80, label: '高' }
+  ];
 
   function d() { return global.document; }
   function byId(id) { var doc = d(); return doc && doc.getElementById ? doc.getElementById(id) : null; }
@@ -152,6 +162,20 @@
       '<div class="sfv-rules-list"></div>';
   }
 
+  /**
+   * A6：源注册表（投影视图）——聚合 CMS10 / T4(drpy) / Kazumi 规则，
+   * 提供启用开关与优先级三档。写回仍走各原 store，本面板不改存储结构。
+   */
+  function buildRegistryBodyHtml() {
+    return '' +
+      '<div class="sfv-src-notice">' +
+        '这里是<strong>聚合视图</strong>：只读投影你已导入的片源与规则，用于统一启用 / 禁用与调整搜索优先级。' +
+        '改动会写回各自原有存储，不新增也不迁移数据。' +
+      '</div>' +
+      '<div class="sfv-section-label">聚合片源</div>' +
+      '<div class="sfv-registry-list"></div>';
+  }
+
   // ---------------------------------------------------------------- 外置规则仓库（drpy/T4）面板
   // 【合规红线 · 不可协商】出厂零规则、不内置不推荐任何规则仓库：
   //   仓库地址输入框永远为空，占位符不含真实站点；规则由用户自放到本机 sidecar。
@@ -257,9 +281,14 @@
       SYSTEM_TAB_KEY, RULES_GROUP,
       '规则', '导入 / 管理自定义搜索规则'
     );
+    var registry = makeFold(
+      SYSTEM_TAB_KEY, REGISTRY_GROUP,
+      '片源注册表', '统一启用 / 禁用与优先级（聚合视图）'
+    );
 
     cms10.body.innerHTML = buildCms10BodyHtml();
     rules.body.innerHTML = buildRulesBodyHtml(!!SFV.drpy);
+    registry.body.innerHTML = buildRegistryBodyHtml();
 
     // 容器包裹折叠面板，便于事件冒泡与对外引用
     rootEl = document.createElement('div');
@@ -267,16 +296,20 @@
     rootEl.setAttribute('data-sfv-source-folds', '1');
     rootEl.appendChild(cms10.fold);
     rootEl.appendChild(rules.fold);
+    rootEl.appendChild(registry.fold);
     systemPage.appendChild(rootEl);
 
     cms10Fold = cms10.fold;
     rulesFold = rules.fold;
+    registryFold = registry.fold;
     listEl = rootEl.querySelector('.sfv-src-list');
     rulesListEl = rootEl.querySelector('.sfv-rules-list');
+    registryListEl = rootEl.querySelector('.sfv-registry-list');
 
     bindEvents();
     renderList();
     renderRulesList();
+    renderRegistryList();
     injected = true;
     return true;
   }
@@ -359,6 +392,54 @@
       '</div>';
     }
     rulesListEl.innerHTML = html;
+  }
+
+  /**
+   * A6：渲染注册表聚合视图（每次现场投影，跟随各原 store）。
+   * 每条：启用开关 + 优先级三档下拉（低/中/高）。无注册表模块时给出降级提示。
+   */
+  function renderRegistryList() {
+    if (!registryListEl) return;
+    var R = SFV.sourceRegistry;
+    if (!R || typeof R.list !== 'function') {
+      registryListEl.innerHTML = '<div class="sfv-src-empty">源注册表模块未加载。</div>';
+      return;
+    }
+    var entries = R.list();
+    if (!entries.length) {
+      registryListEl.innerHTML = '<div class="sfv-src-empty">还没有任何已导入的片源或规则。</div>';
+      return;
+    }
+    var labels = (R.KIND_LABELS && typeof R.KIND_LABELS === 'object') ? R.KIND_LABELS : {};
+    var html = '';
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      var kindLabel = labels[e.kind] || e.kind;
+      // 优先级选择：三档 + 若当前值不在档内则补一条精确值选项
+      var opts = PRIORITY_TIERS.slice();
+      var hasExact = false;
+      for (var o = 0; o < opts.length; o++) if (opts[o].value === e.priority) hasExact = true;
+      if (!hasExact) opts.push({ value: e.priority, label: String(e.priority) });
+      var optHtml = '';
+      for (var j = 0; j < opts.length; j++) {
+        optHtml += '<option value="' + Number(opts[j].value) + '"' +
+          (Number(opts[j].value) === Number(e.priority) ? ' selected' : '') + '>' +
+          esc(opts[j].label) + '</option>';
+      }
+      html += '<div class="sfv-src-item sfv-reg-item' + (e.enabled ? ' enabled' : '') + '"' +
+        ' data-rid="' + esc(e.id) + '" data-enabled="' + (e.enabled ? '1' : '0') + '">' +
+        '<span class="sfv-src-dot"></span>' +
+        '<div class="sfv-src-item-main">' +
+          '<div class="sfv-src-item-name">' + esc(e.name) + '</div>' +
+          '<div class="sfv-src-item-api">' + esc(kindLabel) + ' · ' + esc(e.id) + '</div>' +
+        '</div>' +
+        '<div class="sfv-src-item-ops">' +
+          '<select class="sfv-reg-priority" data-rid="' + esc(e.id) + '" aria-label="优先级">' + optHtml + '</select>' +
+          '<button type="button" class="fx-mini-btn sfv-reg-toggle">' + (e.enabled ? '已启用' : '已停用') + '</button>' +
+        '</div>' +
+      '</div>';
+    }
+    registryListEl.innerHTML = html;
   }
 
   // ---------------------------------------------------------------- 提示文案
@@ -545,6 +626,20 @@
         }
       }
 
+      // A6 注册表项操作（在 .sfv-reg-item 内）：启用 / 禁用写回原 store + 投影覆盖
+      var regItem = t.closest ? t.closest('.sfv-reg-item') : null;
+      if (regItem) {
+        var regId = regItem.getAttribute('data-rid');
+        var R = SFV.sourceRegistry;
+        if (!R) return;
+        if (t.classList.contains('sfv-reg-toggle') && typeof R.get === 'function') {
+          var regEntry = R.get(regId);
+          if (regEntry) R.setEnabled(regId, !regEntry.enabled);
+          renderRegistryList();
+          return;
+        }
+      }
+
       // 片源项操作（在 .sfv-src-item 内）
       var item = t.closest ? t.closest('.sfv-src-item') : null;
       if (!item) return;
@@ -599,6 +694,17 @@
           }
         }
       }
+    });
+
+    // A6：优先级三档下拉变更（select 不冒泡 click，故单独监听 change）
+    rootEl.addEventListener('change', function (ev) {
+      var t = ev && ev.target;
+      if (!t || !t.classList || !t.classList.contains('sfv-reg-priority')) return;
+      var id = t.getAttribute('data-rid');
+      var R = SFV.sourceRegistry;
+      if (!R || typeof R.setPriority !== 'function' || !id) return;
+      R.setPriority(id, Number(t.value));
+      renderRegistryList();
     });
 
     // 片源批量文件选择后读取导入（支持 .json 数组 / .txt 每行一条，可多选）
@@ -1073,6 +1179,7 @@
   function onFoldOpen(groupKey) {
     renderList();
     renderRulesList();
+    renderRegistryList();
     if (groupKey === CMS10_GROUP) {
       setTimeout(function () { autoCheckStatus(); }, 300);
     }
@@ -1092,7 +1199,8 @@
       try { global.setFxPanelTab(SYSTEM_TAB_KEY); } catch (e) {}
     }
     if (!ensureInjected()) return false;
-    var fold = groupKey === RULES_GROUP ? rulesFold : cms10Fold;
+    var fold = groupKey === RULES_GROUP ? rulesFold
+      : (groupKey === REGISTRY_GROUP ? registryFold : cms10Fold);
     if (!fold) return false;
     fold.classList.add('open');
     var head = fold.querySelector('.fx-console-group-head');
@@ -1103,12 +1211,13 @@
     if (fold.scrollIntoView) {
       try { fold.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
     }
-    onFoldOpen(groupKey === RULES_GROUP ? RULES_GROUP : CMS10_GROUP);
+    onFoldOpen(groupKey);
     return true;
   }
 
   function openSources() { return openGroup(CMS10_GROUP); }
   function openRules()   { return openGroup(RULES_GROUP); }
+  function openRegistry() { return openGroup(REGISTRY_GROUP); }
   /** 外置规则仓库：先展开「规则」折叠（入口所在处），再打开页面。 */
   function openDrpy() {
     openGroup(RULES_GROUP);
@@ -1117,6 +1226,7 @@
   function refresh() {
     renderList();
     renderRulesList();
+    renderRegistryList();
     if (drpyPanelEl) refreshDrpyStatus();
   }
 
@@ -1295,6 +1405,7 @@
     openSources: openSources,
     openRules: openRules,
     openDrpy: openDrpy,
+    openRegistry: openRegistry,
     openGroup: openGroup,
     refresh: refresh,
     isInjected: function () { return injected; },
@@ -1302,6 +1413,7 @@
     SYSTEM_TAB_KEY: SYSTEM_TAB_KEY,
     CMS10_GROUP: CMS10_GROUP,
     RULES_GROUP: RULES_GROUP,
+    REGISTRY_GROUP: REGISTRY_GROUP,
   };
 
   function boot() {

@@ -1464,6 +1464,17 @@ html:fullscreen body.video-space-active #sfv-search-page {
 .sfv-src-item-state.ok  { color: rgba(140, 220, 170, 0.92); }
 .sfv-src-item-state.bad { color: rgba(255, 150, 140, 0.92); }
 .sfv-src-item-ops { flex: 0 0 auto; display: flex; gap: 5px; }
+/* A6 注册表优先级三档下拉 —— 与 .fx-mini-btn 同高，深色玻璃语言 */
+.sfv-reg-priority {
+  height: 22px; padding: 0 4px;
+  font: 400 9.5px/1 var(--font-sans);
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(0, 0, 0, .28);
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.sfv-reg-priority:focus { outline: none; border-color: rgba(255, 255, 255, .34); }
 
 /* 状态圆点 —— 三态：灰=未启用 / 绿=功能正常 / 红=功能故障 */
 .sfv-src-dot {
@@ -3524,6 +3535,14 @@ body.sfv-plex-immersive #sfv-nav { display: none !important; }
 .sfv-plex-meta .sfv-plex-meta-cell { font-size: 16px; color: rgba(255,255,255,.86); }
 .sfv-plex-meta .sfv-plex-sep { width: 1px; height: 14px; background: rgba(255,255,255,.25); display: inline-block; }
 .sfv-plex-meta .sfv-plex-genres { color: rgba(255,255,255,.86); }
+/* A6 IMDb 存在性标识：弱化为辅助元数据（比年份/片长小一档，不抢评分层级） */
+.sfv-plex-meta a.sfv-plex-imdb {
+  font-size: 12px;
+  color: rgba(255,255,255,.62);
+  text-decoration: none;
+  border-bottom: 1px dotted rgba(255,255,255,.28);
+}
+.sfv-plex-meta a.sfv-plex-imdb:hover { color: rgba(245,197,24,.92); border-bottom-color: rgba(245,197,24,.6); }
 
 .sfv-plex-actions {
   position: absolute;
