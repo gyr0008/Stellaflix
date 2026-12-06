@@ -35,7 +35,7 @@
 | B1 | `desktop/stream-kernel/`（rqbit 托管 + 客户端 + btih）+ 单测 | ✅ 完成（9723ef7 + 返修 0ddfc24，38 例） |
 | B2 | 最小可播闭环：IPC/preload 桥接（stream-kernel 操作，sender 校验）+ `stream-store`（btih 索引/LRU/目录布局）+ huilian-player-bar 用 `streamUrl` 起播 + mpv streaming profile（缓存预读/stall 超时/回落 qBt）；单测；真机公网 swarm 复测（阻断则如实登记） | ✅ 完成（ec409f6 + 返修提交，新增约 60 例；真机公网 add→metadata→Range 206 PASS，本机无 mpv 未起播） |
 | B3 | 灰度与设置：`mode=off/gray/on` 生效、设置 UI、失败回落与诊断面板、不做种契约落实（播毕/删除调用 remove） | ⬜ |
-| B4 | 打包分发：rqbit.exe 进 `extraResources`、未签名 exe 的 SmartScreen/杀软评估、体积与 Apache-2.0 文本随附、来源与校验值文档 | ⬜ |
+| B4 | 打包分发：rqbit.exe 进 `extraResources`、未签名 exe 的 SmartScreen/杀软评估、体积与 Apache-2.0 文本随附、来源与校验值文档 | ✅ 完成（f75bb99；签名/杀软静态评估见「B4 交付记录」） |
 | B5 | 真机整链路验收：对照 POC 判据逐项签字（首帧、连播、seek、去重占盘、无残留、4K 高码率） | ⬜ |
 
 ## 全局红线（每批生效）
@@ -53,3 +53,33 @@
 | B1 | 已完成 | 9723ef7 + 0ddfc24 | reviewer 无 P1；P2 竞态/合规留档已修 |
 | A2 | 已完成 | ed1ff39 + 返修提交 | reviewer 无 P1；P2×3 已闭环（服务改走 probeFast 真快探 / 相对路径按项目根解析 / 二进制携带 defer→A3）；顺手补输入 trim 与 '-' 注入拦截、缓存 500 条上限 |
 | B2 | 已完成 | ec409f6 + 返修提交 | reviewer 无 P1；P2×4 已闭环：凭据不下发渲染层（getUrl 脱敏 + 主进程注入 Authorization，argv/meta/listPlayers 均无 userinfo）、LRU 在用锁与删失败自愈、汇联页↔stream.list/getUrl 真实接线、kernel 注释口径修正；全量 382/382+新增用例 |
+| B4 | 已完成 | f75bb99 | extraResources 打包 + rqbit-dist.json SHA256 运行时校验（RQBIT_CHECKSUM_MISMATCH）+ Apache-2.0/NOTICE 来源声明 + 未签名二进制静态评估；rqbit.exe 不入库；新增 11 例单测 |
+
+## B4 交付记录（2026-12-06，f75bb99）
+
+### 打包与校验
+
+- `package.json` 新增 `build.extraResources`：`_up_/resources/rqbit → resources/rqbit`（命中内核既有候选 `<resourcesPath>/resources/rqbit/rqbit.exe`）、`licenses/rqbit → resources/licenses/rqbit`。二进制不入库（`.gitignore` 全局 `*.exe`），投放步骤见 `_up_/resources/rqbit/README.md`。
+- 方案采用「构建期生成清单 + 运行时轻校验」：`desktop/stream-kernel/rqbit-dist.json`（版本 / 来源 / 体积 / SHA256 / 签名状态）由 `scripts/build-rqbit-dist.js` 从官方二进制生成并入库；内核解析命中后做 SHA256 比对。
+  - 取舍：单次哈希 12.7MB 成本极低（仅 start / 诊断一次），能拦住安装后损坏、被替换、放错版本；但清单与二进制同包，不是供应链安全边界——真正的锚点是发版流程「只取官方 release + 固定校验值」与后续代码签名。`streamKernel.skipIntegrityCheck=true` 可显式跳过（自用构建场景），默认始终校验。
+- 降级固定码：缺文件 `RQBIT_NOT_FOUND`（保持 B1 语义）；校验失败 `RQBIT_CHECKSUM_MISMATCH`（不静默改用下一候选、不回落 qBt）。新增 11 例单测：清单读取、命中 / 篡改 / 不可读 / io 注入、候选顺序回退、显式跳过、模块缺失兼容、缺文件、`start()` 拒发子进程、打包配置与构建脚本。
+- 遗留：`electron-builder.internal-beta.json` 为独立配置、未同步 `extraResources`；内部灰度包需手工补该字段，否则内核按设计报 `RQBIT_NOT_FOUND`（不静默）。
+
+### 签名 / 杀软静态评估（B4 核心结论）
+
+依据 POC-B 静态事实（本批未在本机执行杀软扫描）：
+
+- 签名：Authenticode `NotSigned`、无签名者；FileVersion / ProductName 均为空（无版本资源）。当前主程序 `signAndEditExecutable:false` 且无证书配置，产品整体本就未签名——SmartScreen「未知发布者」基线已存在；新增 sidecar 不改变这一档，但多一个未签名 PE 会放大启发式与云端查杀面。
+- 体积：单文件 12,760,064 字节（约 12.2 MiB），无安装器、无依赖目录；运行依赖系统 UCRT，不需要管理员权限即可监听回环。
+- 预期行为：首次运行 / 解压可能触发 SmartScreen 与 Defender 云查杀提示；P2P / Torrent 关键字、新哈希、未签名三者叠加，误报风险评为**低-中**（Rust 静态 PE 通常误报率较低，哈希公开可审计，但不能排除个别厂商启发式拦截）。
+- 建议（待用户 / 评审拍板）：
+  1. 灰度前向 Microsoft（MDSI）及主要杀软厂商提交该 SHA256 样本加白并留存回执；
+  2. 评估代码签名证书：OV 约 $200–500/年、EV 约 $400–800/年（国内 CA 通常 ¥1000–3000/年量级）；EV 对 SmartScreen 信誉建立最快，OV 需积累信誉；
+  3. 未签名阶段仅小范围灰度，保留 `skipIntegrityCheck` 作为用户自救开关（默认仍校验官方哈希）；签名落地前不做大规模公开发布。
+- 来源与合规：Apache-2.0 全文随包（`licenses/rqbit/LICENSE.Apache-2.0.txt`），NOTICE.md 已加来源声明；内核仅以独立进程通信、不分发其源码，无 GPL 传染问题（对齐 §6.3）。
+
+### 验证与后续
+
+- 定向验证：`tests/stream-kernel-dist.test.js` 11/11；stream-kernel 全部 8 个套件 104/104。
+- 全量 `node tests/run-all.js`：通过 387 / 总 388。唯一失败为 `video-bundle-scripts.test.js` ⑥「产物存在且与源码逐字节一致」——并发会话改动 `public/video/` 后未执行 `npm run bundle` 导致的过期 bundle，与 B4 无关（首轮另见 `search-filter-quality.test.js` 一次 `insertBefore` flaky 报错，复跑与单跑均 PASS）。
+- 留给 B5 真机验收：首帧 / 连播 / seek / 去重占盘 / 无残留 / 4K 高码率；并需真机确认安装后 `resources/resources/rqbit/rqbit.exe` 命中与校验行为正常。
