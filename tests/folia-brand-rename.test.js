@@ -11,12 +11,11 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 const VENDOR = path.join(ROOT, 'public', 'vendor', 'folia');
 const EXEMPT_BASENAMES = new Set([
-  'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'MINERADIO-UPSTREAM.json', 'local-player-build.json',
+  'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'MINERADIO-UPSTREAM.json',
+  'STELLAFLIX-UPSTREAM.json', 'local-player-build.json',
 ]);
 const GUARD_TARGETS = [
   'public/vendor/folia/index.html',
-  'public/vendor/folia/assets/main-WF4G2cf5.js',
-  'public/vendor/folia/assets/LocalPosterWall-Bo1kDepq.js',
   'public/js/modules/12-folia/00-folia-host-shims.js',
   'public/js/modules/12-folia/01-folia-host.js',
   'public/js/modules/12-folia/02-folia-space-glue.js',
@@ -31,6 +30,27 @@ const PREEXISTING_BASELINE = { 'public/index.html': 1 };
 
 function countMatches(text) {
   return (text.match(/mineradio/gi) || []).length;
+}
+
+// 入口块名带构建哈希，重构建后必变；0.8.2 起入口块是 assets/stellaflix-*.js（旧 0.7.28 是 main-*.js）。
+// 从 index.html 的 module 脚本反查任意 <name>-<hash>.js，避免每次升级/改名都要手改守卫。
+function readEntryBundle() {
+  const html = fs.readFileSync(path.join(VENDOR, 'index.html'), 'utf8');
+  const src = html.match(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']\.\/(assets\/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js)["']/i);
+  assert.ok(src, 'index.html 缺 module 入口脚本（assets/<name>-<hash>.js）');
+  return fs.readFileSync(path.join(VENDOR, src[1]), 'utf8');
+}
+
+// lattice 存储键在 0.8.2 产物里落在主入口块（不再有独立 LocalPosterWall  chunk），
+// 因此按内容反查，而不是钉死某个文件名。
+function readLatticeBundle() {
+  const assetsDir = path.join(VENDOR, 'assets');
+  for (const name of fs.readdirSync(assetsDir)) {
+    if (!name.endsWith('.js')) continue;
+    const text = fs.readFileSync(path.join(assetsDir, name), 'utf8');
+    if (text.includes('stellaflix-folia-local-lattice-v1')) return text;
+  }
+  assert.fail('产物里找不到 lattice 存储键 stellaflix-folia-local-lattice-v1');
 }
 
 function walk(dir, out) {
@@ -58,19 +78,19 @@ test('改名只动字节不动结构：产物文件数与哈希文件名保持 1
   const files = walk(VENDOR, []);
   assert.ok(files.length >= 106, 'vendor/folia 文件数异常: ' + files.length);
   const indexHtml = fs.readFileSync(path.join(VENDOR, 'index.html'), 'utf8');
-  assert.match(indexHtml, /assets\/main-[A-Za-z0-9_-]{8}\.js/, '入口脚本哈希文件名被改动（禁止重命名产物文件）');
+  assert.match(indexHtml, /assets\/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js/, '入口脚本哈希文件名被改动（禁止重命名产物文件）');
 });
 
 test('桥通道与模式闸改名两侧一致', () => {
-  const main = fs.readFileSync(path.join(VENDOR, 'assets', 'main-WF4G2cf5.js'), 'utf8');
+  const main = readEntryBundle();
   assert.match(main, /`stellaflix-folia`/, '产物通道名未改为 stellaflix-folia');
   assert.match(main, /pathname\.startsWith\(`\/vendor\/folia\/`\)/, '路径匹配闸丢失（免重构建的根因，不许删）');
   assert.match(main, /get\(`host`\)\===`stellaflix`/, 'host 参数闸未改名');
 });
 
 test('五个偏好存储键与语言键全部改名', () => {
-  const main = fs.readFileSync(path.join(VENDOR, 'assets', 'main-WF4G2cf5.js'), 'utf8');
-  const lattice = fs.readFileSync(path.join(VENDOR, 'assets', 'LocalPosterWall-Bo1kDepq.js'), 'utf8');
+  const main = readEntryBundle();
+  const lattice = readLatticeBundle();
   for (const key of ['stellaflix-folia-local-visuals-v1', 'stellaflix-folia-visual-assets-v1',
     'stellaflix-folia-diagnostics-v1', 'stellaflix-ui-language-v1']) {
     assert.ok(main.includes('`' + key + '`'), 'main.js 缺键 ' + key);

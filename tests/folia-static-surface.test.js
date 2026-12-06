@@ -116,11 +116,46 @@ test('打包白名单覆盖 vendor 产物（build.files 含 public/**/*）', () 
   );
 });
 
-test('许可三件随包且未被改名', () => {
-  for (const f of ['LICENSE', 'THIRD-PARTY-LICENSES.txt', 'MINERADIO-UPSTREAM.json', 'local-player-build.json']) {
+test('许可与出处记录随包且未被改名', () => {
+  for (const f of ['LICENSE', 'THIRD-PARTY-LICENSES.txt', 'MINERADIO-UPSTREAM.json',
+    'STELLAFLIX-UPSTREAM.json', 'local-player-build.json']) {
     assert.ok(fs.existsSync(path.join(ROOT, 'public', 'vendor', 'folia', f)), f + ' 缺失');
   }
-  const upstream = JSON.parse(read('public/vendor/folia/MINERADIO-UPSTREAM.json'));
+  // 主出处记录是 STELLAFLIX-UPSTREAM.json（0.8.2 批次起）：升级只改产物不改出处记录，
+  // 出处记录必须跟着源码批次走，所以版本/许可/修订一并钉死。
+  const upstream = JSON.parse(read('public/vendor/folia/STELLAFLIX-UPSTREAM.json'));
   assert.equal(upstream.license, 'AGPL-3.0');
-  assert.equal(upstream.version, '0.7.16');
+  assert.equal(upstream.version, '0.8.2');
+  assert.equal(typeof upstream.referenceRevision, 'string', '缺 referenceRevision 字段');
+  assert.ok(upstream.referenceRevision.length > 0, 'referenceRevision 不得为空（上游 0.8.2 出处修订）');
+});
+
+// 黑屏回归：LocalPosterWall 的基础布局规则一旦在产物 CSS 里丢失，海报卡会退回
+// position:static 竖向堆叠，世界容器被撑到十几万像素高、相机停在空白区（整屏纯黑）。
+// 这里扫产物 CSS 断言三条 lattice 选择器仍在（换产物包/重建时必须成立）。
+test('产物 lattice 拼贴基础样式齐全（黑屏回归）', () => {
+  const assetsDir = path.join(ROOT, 'public', 'vendor', 'folia', 'assets');
+  const cssFiles = fs.readdirSync(assetsDir).filter((name) => name.endsWith('.css'));
+  assert.ok(cssFiles.length > 0, 'assets 下没有 CSS 产物');
+  const allCss = cssFiles.map((name) => fs.readFileSync(path.join(assetsDir, name), 'utf8')).join('\n');
+  for (const selector of ['.lattice-field', '.lattice-world', '.lattice-poster']) {
+    assert.match(allCss, new RegExp('\\' + selector + '\\{'),
+      `产物 CSS 缺 ${selector} 基础规则（拼贴会堆叠成黑屏）`);
+  }
+});
+
+// 0.8.2 起 lucideIconResolver 走 lucide-react/dynamicIconImports，每个图标都成了动态入口。
+// 适配层若丢掉 codeSplitting 分组，rolldown 会把 1900+ 个单文件图标 chunk 全铺在 assets/ 顶层
+// （实测 2026-11-14 升级现场）。这里钉住「顶层不超百、图标另有其目录」的形状。
+test('产物分割结构：单文件图标 chunk 不堆在 assets/ 顶层', () => {
+  const assets = path.join(ROOT, 'public', 'vendor', 'folia', 'assets');
+  const topJs = fs.readdirSync(assets).filter((name) => name.endsWith('.js'));
+  // 分组后顶层只剩语义块（实测 112 个）；一旦 codeSplitting 丢了，这里会瞬间涨到 1900+。
+  assert.ok(topJs.length > 0 && topJs.length <= 200, 'assets/ 顶层 js 块数异常: ' + topJs.length);
+  const iconsDir = path.join(assets, 'folium-icons');
+  assert.ok(fs.existsSync(iconsDir), '缺 assets/folium-icons/（动态图标目录）');
+  assert.ok(fs.readdirSync(iconsDir).length > 1000, '动态图标目录内容过少');
+  // 动态加载器必须真的指向那个目录，否则图标目录是死重。
+  const loader = fs.readFileSync(path.join(assets, topJs.find((name) => name.startsWith('dynamicIconImports-'))), 'utf8');
+  assert.match(loader, /folium-icons/, '动态图标加载器不再指向 assets/folium-icons/');
 });

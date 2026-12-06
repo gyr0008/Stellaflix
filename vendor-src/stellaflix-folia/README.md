@@ -11,8 +11,9 @@ Folia **0.8.2**（上游仓库 [chthollyphile/folia-major](https://github.com/ch
 | `src/stellaflix/**` | 嵌入面适配层：入口 `local-entry.tsx`、`redirects.ts`（glob/相对引用重定向），以及 `local/` 下的本地播放器组件、桥接协议（`bridge/`）、数据投影、i18n、视觉资产持久层等 |
 | `vite.stellaflix.config.ts` | 嵌入面专用 Vite 配置：单入口 `stellaflix.html`、`base: './'`、three/lucide-icons 分包、去掉 PWA 与 dev 代理插件；叠加上游根目录使用 |
 | `stellaflix.html` | 嵌入面 HTML 入口，产出入口页名即 `stellaflix.html` |
-| `scripts/gen-manifest.cjs` | 从源码图生成构建清单 `generated-modules.json`（产物守卫测试用） |
+| `scripts/gen-manifest.cjs` | 从源码图生成构建清单 `generated-modules.json`（**部署前置必需**，产物守卫测试用） |
 | `scripts/deploy-vendor.cjs` | 把构建产物部署到仓库 `public/vendor/folia` |
+| `LICENSE` | 上游 Folia 0.8.2 的 AGPL-3.0 许可全文（本目录对应源码的许可） |
 
 ## 构建配方
 
@@ -38,29 +39,36 @@ Folia **0.8.2**（上游仓库 [chthollyphile/folia-major](https://github.com/ch
 
    产物落在 `dist-stellaflix/`，其中入口为 `dist-stellaflix/stellaflix.html`。
 
-6. 生成本次构建的模块清单（可选但推荐，供产物守卫断言）：
+6. 生成本次构建的模块清单（**部署前置必需**：`deploy-vendor.cjs` 会把它写成产物侧
+   `local-player-build.json`，产物守卫用它判断本地 store / 适配层组件是否真的进了包）：
 
    ```
    node scripts/gen-manifest.cjs <checkoutRoot>
    ```
 
-   输出默认写到 `scripts/generated-modules.json`；也可传第二个参数指定输出路径。当前 0.8.2 基线约 670 个模块，其中 `src/stellaflix/local/localVisualizerAssetStore.ts` 必须在列。
+   输出默认写到 `scripts/generated-modules.json`；也可传第二个参数指定输出路径。当前 0.8.2 基线约 670 个模块，其中 `src/stellaflix/local/localVisualizerAssetStore.ts` 必须在列。该文件是中间物，已进 `.gitignore`，由部署现场生成。
 
 7. 部署到仓库（会清空并重建 `public/vendor/folia/assets`，部署前请先备份现产物）：
 
    ```
-   node scripts/deploy-vendor.cjs
+   node scripts/deploy-vendor.cjs --upstream <checkoutRoot>
    ```
 
-   该脚本用上游版本号写两份出处记录（`MINERADIO-UPSTREAM.json` / `STELLAFLIX-UPSTREAM.json`）与 `local-player-build.json`，入口 `stellaflix.html` 部署后改名 `index.html`。路径全部可参数化：`--repo` / `--vendor` / `--dist` / `--upstream` / `--manifest` / `--entry` / `--retrieved-from`；加 `--dry-run` 只打印计划不写盘。
+   该脚本用上游版本号与 `--reference`（缺省 `v<version>`）写两份出处记录
+   （`MINERADIO-UPSTREAM.json` / `STELLAFLIX-UPSTREAM.json`，含 `license: AGPL-3.0` 与
+   `referenceRevision`）与构建清单，入口 `stellaflix.html` 部署后改名 `index.html`。
+   `--upstream` 用于读上游 `package.json` 版本号与 `LICENSE`/`THIRD-PARTY-LICENSES.txt`；不传则不猜本机路径，
+   版本记为 `unknown`、跳过许可文件覆盖。其余路径可参数化：`--repo` / `--vendor` / `--dist` /
+   `--manifest` / `--entry` / `--retrieved-from` / `--reference`；加 `--dry-run` 只打印计划不写盘。
+   未生成 manifest 时部署不报错退出，只跳过 `local-player-build.json`（但守卫会因此钉不住模块覆盖）。
 
 ## 许可与出处
 
-上游 Folia 采用 **GNU Affero General Public License v3.0（AGPL-3.0）**，见上游 `LICENSE`。本目录内的 stellaflix 适配层为在该许可证下的对应源码，随产物一并分发，同样适用 AGPL-3.0。
+上游 Folia 采用 **GNU Affero General Public License v3.0（AGPL-3.0）**，本目录 `LICENSE` 即该许可全文（复制自上游 0.8.2）。本目录内的 stellaflix 适配层为在该许可证下的对应源码，随产物一并分发，同样适用 AGPL-3.0。
 
 - 上游项目：Folia — https://github.com/chthollyphile/folia-major
-- 上游版本：0.8.2（chthollyphile/folia-major 官方源码）
-- 本机源码来源：用户提供的源码目录 `C:/Users/Administrator/Desktop/folia-major-0.8.2`
+- 上游版本：0.8.2（chthollyphile/folia-major 官方源码；发布标签 `v0.8.2`，commit `2ac1f6262d2f9f342217ea7a0b3df5bf63c9f72b`）
+- 上游源码来源：用户提供的源码目录（无 VCS 元数据；部署时经 `--upstream <dir>` 指定，缺省不猜路径）
 - 适配层：Stellaflix 本地播放器面（`src/stellaflix/**`），构建产物用于 `/vendor/folia/index.html?host=stellaflix&surface=local-player-v3`
 
-产物侧出处以 `public/vendor/folia/MINERADIO-UPSTREAM.json` 与 `public/vendor/folia/STELLAFLIX-UPSTREAM.json` 为准（由 `deploy-vendor.cjs` 写入）。
+产物侧出处以 `public/vendor/folia/MINERADIO-UPSTREAM.json` 与 `public/vendor/folia/STELLAFLIX-UPSTREAM.json` 为准（由 `deploy-vendor.cjs` 写入，含 `version` / `license` / `referenceRevision`）。注意：本机这份上游快照没有 `.git`，出处记录里的 `referenceRevision` 默认写版本发布标签（如 `v0.8.2`）；若构建实际对应的提交已知，部署时用 `--reference <commit>` 显式钉住。

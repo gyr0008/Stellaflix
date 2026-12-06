@@ -78,13 +78,13 @@ stored. The record above is kept for provenance and license attribution only.
 
 ## Folia 本地播放器界面（public/vendor/folia）
 
-- Upstream: Folia 0.7.16 — https://github.com/chthollyphile/folia-major
-- Reference revision: `d824c0b854e54d5411cb072092999823e9bd7071` (retrieved 2026-10-10; see `public/vendor/folia/MINERADIO-UPSTREAM.json`)
+- Upstream: Folia 0.8.2 — https://github.com/chthollyphile/folia-major
+- Reference revision: 发布标签 `v0.8.2`（commit `2ac1f6262d2f9f342217ea7a0b3df5bf63c9f72b`）；产物侧出处见 `public/vendor/folia/STELLAFLIX-UPSTREAM.json`（含 `version` / `license` / `referenceRevision`，由 `vendor-src/stellaflix-folia/scripts/deploy-vendor.cjs` 写入）
 - Declared license: `AGPL-3.0`
-- Port date: 2026-10-26
-- 中间母体: Mineradio 2.5.1 `public/vendor/folia/**`（其本地适配层源码在其 `vendor-src/folia/src/mineradio/`，随发版批次另包提供，不进安装包）
-- 本仓改动性质: 仅字符串字面量品牌改名 57 处（`mineradio`→`stellaflix` / `Mineradio`→`Stellaflix`，范围 = `index.html` + `assets/main-WF4G2cf5.js` + `assets/LocalPosterWall-Bo1kDepq.js`）。未重构建、未改文件名、未改逻辑字节。
-- 豁免未改: `local-player-build.json`（49 处，真实源码路径，改了即伪造出处）、`MINERADIO-UPSTREAM.json`、`LICENSE`、`THIRD-PARTY-LICENSES.txt`
-- 宿主桥接: `public/js/modules/12-folia/*`（协议见 Mineradio `docs/FOLIA_BRIDGE.md`，通道名改为 `stellaflix-folia`）
+- 本批适配层位置: `vendor-src/stellaflix-folia/`（`src/stellaflix/**` + `vite.stellaflix.config.ts` + `scripts/` + `LICENSE`），构建配方与部署口径见该目录 `README.md`
+- 历史: 0.7.16 / `d824c0b854e54d5411cb072092999823e9bd7071`（备份 `_backup-0.7.16/public-vendor-folia/`）→ 0.7.28 / `a44758bbc02929225ca7304b5a4c4580d7b4e87b`（Mineradio 2.5.1 中间母体，2026-11-14）→ 0.8.2（2026-12-06 以官方源码完整重建嵌入面）
+- 桥接协议未变: 宿主 `public/js/modules/12-folia/*` 与产物之间的 `stellaflix-folia` v1 通道、request/response/event 三态信封、方法集与事件集保持；0.8.2 批次只按上游源码重建对等端与本地表面，不改协议。
+- 黑屏根因与修复: 旧产物 CSS 缺 `.lattice-field` / `.lattice-world` / `.lattice-poster` 基础布局规则，海报卡全为 `position:static` 竖向堆叠，世界容器被撑到十几万像素高，相机停在空白区表现为整屏纯黑。修复为换回与 JS 匹配的完整 0.8.2 产物包（本地海报墙改有限网格，不再依赖无限 lattice 周期平铺），并加产物完整性回归：`tests/folia-static-surface.test.js` 扫描 `public/vendor/folia/assets/*.css` 断言上述三条 lattice 选择器存在。
+- 出处口径: `STELLAFLIX-UPSTREAM.json` 为主出处记录（版本/许可/referenceRevision），`MINERADIO-UPSTREAM.json` 保留为 Mineradio 中间母体的历史记录；守卫测试改读前者，品牌改名豁免清单两份都含。
 
-Folia 部分保持 AGPL-3.0，不重新标记为本仓许可；AGPL 对应源码以另包形式随同批次分发。除上述品牌字面量外，产物字节未重构建，上游许可全文见 `public/vendor/folia/LICENSE` 与 `public/vendor/folia/THIRD-PARTY-LICENSES.txt`。
+Folia 部分保持 AGPL-3.0，不重新标记为本仓许可；AGPL 对应源码以 `vendor-src/stellaflix-folia/` 形式随同批次分发。上游许可全文见 `vendor-src/stellaflix-folia/LICENSE` 与 `public/vendor/folia/LICENSE` / `public/vendor/folia/THIRD-PARTY-LICENSES.txt`。
