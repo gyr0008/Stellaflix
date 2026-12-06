@@ -28,6 +28,12 @@
  *     跨 host 跳转剥离 Authorization / X-Emby-* / token 等敏感头，同源跳转保留。
  *   - Emby itemId/base 改用 URL 解析，GUID 形 id 不再被 `\w` 正则裁断。
  *
+ * Batch E2（余烬清理）：
+ *   - 重定向 Location 仅允许 http:/https: scheme，file:/ftp:/gopher: 等一律拒绝；
+ *   - 敏感头清单扩充 sign/signature/x-signature/x-amz- 前缀/x-alist-token/x-alipan-token；
+ *   - 响应体累积加上限 network.maxResponseBytes（默认 2 MiB），超限 req.destroy + reject；
+ *   - 明确不做内网/回环目标拦截（NAS、本地 Jellyfin/Emby 场景依赖私网地址）。
+ *
  * 现状说明（Batch 6 处置结论）：截至本批，四个适配器在渲染层仍无调用方；
  * 保留为可复用能力层，但已在 ipc-video.js 按 video-config.protocols.*.enabled
  * 接入禁用门禁（未配置时默认放行）。若后续确认永久不用，可按仓库归档惯例下线。
@@ -49,7 +55,16 @@ const SENSITIVE_HEADERS = new Set([
   'authorization', 'proxy-authorization', 'cookie',
   'x-emby-authorization', 'x-emby-token', 'token', 'api_key', 'apikey', 'x-api-key',
   'api-key', 'x-auth-token', 'x-access-token',
+  // E2：签名 / 网盘会话凭据族（alist/alipan token、AWS 签名头）
+  'sign', 'signature', 'x-signature',
+  'x-alist-token', 'x-alipan-token',
 ]);
+
+/** x-amz-* 为前缀匹配（AWS 签名与会话凭据，如 x-amz-security-token/x-amz-date/x-amz-content-sha256），其余按精确名。 */
+function isSensitiveHeader(name) {
+  const k = String(name == null ? '' : name).toLowerCase();
+  return SENSITIVE_HEADERS.has(k) || k.indexOf('x-amz-') === 0;
+}
 
 /** 默认跳转上限：既防无限递归，也限制慢速放大攻击面。 */
 const DEFAULT_MAX_REDIRECTS = 5;
@@ -58,6 +73,15 @@ const DEFAULT_MAX_REDIRECTS = 5;
 function resolveMaxRedirects(cfgValue) {
   const n = Number(cfgValue);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_MAX_REDIRECTS;
+}
+
+/** 默认响应体上限 2 MiB：防超大响应把主进程内存打爆（慢速/放大攻击面）。 */
+const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+/** 规范化响应体上限：仅接受正有限数字，非法值回退默认（与 maxRedirects 同风格）。 */
+function resolveMaxResponseBytes(cfgValue) {
+  const n = Number(cfgValue);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_MAX_RESPONSE_BYTES;
 }
 
 function isSameOrigin(a, b) {
@@ -89,12 +113,18 @@ function httpRequest(url, opts) {
           if (typeof res.destroy === 'function') res.destroy();
           return reject(new Error('invalid redirect location'));
         }
+        // E2：仅允许 http/https 跳转——file:/ftp:/gopher: 等一律拒绝，错误信息不得含原始 URL
+        const nextProto = new URL(next).protocol;
+        if (nextProto !== 'http:' && nextProto !== 'https:') {
+          if (typeof res.destroy === 'function') res.destroy();
+          return reject(new Error('unsupported redirect scheme'));
+        }
         const nextOpts = Object.assign({}, opts, { _redirects: redirects + 1 });
         // 仅在跨 host 跳转时剥敏感头；同源跳转保留鉴权（如 Emby 站内重定向）
         if (!isSameOrigin(url, next)) {
           const kept = {};
           for (const k of Object.keys(nextOpts.headers || {})) {
-            if (!SENSITIVE_HEADERS.has(k.toLowerCase())) kept[k] = nextOpts.headers[k];
+            if (!isSensitiveHeader(k)) kept[k] = nextOpts.headers[k];
           }
           nextOpts.headers = kept;
           // 正文不得随跨 host 跳转外泄：301/302/303 降级为 GET 并丢弃 body；
@@ -107,9 +137,25 @@ function httpRequest(url, opts) {
         return httpRequest(next, nextOpts).then(resolve, reject);
       }
       let data = '';
+      // E2：响应体累积加上限（默认 2 MiB，可配 network.maxResponseBytes）；超限即断连拒绝。
+      // 计数按解码后字符长度近似（utf8 多字节会低估），上限是内存护栏而非精确字节审计。
+      const maxResponseBytes = resolveMaxResponseBytes(_config?.network?.maxResponseBytes);
+      let receivedBytes = 0;
+      let aborted = false;
       res.setEncoding('utf8');
-      res.on('data', d => data += d);
-      res.on('end', () => resolve({ status: res.statusCode, body: data, headers: res.headers }));
+      res.on('data', d => {
+        receivedBytes += d.length;
+        if (receivedBytes > maxResponseBytes) {
+          aborted = true;
+          if (typeof req.destroy === 'function') req.destroy();
+          return reject(new Error('http response too large'));
+        }
+        data += d;
+      });
+      res.on('end', () => {
+        if (aborted) return;
+        resolve({ status: res.statusCode, body: data, headers: res.headers });
+      });
     });
     req.on('error', reject);
     req.setTimeout(_config?.network?.timeout || 30000, () => req.destroy(new Error('http timeout')));

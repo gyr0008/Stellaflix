@@ -23,6 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const qbtCred = require('./qbt-credential'); // D3 适配层：凭据落盘 + WebUI 会话（纯编排留在本文件）
+const jobObject = require('./win32-job-object'); // Job Object 兜底回收（宿主死亡时连带清理 qBittorrent 树）
 
 let _config = null;
 let _proc = null;
@@ -113,6 +114,17 @@ function start() {
     });
     _proc.on('error', reject);
     _proc.on('exit', code => { _log('qbt exit', code); _proc = null; });
+    // Job Object 兜底：spawn 成功即纳入托管；失败只告警，不阻断启动与就绪轮询
+    if (_proc.pid) {
+      // 守卫（E2）：宿主环境裁剪/测试桩可能不含 assign，裸调会 TypeError 拖垮 start()
+      if (typeof jobObject.assign === 'function') {
+        jobObject.assign(_proc.pid).then((r) => {
+          if (!r.ok) _log('job assign failed pid=' + _proc.pid, r.error || r.unsupported);
+        }).catch((e) => _log('job assign error pid=' + _proc.pid, e.message));
+      } else {
+        _log('job object unavailable pid=' + _proc.pid);
+      }
+    }
     // 等 Web API 就绪；就绪后确保凭据，改密/落盘失败立即 reject（经 qbt-add 的 IPC {ok:false,error} 通道上浮，不再静默变砖）
     const deadline = Date.now() + 30000;
     const poll = async () => {

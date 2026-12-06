@@ -88,6 +88,8 @@ function init(appPaths) {
       maxRetries: raw.network?.maxRetries || 3,
       // 协议适配层 3xx 跳转上限（防无限递归/放大攻击面）
       maxRedirects: raw.network?.maxRedirects || 5,
+      // 协议适配层响应体累积上限（默认 2 MiB，超限 destroy + reject）
+      maxResponseBytes: raw.network?.maxResponseBytes || 2 * 1024 * 1024,
       enableProxy: raw.network?.enableProxy === true,
       proxyUrl: raw.network?.proxyUrl || '',
     },
