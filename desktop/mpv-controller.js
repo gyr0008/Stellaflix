@@ -323,6 +323,8 @@ function destroyPlayer(id) {
     h._pending.clear();
     if (!proc || proc.exitCode !== null) {
       try { fs.unlinkSync(h.pipePath); } catch (_) {}
+      // E3：进程已退出/缺失分支同样回收 overlay 子窗，避免 alwaysOnTop 未 parent 子窗残留
+      _teardownOverlay(h);
       _handles.delete(id);
       return true;
     }
@@ -333,6 +335,8 @@ function destroyPlayer(id) {
       await _waitForExit(proc, 800);
     }
     try { fs.unlinkSync(h.pipePath); } catch (_) {}
+    // E3：正常/兜底强杀路径统一回收 overlay 子窗（与 _cleanupHandle 对齐）
+    _teardownOverlay(h);
     _handles.delete(id);
     return true;
   })();
@@ -486,13 +490,25 @@ function _onProcessExit(id, code) {
   _cleanupHandle(id);
 }
 
+/**
+ * E3：幂等销毁 overlay 子窗并清空引用。
+ * 所有回收路径（destroyPlayer / destroyAllPlayers / _cleanupHandle / destroyOverlay / shutdown）统一复用，
+ * 避免某条路径漏销毁导致 alwaysOnTop 未 parent 子窗残留屏幕；句柄删除后渲染层也将永远无法经
+ * destroyOverlay 触达该窗（泄漏 + 无法清理）。重复调用安全：overlayWin 已置 null 时直接 no-op。
+ */
+function _teardownOverlay(h) {
+  if (h && h.overlayWin) {
+    try { h.overlayWin.destroy(); } catch (_) {}
+    h.overlayWin = null;
+  }
+}
+
 function _cleanupHandle(id) {
   const h = _handles.get(id);
   if (!h) return;
   if (h.socket) { try { h.socket.destroy(); } catch (e) {} }
-  // I2：进程退出销毁 overlay 子窗（alwaysOnTop 未 parent，否则残留于屏幕之上）并清空引用；
-  // 若不销毁，句柄随之被下方 delete 丢弃，渲染层 destroyOverlay 将永远触不到该窗（泄漏 + 无法清理）。
-  if (h.overlayWin) { try { h.overlayWin.destroy(); } catch (e) {} h.overlayWin = null; }
+  // I2/E3：进程退出回收 overlay 子窗并清空引用（详见 _teardownOverlay）
+  _teardownOverlay(h);
   try { fs.unlinkSync(h.pipePath); } catch (e) {}
   _handles.delete(id);
 }
@@ -543,7 +559,8 @@ function createOverlay(opts) {
 function destroyOverlay(playerId) {
   const h = _handles.get(playerId);
   if (!h) return Promise.resolve(false);
-  if (h.overlayWin) { try { h.overlayWin.destroy(); } catch (e) {} }
+  // E3：统一走幂等 helper，销毁后一并清空引用（原实现只 destroy 不置 null）
+  _teardownOverlay(h);
   return destroyPlayer(playerId);
 }
 
@@ -561,9 +578,8 @@ async function shutdown() {
       _killProcessTree(h.proc);
       await _waitForExit(h.proc, 400);
     }
-    // Batch 7：退出路径同样必须销毁 overlay（对齐 _cleanupHandle），
-    // 否则 alwaysOnTop 未 parent 子窗残留屏幕，且句柄被丢弃后渲染层再也无法经 destroyOverlay 清理。
-    if (h.overlayWin) { try { h.overlayWin.destroy(); } catch (_) {} h.overlayWin = null; }
+    // Batch 7/E3：退出路径回收 overlay 子窗（统一复用幂等 helper，行为不变）
+    _teardownOverlay(h);
     try { fs.unlinkSync(h.pipePath); } catch (_) {}
     _handles.delete(id);
   }));
