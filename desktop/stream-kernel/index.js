@@ -36,6 +36,10 @@
  * 遗留（登记，不在本批修）：dataDir 未配置时默认临时目录，应由 B3 改为 appData；
  * ensureDataDirs 抛出的 Error 文本含绝对路径（当前不写日志），B2 桥接层必须
  * 归一后再展示给 UI；stats/v1 的 live.* 子字段仅按实测样本映射，未逐项真机验证。
+ *
+ * B4：解析命中后按 desktop/stream-kernel/rqbit-dist.json 做 SHA256 轻校验，
+ * 校验失败报 RQBIT_CHECKSUM_MISMATCH（固定码，不静默）；可用
+ * streamKernel.skipIntegrityCheck=true 显式跳过（自用构建场景）。
  */
 
 const { spawn, spawnSync } = require('child_process');
@@ -47,6 +51,14 @@ const crypto = require('crypto');
 
 const createRqbitClient = require('./rqbit-client').createRqbitClient;
 const requiredJobObject = require('../win32-job-object');
+
+// B4：分发清单校验器。require 放 try 中且只在拿到函数时启用——vm 沙盒测试可能
+// 注入空模块，此时保持既有「仅存在性解析」语义，不因新依赖缺失而抛错。
+let verifyRqbitCandidate = null;
+try {
+  const dist = require('./dist-manifest');
+  if (dist && typeof dist.verifyRqbitCandidate === 'function') verifyRqbitCandidate = dist.verifyRqbitCandidate;
+} catch (_) { verifyRqbitCandidate = null; }
 
 const KERNEL_DEFAULTS = Object.freeze({
   authUser: 'stellaflix-stream',
@@ -68,6 +80,8 @@ function normalizeKernelCfg(cfg) {
   const sk = Object.assign({}, nested, raw);
   return {
     executable: sk.executable || sk.exePath || '',
+    // B4：显式跳过 SHA256 轻校验（自用构建场景）；默认校验，失败不静默
+    skipIntegrityCheck: sk.skipIntegrityCheck === true,
     // 遗留：默认临时目录仅为无配置时的兜底，正式由 B3 改为 appData 下的固定目录
     dataDir: sk.dataDir || path.join(os.tmpdir(), 'Stellaflix', 'stream-kernel'),
     port: Number.isFinite(Number(sk.port)) ? Number(sk.port) : 0,
@@ -131,18 +145,69 @@ function resolveRqbitExecutable(cfg) {
   return diag.found;
 }
 
-/** 可诊断版本：返回命中路径、候选列表与错误说明（不含凭据）。 */
+/** B4：读取随包分发清单；缺失/损坏返回 null（调用方保持既有存在性解析语义）。 */
+function loadRqbitDistManifest() {
+  try {
+    const dist = require('./dist-manifest');
+    if (dist && typeof dist.readManifest === 'function') return dist.readManifest();
+  } catch (_) { /* vm 沙盒注入空模块等场景 */ }
+  return null;
+}
+
+/**
+ * 可诊断版本：返回命中路径、候选列表与错误说明（不含凭据）。
+ * B4 起，命中候选还要通过 rqbit-dist.json 的 SHA256 轻校验；校验失败不算命中，
+ * 错误码固定为 RQBIT_CHECKSUM_MISMATCH（不静默改用下一个候选）。
+ */
 function diagnoseRqbitExecutable(cfg) {
+  const sk = normalizeKernelCfg(cfg);
   const candidates = collectRqbitCandidates(cfg);
-  const found = candidates.find(safeExists) || null;
+  const manifest = (!sk.skipIntegrityCheck && verifyRqbitCandidate) ? loadRqbitDistManifest() : null;
+  let found = null;
+  const rejected = [];
+  for (const c of candidates) {
+    if (!safeExists(c)) continue;
+    if (!manifest) {
+      if (!found) found = c;
+      continue;
+    }
+    let r;
+    try {
+      r = verifyRqbitCandidate(c, manifest, {
+        readFileSync: fs.readFileSync,
+        createHash: crypto.createHash,
+      });
+    } catch (_) {
+      r = { ok: false, code: 'RQBIT_CHECKSUM_MISMATCH', message: 'integrity-check-error' };
+    }
+    if (r && r.ok) {
+      if (!found) found = c;
+    } else {
+      rejected.push({
+        path: c,
+        code: (r && r.code) || 'RQBIT_CHECKSUM_MISMATCH',
+        expected: manifest.sha256,
+        actual: r && r.actual,
+      });
+    }
+  }
+  const error = found ? null : (rejected.length ? 'RQBIT_CHECKSUM_MISMATCH' : 'RQBIT_NOT_FOUND');
+  const hint = found
+    ? ''
+    : (rejected.length
+      ? '检测到 rqbit.exe 但 SHA256 与 desktop/stream-kernel/rqbit-dist.json 不一致'
+        + '（可能被篡改/损坏或放错版本）：' + rejected.map((x) => x.path).join(' | ')
+        + '。请改用官方 v' + (manifest.version || '') + ' 二进制；'
+        + '确认自用构建可用 streamKernel.skipIntegrityCheck=true 跳过。'
+      : '请把 rqbit.exe 放到 _up_/resources/rqbit/（或配置 streamKernel.executable 指定绝对路径），'
+        + '随包分发需并入 extraResources；内核不会静默回落到 qBt。');
   return {
     found,
     candidates,
-    error: found ? null : 'RQBIT_NOT_FOUND',
-    hint: found
-      ? ''
-      : '请把 rqbit.exe 放到 _up_/resources/rqbit/（或配置 streamKernel.executable 指定绝对路径），'
-        + '随包分发需并入 extraResources；内核不会静默回落到 qBt。',
+    error,
+    hint,
+    rejected: rejected.length ? rejected : undefined,
+    integrityChecked: !!manifest,
   };
 }
 
@@ -360,7 +425,11 @@ function createStreamKernel(cfg) {
   async function doStart() {
     const diag = diagnoseRqbitExecutable(sk);
     if (!diag.found) {
-      const e = new Error(diag.error + '（候选：' + diag.candidates.join(' | ') + '）');
+      // 固定错误码 + 候选/校验失败明细；不含凭据与随机口令
+      const detail = diag.rejected && diag.rejected.length
+        ? '（校验失败：' + diag.rejected.map((r) => r.code + '@' + r.path).join(' | ') + '）'
+        : '（候选：' + diag.candidates.join(' | ') + '）';
+      const e = new Error(diag.error + detail);
       e.detail = diag;
       throw e;
     }

@@ -17,6 +17,7 @@ Stellaflix 使用了以下第三方项目或服务。各项目版权归其原作
 - FSRCNNX_x2_16-0-4-1.glsl (GPL-3.0) — vendored at `public/vendor/sr/glsl/FSRCNNX_x2_16-0-4-1.glsl`, same source/release/license as the 8-0-4-1 variant above; used by SR tier 2 (luma chain).
 - Deband.glsl (self-written, Stellaflix original) — vendored at `public/vendor/sr/glsl/Deband.glsl`. A custom luma-chain debanding pass (`//!HOOK LUMA` + `//!BIND HOOKED`) authored for Stellaflix SR tier 2; not derived from a third-party project.
 - Folia 0.7.16 (AGPL-3.0) — local playback player interface vendored at `public/vendor/folia/`, from [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major) commit `d824c0b854e54d5411cb072092999823e9bd7071`; upstream license texts ship in the same directory (`LICENSE`, `THIRD-PARTY-LICENSES.txt`).
+- rqbit 9.1.0 (Apache-2.0) — BT 流式内核 sidecar，官方 Windows x64 release 二进制随包分发于 `resources/rqbit/rqbit.exe`（开发期投放 `_up_/resources/rqbit/`），来源 [ikatson/rqbit](https://github.com/ikatson/rqbit) release `v9.1.0`；许可证全文见 `licenses/rqbit/LICENSE.Apache-2.0.txt`，校验清单见 `desktop/stream-kernel/rqbit-dist.json`。
 
 ## Community Contributions
 

@@ -23,6 +23,18 @@
       "output": "dist",
       "buildResources": "build"
     },
+    "extraResources": [
+      {
+        "from": "_up_/resources/rqbit",
+        "to": "resources/rqbit",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "licenses/rqbit",
+        "to": "resources/licenses/rqbit",
+        "filter": ["**/*"]
+      }
+    ],
     "afterPack": "build/after-pack.js",
     "toolsets": {
       "winCodeSign": "1.1.0"
