@@ -33,7 +33,7 @@
 | Batch | 内容 | 状态 |
 |---|---|---|
 | B1 | `desktop/stream-kernel/`（rqbit 托管 + 客户端 + btih）+ 单测 | ✅ 完成（9723ef7 + 返修 0ddfc24，38 例） |
-| B2 | 最小可播闭环：IPC/preload 桥接（stream-kernel 操作，sender 校验）+ `stream-store`（btih 索引/LRU/目录布局）+ huilian-player-bar 用 `streamUrl` 起播 + mpv streaming profile（缓存预读/stall 超时/回落 qBt）；单测；真机公网 swarm 复测（阻断则如实登记） | ⬜ 下一批 |
+| B2 | 最小可播闭环：IPC/preload 桥接（stream-kernel 操作，sender 校验）+ `stream-store`（btih 索引/LRU/目录布局）+ huilian-player-bar 用 `streamUrl` 起播 + mpv streaming profile（缓存预读/stall 超时/回落 qBt）；单测；真机公网 swarm 复测（阻断则如实登记） | ✅ 完成（ec409f6 + 返修提交，新增约 60 例；真机公网 add→metadata→Range 206 PASS，本机无 mpv 未起播） |
 | B3 | 灰度与设置：`mode=off/gray/on` 生效、设置 UI、失败回落与诊断面板、不做种契约落实（播毕/删除调用 remove） | ⬜ |
 | B4 | 打包分发：rqbit.exe 进 `extraResources`、未签名 exe 的 SmartScreen/杀软评估、体积与 Apache-2.0 文本随附、来源与校验值文档 | ⬜ |
 | B5 | 真机整链路验收：对照 POC 判据逐项签字（首帧、连播、seek、去重占盘、无残留、4K 高码率） | ⬜ |
@@ -52,4 +52,4 @@
 | A1 | 已完成 | 39bdf64 + 24db240 | reviewer 无 P1；P2 集数误判已修 |
 | B1 | 已完成 | 9723ef7 + 0ddfc24 | reviewer 无 P1；P2 竞态/合规留档已修 |
 | A2 | 已完成 | ed1ff39 + 返修提交 | reviewer 无 P1；P2×3 已闭环（服务改走 probeFast 真快探 / 相对路径按项目根解析 / 二进制携带 defer→A3）；顺手补输入 trim 与 '-' 注入拦截、缓存 500 条上限 |
-| B2 | 待执行 | | |
+| B2 | 已完成 | ec409f6 + 返修提交 | reviewer 无 P1；P2×4 已闭环：凭据不下发渲染层（getUrl 脱敏 + 主进程注入 Authorization，argv/meta/listPlayers 均无 userinfo）、LRU 在用锁与删失败自愈、汇联页↔stream.list/getUrl 真实接线、kernel 注释口径修正；全量 382/382+新增用例 |

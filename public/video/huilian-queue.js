@@ -121,6 +121,12 @@
       row.pct = Math.round(progress * 100);
       row.dlspeed = t.dlspeed;
       row.upspeed = t.upspeed;
+      // B2 流式任务附加字段：仅当调用方（汇联页合成行）显式携带才输出，
+      // qBt 既有行不新增键，保持原契约形状不变。
+      if (t.source !== undefined) row.source = t.source;
+      if (t.taskId !== undefined && t.taskId !== null) row.taskId = String(t.taskId);
+      if (typeof t.sizeBytes === 'number') row.sizeBytes = t.sizeBytes;
+      if (Array.isArray(t.selected)) row.selected = t.selected.slice();
       rows.push(row);
     }
     return rows;

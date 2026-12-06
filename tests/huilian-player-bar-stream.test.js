@@ -17,6 +17,7 @@ const assert = require('node:assert');
 const { loadPage, fire } = require('./helpers/huilian-harness');
 
 const MAGNET = 'magnet:?xt=urn:btih:43519d14444904f6015e1a0d92018068fb0a49fa&tr=https%3A%2F%2Fa%2Fannounce';
+const BTIH = '43519d14444904f6015e1a0d92018068fb0a49fa';
 const STREAM_URL = 'http://127.0.0.1:34521/torrents/task-1/stream/0';
 const RECT = { x: 20, y: 240, width: 640, height: 360 };
 
@@ -138,4 +139,64 @@ test('B2-bar：流式源沿用既有竞态守卫——在途 overlay 遇 unmount
   await flush();
   assert.deepStrictEqual(t.calls.destroyOverlay, ['mpv-late'], '过期流式 overlay 落地后必须销毁');
   assert.strictEqual(t.host.querySelectorAll('.huilian-bar').length, 0, '过期响应不得在新页渲染控件条');
+});
+
+test('B2-bar：stream_btih 经 bridge.stream.getUrl 解析无凭据 URL 起播（真实调用链）', async () => {
+  let called = null;
+  const t = setup([
+    { name: 's.mkv', progress: 0.9, size: 1048576, stream_btih: BTIH, stream_index: 2 },
+  ]);
+  t.bridge.stream = {
+    getUrl: (btih, idx) => {
+      called = [btih, idx];
+      return Promise.resolve({
+        ok: true,
+        data: { btih: BTIH, taskId: 'task-1', fileIndex: 2, url: 'http://127.0.0.1:34521/torrents/task-1/stream/2' },
+      });
+    },
+  };
+  await playFile(t);
+  assert.deepStrictEqual(called, [BTIH, 2]);
+  assert.deepStrictEqual(norm(t.calls.createOverlay[0]), {
+    url: 'http://127.0.0.1:34521/torrents/task-1/stream/2',
+    title: 's.mkv',
+    profile: 'stream',
+    streamTaskId: 'task-1',
+    streamBtih: BTIH,
+    x: RECT.x, y: RECT.y, width: RECT.width, height: RECT.height,
+  });
+  assert.strictEqual(t.calls.createOverlay[0].streamTaskId, 'task-1', 'taskId 供主进程注入认证头');
+});
+
+test('B2-bar：getUrl 失败上浮错误且不创建 overlay', async () => {
+  const t = setup([
+    { name: 's.mkv', progress: 0.9, size: 1048576, stream_btih: BTIH },
+  ]);
+  t.bridge.stream = { getUrl: () => Promise.resolve({ ok: false, error: 'STREAM_STALLED' }) };
+  await playFile(t);
+  assert.strictEqual(t.calls.createOverlay.length, 0);
+  assert.ok(t.doc.querySelector('.huilian-error').textContent.indexOf('获取流式地址失败') >= 0);
+});
+
+test('B2-bar：getUrl 在途遇 unmount/重挂即丢弃——不创建、不报错、不画进新页', async () => {
+  const t = setup([
+    { name: 's.mkv', progress: 0.9, size: 1048576, stream_btih: BTIH },
+  ]);
+  let resolveGet = null;
+  t.bridge.stream = { getUrl: () => new Promise((res) => { resolveGet = res; }) };
+  t.doc.querySelector('#huilian-input').value = MAGNET;
+  fire(t.doc.querySelector('#huilian-add'), 'click');
+  await flush();
+  await Promise.all(t.timers.filter((x) => x.delay === 2000).map((x) => x.fn()));
+  await flush();
+  fire(t.doc.querySelector('.huilian-task[data-hash="HASH1"]'), 'click');
+  await flush();
+  fire(t.doc.querySelector('.huilian-file[data-index="0"]'), 'click');
+  await flush();
+  t.page.unmount();
+  t.page.mount(t.host);
+  resolveGet({ ok: true, data: { url: STREAM_URL, taskId: 'task-1' } });
+  await flush();
+  assert.strictEqual(t.calls.createOverlay.length, 0, '过期 getSource 响应不得创建 overlay');
+  assert.strictEqual(t.host.querySelectorAll('.huilian-bar').length, 0);
 });

@@ -63,6 +63,7 @@ const player = {
   seek: (id, sec) => ipcRenderer.invoke(CHANNELS.mpvSeek, { id, sec }),
   stopAndClean: (id) => ipcRenderer.invoke(CHANNELS.mpvStopClean, id),
   list: () => ipcRenderer.invoke(CHANNELS.mpvList),
+  // B2：opts 可携带 streamTaskId / streamBtih；主进程据此补 Authorization 头（凭据不下发）
   createOverlay: (opts) => ipcRenderer.invoke('stellaflix-video:mpv-overlay-create', opts || {}),
   destroyOverlay: (playerId) => ipcRenderer.invoke('stellaflix-video:mpv-overlay-destroy', playerId),
   // D1：同步 overlay 到视频容器矩形；rect 为 getBoundingClientRect（CSS px）
@@ -98,6 +99,10 @@ const ffmpeg = {
 
 // stream-kernel 白名单：仅暴露 B2 四条操作（添加 magnet / 任务列表 / 删除 / 取流 URL）。
 // 主进程侧同名 handler 一律走 handle() 的发送方校验；错误为固定码，不含内部路径。
+// 凭据口径：getUrl 只返回**无凭据** URL（rqbit Basic Auth userinfo 已剥离）；
+// 起播时把 taskId/btih 一并传给 player.createOverlay（opts.streamTaskId/streamBtih），
+// 由主进程在 mpv-overlay-create 内解析 Authorization 头注入 --http-header-fields——
+// 渲染层任何通道都拿不到可用凭据。addMagnet 仅接受 magnet:/http(s):// 源。
 // 说明：不做灰度三态/设置/诊断面板（B3），不暴露 kernel 进程细节与凭据。
 const stream = {
   addMagnet: (magnet, opts) => ipcRenderer.invoke(

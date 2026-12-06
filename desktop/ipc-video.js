@@ -137,6 +137,9 @@ const STREAM_STALL_POLL_MS = 1000;
 // 流式目标文件扩展名（多文件种子默认选第一个视频文件；单文件种子全选）
 const STREAM_VIDEO_EXTS = new Set(['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm2ts', 'mpg', 'mpeg', 'm4v']);
 
+// addMagnet 源 scheme 白名单：magnet / http(s)，拒绝本地路径与其它协议
+const STREAM_SOURCE_RE = /^(?:magnet:|https?:\/\/)/i;
+
 // 允许透传的 rqbit-client 固定错误串（不含任何路径/凭据）
 const STREAM_KNOWN_KERNEL_ERRORS = new Set([
   'RQBIT_TIMEOUT', 'RQBIT_CONNECT_REFUSED', 'RQBIT_REQUEST_FAILED',
@@ -187,6 +190,20 @@ async function resolveStreamFileIndex(client, entry, requested) {
   const r = await client.info(entry.taskId);
   if (r && r.ok) return pickStreamFileIndex(r.data && r.data.files, -1);
   return 0;
+}
+
+/**
+ * 任务存在性快速对账：list 有该 id 即真；list 不可用时退回 info。
+ * 用于 url/delete 在等待/破坏性操作前先识别陈旧 taskId（避免走完 90s stall）。
+ */
+async function streamTaskExists(client, taskId) {
+  if (!client) return false;
+  const lr = await client.list();
+  if (lr && lr.ok && Array.isArray(lr.data)) {
+    return lr.data.some((t) => String((t && t.id) === undefined ? '' : t.id) === String(taskId));
+  }
+  const ir = await client.info(taskId);
+  return !!(ir && ir.ok);
 }
 
 function streamTotalBytes(files) {
@@ -335,12 +352,41 @@ function initIpc(options) {
     try { const r = await mpvCtrl.stopAndClean(id); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
+
   handle('stellaflix-video:mpv-list', async () => {
     return { ok: true, data: mpvCtrl.listPlayers() };
   });
   handle('stellaflix-video:mpv-overlay-create', async (opts2) => {
-    try { const r = await mpvCtrl.createOverlay(opts2); return r; }
-    catch (err) { return { ok: false, error: err.message }; }
+    try {
+      const o = Object.assign({}, opts2 || {});
+      // B2 凭据收紧：渲染层只传 streamTaskId/streamBtih + 无凭据 URL；
+      // Authorization 头在此（主进程内）解析并注入 mpv extraArgs，绝不回传渲染层。
+      if (o.streamTaskId !== undefined || o.streamBtih !== undefined) {
+        const rt = getStreamRuntime(cfg);
+        await rt.kernel.start();
+        const client = rt.kernel.client;
+        if (!client || typeof client.authHeader !== 'function') {
+          return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+        }
+        let taskId = o.streamTaskId;
+        if (!taskId && o.streamBtih !== undefined) {
+          const norm = typeof o.streamBtih === 'string' ? streamBtih.normalizeBtih(o.streamBtih) : '';
+          const entry = norm ? rt.store.get(norm) : null;
+          taskId = entry && entry.taskId;
+        }
+        // 校验任务存在，避免给任意 URL 注入认证头
+        if (!taskId || !(await streamTaskExists(client, taskId))) {
+          return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
+        }
+        const header = client.authHeader(); // 仅驻留内存/argv，禁止日志
+        const extra = Array.isArray(o.extraArgs) ? o.extraArgs.slice() : [];
+        extra.push('--http-header-fields=Authorization: ' + header);
+        o.extraArgs = extra;
+      }
+      delete o.streamTaskId;
+      delete o.streamBtih;
+      const r = await mpvCtrl.createOverlay(o); return r;
+    } catch (err) { return { ok: false, error: err.message }; }
   });
   handle('stellaflix-video:mpv-overlay-destroy', async (playerId) => {
     try { const r = await mpvCtrl.destroyOverlay(playerId); return { ok: true, data: r }; }
@@ -412,6 +458,11 @@ function initIpc(options) {
   handle(STREAM_CHANNELS.add, async ({ magnet, name, fileIndex } = {}) => {
     try {
       const rt = getStreamRuntime(cfg);
+      // 显式 scheme 白名单：只接受 magnet: 与 http(s):// 源（rqbit addMagnet 支持），
+      // 拒绝本地路径 / ftp / 其它协议，杜绝把本地文件当磁力提交。
+      if (typeof magnet !== 'string' || !STREAM_SOURCE_RE.test(magnet.trim())) {
+        return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
+      }
       // v2/hybrid 无 BEP-52 支持，直接让调用方走 qBt 兜底（本层不做伪装成功）；
       // 判定须先于 normalizeBtih——后者按设计对 urn:btmh 返回 null。
       if (streamBtih.isV2Magnet(magnet)) return { ok: false, error: STREAM_ERR.UNSUPPORTED_V2 };
@@ -420,6 +471,7 @@ function initIpc(options) {
       const existing = rt.store.get(btih);
       if (existing && existing.taskId) {
         rt.store.touch(btih);
+        rt.store.setLocked(btih, true); // 在用锁：起播/下载中不被 LRU 淘汰
         const idx = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : (existing.selected[0] || 0);
         return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: idx } };
       }
@@ -448,6 +500,7 @@ function initIpc(options) {
         lastPlayedAt: 0,
         complete: false,
       });
+      rt.store.setLocked(btih, true); // 新任务下载/待播期间上锁
       // 多文件种子仅下载目标文件（内核支持时；失败不致命，全量下载仍可播）
       if (meta.files.length > 1 && typeof client.updateOnlyFiles === 'function') {
         const sel = await client.updateOnlyFiles(taskId, [chosen]);
@@ -512,11 +565,14 @@ function initIpc(options) {
       const rt = getStreamRuntime(cfg);
       const normalized = streamBtih.normalizeBtih(btih);
       if (!normalized) return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
-      let entry = rt.store.get(normalized);
+      const entry = rt.store.get(normalized);
       let taskId = entry && entry.taskId;
-      // 索引缺失但内核已有：先拉起内核再按 infoHash 对账，确保能删掉
-      if (!taskId) await rt.kernel.start();
-      const client = rt.kernel.state.running ? rt.kernel.client : null;
+      let client = null;
+      // 索引缺失但内核已有：先拉起内核再按 infoHash 对账；启动失败则退化为清索引幂等成功
+      try {
+        await rt.kernel.start();
+        if (rt.kernel.state.running) client = rt.kernel.client;
+      } catch (_) { /* 内核不可用：下方清索引容错 */ }
       if (client && !taskId) {
         const lr = await client.list();
         const hit = (lr && lr.ok && Array.isArray(lr.data))
@@ -525,13 +581,20 @@ function initIpc(options) {
         if (hit) taskId = String(hit.id);
       }
       let kernelRemoved = false;
+      let recovered = false;
       if (taskId && client) {
-        const rr = await client.remove(taskId, { deleteFiles: !!deleteFiles });
-        if (!rr || !rr.ok) return { ok: false, error: normalizeStreamError(rr && rr.error) };
-        kernelRemoved = true;
+        if (await streamTaskExists(client, taskId)) {
+          const rr = await client.remove(taskId, { deleteFiles: !!deleteFiles });
+          if (!rr || !rr.ok) return { ok: false, error: normalizeStreamError(rr && rr.error) };
+          kernelRemoved = true;
+        } else {
+          recovered = true; // 索引有、内核无：陈旧 taskId，清索引即可
+        }
+      } else if (taskId) {
+        recovered = true; // 内核不可用：清索引幂等成功（任务未在运行，避免 UI 删不掉）
       }
       rt.store.remove(normalized, { deleteFiles: !!deleteFiles });
-      return { ok: true, data: { btih: normalized, deleted: true, kernelRemoved } };
+      return { ok: true, data: { btih: normalized, deleted: true, kernelRemoved, recovered } };
     } catch (err) {
       return { ok: false, error: normalizeStreamError(err) };
     }
@@ -561,12 +624,29 @@ function initIpc(options) {
       if (!rt.kernel.state.running) await rt.kernel.start();
       const client = rt.kernel.client;
       if (!client) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+      // 陈旧 taskId 快速失败：别让已消失的任务走完 90s stall 等待
+      if (!(await streamTaskExists(client, entry.taskId))) {
+        rt.store.remove(normalized, { deleteFiles: false });
+        return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
+      }
       const idx = await resolveStreamFileIndex(client, entry, fileIndex);
       // 起播停滞保护：等首个可读前缀到位；超时 → STALLED（不把「URL 存在」误当「可播」）
       const ready = await waitForStreamPlayablePrefix(client, entry.taskId, rt);
       if (!ready.ok) return { ok: false, error: ready.error };
       rt.store.touch(normalized);
-      return { ok: true, data: { btih: normalized, taskId: entry.taskId, fileIndex: idx, url: client.streamUrl(entry.taskId, idx) } };
+      rt.store.setLocked(normalized, true); // 在用锁：播放期间不被 LRU 淘汰
+      // 渲染层只拿无凭据 URL；Authorization 由主进程在 overlay-create 时按 taskId 注入
+      return {
+        ok: true,
+        data: {
+          btih: normalized,
+          taskId: entry.taskId,
+          fileIndex: idx,
+          url: typeof client.redactedStreamUrl === 'function'
+            ? client.redactedStreamUrl(entry.taskId, idx)
+            : client.streamUrl(entry.taskId, idx),
+        },
+      };
     } catch (err) {
       return { ok: false, error: normalizeStreamError(err) };
     }

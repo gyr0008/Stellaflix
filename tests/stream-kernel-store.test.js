@@ -197,3 +197,58 @@ test('B2-store：非法 btih 抛固定 code，绝不静默接受', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('B2-store：在用锁生效——locked 条目不被 LRU 淘汰（下载/起播期间保护）', () => {
+  const tmp = mkTmp('lru-lock');
+  try {
+    const cacheDir = path.join(tmp, 'cache');
+    const big = createStreamStore({ cacheDir, maxCacheBytes: 10000 });
+    seedDir(big, A, 1000);
+    seedDir(big, B, 1000);
+    seedDir(big, C, 1000);
+    big.put({ btih: A, name: 'A', taskId: '1', addedAt: 100, lastPlayedAt: 100 });
+    big.put({ btih: B, name: 'B', taskId: '2', addedAt: 200, lastPlayedAt: 200 });
+    big.put({ btih: C, name: 'C', taskId: '3', addedAt: 300, lastPlayedAt: 300 });
+    assert.strictEqual(big.setLocked(B, true), true, '在用任务上锁');
+
+    const lru = createStreamStore({ cacheDir, maxCacheBytes: 1500 });
+    assert.deepStrictEqual(lru.evict(), [A, C], '应淘汰未锁的 A、C');
+    assert.ok(lru.get(B), '在用任务必须保留');
+    assert.strictEqual(lru.get(A), null);
+    assert.strictEqual(lru.get(C), null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('B2-store：删目录失败保留条目与计数；恢复后可重试（不虚减、可自愈）', () => {
+  const tmp = mkTmp('rm-fail');
+  try {
+    const cacheDir = path.join(tmp, 'cache');
+    let fail = true;
+    const failing = createStreamStore({
+      cacheDir,
+      maxCacheBytes: 10000,
+      fsImpl: {
+        rmSync: (...args) => { if (fail) throw new Error('EBUSY'); return fs.rmSync(...args); },
+      },
+    });
+    seedDir(failing, A, 64);
+    failing.put({ btih: A, name: 'A', taskId: '1', addedAt: 1 });
+    assert.ok(failing.get(A));
+
+    assert.strictEqual(failing.remove(A, { deleteFiles: true }), true, '返回是否曾存在');
+    assert.ok(failing.get(A), '删目录失败不得丢索引条目');
+    assert.strictEqual(failing.stats().totalBytes, 64, '计数不得虚减');
+    assert.ok(fs.existsSync(failing.storePath(A)), '数据目录仍在');
+
+    // 换真实 fs 的新实例重试：条目应可被删除（自愈）
+    fail = false;
+    const retry = createStreamStore({ cacheDir });
+    assert.strictEqual(retry.remove(A, { deleteFiles: true }), true);
+    assert.strictEqual(retry.get(A), null);
+    assert.strictEqual(fs.existsSync(retry.storePath(A)), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

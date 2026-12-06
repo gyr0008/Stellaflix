@@ -52,6 +52,7 @@ function loadMpv() {
     __dirname: path.join(ROOT, 'desktop'),
     console, Buffer, process, setImmediate, setTimeout, clearTimeout,
     Math, Number, String, Object, Array, JSON, Promise, Error, Date, Map, Set, RegExp,
+    URL, URLSearchParams,
   };
   vm.createContext(sandbox);
   vm.runInContext(SRC, sandbox, { filename: 'mpv-controller.js' });
@@ -129,4 +130,35 @@ test('B2-mpv：evaluateStreamStall 真值表 + 超时常量留档', () => {
   // §3.7 默认值：metadata 60s / stall 90s
   assert.strictEqual(mpv.MPV_STREAM_PROFILE.metadataTimeoutMs, 60000);
   assert.strictEqual(mpv.MPV_STREAM_PROFILE.stallTimeoutMs, 90000);
+});
+
+test('B2-mpv：流式 argv/meta 剥离 userinfo——凭据绝不进进程命令行', async () => {
+  const { mpv, spawnCalls } = loadMpv();
+  await mpv.createPlayer({ url: 'http://user:pw@127.0.0.1:9/torrents/1/stream/0', profile: 'stream' });
+  const args = spawnCalls[spawnCalls.length - 1];
+  const ti = terminatorIndex(args);
+  assert.strictEqual(args[ti + 1], 'http://127.0.0.1:9/torrents/1/stream/0');
+  assert.strictEqual(args.join(' ').indexOf('user:pw'), -1, 'argv 不得含凭据');
+  const rows = mpv.listPlayers();
+  assert.strictEqual(rows[0].url, 'http://127.0.0.1:9/torrents/1/stream/0');
+});
+
+test('B2-mpv：listPlayers/redactUrl 脱敏（防御性，正常链路已无 userinfo）', async () => {
+  const { mpv } = loadMpv();
+  assert.strictEqual(mpv.redactUrl('http://a:b@h/x'), 'http://h/x');
+  assert.strictEqual(mpv.redactUrl('http://h/x'), 'http://h/x');
+  assert.strictEqual(mpv.redactUrl(null), null);
+  await mpv.createPlayer({ url: 'http://u:p@h/y.mp4' }); // 非流式源不改写（由上游保证）
+  assert.strictEqual(mpv.listPlayers()[0].url, 'http://h/y.mp4');
+});
+
+test('B2-mpv：白名单放行 --http-header-fields（认证头注入键），能力型仍拦截', async () => {
+  const { mpv, spawnCalls } = loadMpv();
+  await mpv.createPlayer({
+    url: 'http://127.0.0.1:9/torrents/1/stream/0',
+    extraArgs: ['--http-header-fields=Authorization: Basic dGVzdA==', '--script=evil.lua'],
+  });
+  const args = spawnCalls[spawnCalls.length - 1];
+  assert.ok(args.indexOf('--http-header-fields=Authorization: Basic dGVzdA==') >= 0);
+  assert.strictEqual(args.indexOf('--script=evil.lua'), -1);
 });

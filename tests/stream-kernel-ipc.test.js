@@ -51,13 +51,15 @@ function trustEnv() {
 function loadIpc(cfg) {
   const env = trustEnv();
   const handlers = {};
+  const overlayCalls = [];
   const mpvStub = {
     setConfig: () => {}, setEventBroadcast: () => {},
     createPlayer: () => Promise.resolve({}), destroyPlayer: () => Promise.resolve(true),
     command: () => Promise.resolve({}), getProperty: () => Promise.resolve(0),
     setProperty: () => Promise.resolve({}), seek: () => Promise.resolve({}),
     stopAndClean: () => Promise.resolve({}), resolveMpvAssets: () => ({}), listPlayers: () => [],
-    createOverlay: () => Promise.resolve({ ok: true, data: {} }), destroyOverlay: () => Promise.resolve(true),
+    createOverlay: (o) => { overlayCalls.push(o); return Promise.resolve({ ok: true, data: {} }); },
+    destroyOverlay: () => Promise.resolve(true),
     setOverlayRect: () => true,
   };
   const dlStub = {
@@ -84,7 +86,7 @@ function loadIpc(cfg) {
   vm.createContext(sandbox);
   vm.runInContext(IPC_SRC, sandbox, { filename: 'ipc-video.js' });
   sandbox.module.exports.initIpc({ isTrustedSender: env.checker });
-  return { mod: sandbox.module.exports, handlers, env };
+  return { mod: sandbox.module.exports, handlers, env, overlayCalls };
 }
 
 /** 组装假运行时；可传入 client/kernel 行为覆盖。 */
@@ -98,10 +100,13 @@ function fakeRuntime(overrides) {
       data: { name: '演示电影', files: [{ name: 'a.mkv', size: 1048576, included: true }] },
     }),
     stats: () => Promise.resolve({ ok: true, data: { progressBytes: 1, finished: false } }),
-    list: () => Promise.resolve({ ok: true, data: [] }),
+    list: () => Promise.resolve({ ok: true, data: [{ id: 'task-1', infoHash: BTIH, name: '演示电影' }] }),
     updateOnlyFiles: (id, sel) => { calls.updateOnlyFiles.push([id, sel]); return Promise.resolve({ ok: true, data: {} }); },
     remove: (id, opts) => { calls.remove.push([id, opts]); return Promise.resolve({ ok: true, data: {} }); },
-    streamUrl: (id, idx) => { calls.streamUrl.push([id, idx]); return 'http://127.0.0.1:9/torrents/' + id + '/stream/' + idx; },
+    streamUrl: (id, idx) => { calls.streamUrl.push([id, idx]); return 'http://user:pw@127.0.0.1:9/torrents/' + id + '/stream/' + idx; },
+    // 真实 rqbit-client：渲染层只拿脱敏 URL，凭据头仅主进程持有
+    redactedStreamUrl: (id, idx) => 'http://127.0.0.1:9/torrents/' + id + '/stream/' + idx,
+    authHeader: () => 'Basic dGVzdDp0ZXN0',
   };
   const store = {
     storePath: (b) => '/fake/StellaMedia/cache/stream/' + b,
@@ -109,6 +114,7 @@ function fakeRuntime(overrides) {
     put: (e) => { entries.set(e.btih, Object.assign({}, e)); return entries.get(e.btih); },
     list: () => Array.from(entries.values()),
     touch: (b) => { calls.touch.push(b); return entries.has(b); },
+    setLocked: () => true,
     remove: (b) => { entries.delete(b); return true; },
   };
   const kernel = { start: () => Promise.resolve(true), state: { running: true, available: true }, client };
@@ -125,10 +131,10 @@ function setup(overrides) {
     mediaLibrary: { rootDir: '/fake/StellaMedia', cacheDir: '/fake/StellaMedia/cache', maxCacheSize: 10737418240 },
     streamKernel: {},
   };
-  const { mod, handlers, env } = loadIpc(cfg);
+  const { mod, handlers, env, overlayCalls } = loadIpc(cfg);
   const rt = fakeRuntime(overrides);
   mod._setStreamRuntimeForTest(rt);
-  return { mod, handlers, rt, env };
+  return { mod, handlers, rt, env, overlayCalls };
 }
 
 const CH = {
@@ -264,4 +270,79 @@ test('B2-ipc：preload 白名单与通道名静态对齐', () => {
   assert.ok(/stream\s*=\s*\{[\s\S]*?getUrl/.test(PRELOAD_SRC), 'preload 应暴露 stream.getUrl');
   assert.ok(/contextBridge\.exposeInMainWorld\('stellaflixVideo',\s*\{[\s\S]*?\bstream\b/.test(PRELOAD_SRC),
     'contextBridge 应导出 stream 命名空间');
+});
+
+test('B2-ipc：add 仅接受 magnet:/http(s) 源——本地路径 / ftp / file:// 一律拒绝', async () => {
+  const s = setup();
+  for (const bad of ['D:\\movie\\a.mkv', '/mnt/x/a.mkv', 'ftp://h/x', 'file:///C:/x', 'magnet ://bad']) {
+    const r = await s.handlers[CH.add](s.env.trusted(), { magnet: bad });
+    assert.deepStrictEqual(norm(r), { ok: false, error: 'STREAM_INVALID_MAGNET' }, '应拒绝：' + bad);
+  }
+  assert.strictEqual(s.rt.calls.addMagnet.length, 0);
+});
+
+test('B2-ipc：url 只回无凭据 URL——含 userinfo 的 streamUrl 绝不下发渲染层', async () => {
+  const s = setup();
+  await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  const r = await s.handlers[CH.url](s.env.trusted(), { btih: BTIH });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.data.url, 'http://127.0.0.1:9/torrents/task-1/stream/0');
+  assert.strictEqual(r.data.url.indexOf('@'), -1, 'URL 不得含 userinfo');
+  assert.strictEqual(s.rt.calls.streamUrl.length, 0, '不得调用含凭据的 streamUrl');
+  assert.strictEqual(r.data.taskId, 'task-1', 'taskId 可回传（供主进程注入认证头）');
+});
+
+test('B2-ipc：overlay-create 按 taskId 在主进程注入 Authorization；未知任务拒绝且不注入', async () => {
+  const s = setup();
+  await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  const overlayCh = 'stellaflix-video:mpv-overlay-create';
+  const okRes = await s.handlers[overlayCh](s.env.trusted(), {
+    url: 'http://127.0.0.1:9/torrents/task-1/stream/0', streamTaskId: 'task-1',
+  });
+  assert.strictEqual(okRes.ok, true);
+  const o = s.overlayCalls[s.overlayCalls.length - 1];
+  assert.strictEqual(o.streamTaskId, undefined, '内部字段不得漏进 mpv 控制器');
+  assert.strictEqual(o.streamBtih, undefined);
+  const hdr = (o.extraArgs || []).find((a) => String(a).startsWith('--http-header-fields=Authorization:'));
+  assert.ok(hdr && hdr.indexOf('Basic ') >= 0, '应注入认证头');
+  assert.strictEqual(JSON.stringify(okRes).indexOf('Basic '), -1, '响应不得携带凭据');
+
+  const before = s.overlayCalls.length;
+  const bad = await s.handlers[overlayCh](s.env.trusted(), { url: 'http://x/y', streamTaskId: 'missing' });
+  assert.deepStrictEqual(norm(bad), { ok: false, error: 'STREAM_TASK_NOT_FOUND' });
+  assert.strictEqual(s.overlayCalls.length, before, '未知任务不得注入/创建');
+});
+
+test('B2-ipc：url 对陈旧 taskId 快速失败——不空耗 90s stall 预算', async () => {
+  const s = setup({ client: { list: () => Promise.resolve({ ok: true, data: [] }) } });
+  s.rt.store.put({ btih: BTIH, name: '陈旧', taskId: 'gone', selected: [0] });
+  const t0 = Date.now();
+  const r = await s.handlers[CH.url](s.env.trusted(), { btih: BTIH });
+  const dt = Date.now() - t0;
+  assert.deepStrictEqual(norm(r), { ok: false, error: 'STREAM_TASK_NOT_FOUND' });
+  assert.ok(dt < 2000, '应秒级返回，实际 ' + dt + 'ms');
+  assert.strictEqual(s.rt.store.get(BTIH), null, '陈旧条目应清账');
+});
+
+test('B2-ipc：delete 在内核不可用时清索引幂等成功（recovered，不阻塞 UI）', async () => {
+  const s = setup();
+  s.rt.kernel.start = () => Promise.reject(new Error('RQBIT_NOT_FOUND'));
+  s.rt.kernel.state.running = false;
+  s.rt.kernel.client = null;
+  s.rt.store.put({ btih: BTIH, name: 'x', taskId: 'task-1', selected: [0] });
+  const r = await s.handlers[CH.del](s.env.trusted(), { btih: BTIH, deleteFiles: true });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.data.kernelRemoved, false);
+  assert.strictEqual(r.data.recovered, true);
+  assert.strictEqual(s.rt.store.get(BTIH), null);
+});
+
+test('B2-ipc：list 行不携带 magnet/凭据等敏感字段', async () => {
+  const s = setup();
+  await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  const r = await s.handlers[CH.list](s.env.trusted());
+  const row = r.data.find((x) => x.btih === BTIH);
+  assert.ok(row);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(row, 'magnet'), false);
+  assert.strictEqual(JSON.stringify(row).indexOf('@'), -1);
 });

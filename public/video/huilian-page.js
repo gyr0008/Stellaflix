@@ -22,7 +22,10 @@
     queued: '排队中',
     checking: '校验中',
     moving: '移动中',
-    error: '出错'
+    error: '出错',
+    // B2 流式任务（rqbit）状态；qBt 既有键不变
+    streaming: '流式下载中',
+    cached: '可播（缓存）'
   };
 
   function bridge() {
@@ -125,6 +128,32 @@
     return (data && Array.isArray(data[key])) ? data[key] : [];
   }
 
+  // B2：stream.list() 行 → reduceTasks 可吃的合成 torrent 行。
+  // 说明：dlRate/ulRate 为 Mbps（qBt 为字节/秒），仅作展示不做阈值；
+  // sizeBytes 可能缺失，文件行用 1 占位以满足 isPlayable 的 size>0（精确体积留 B3）。
+  function streamToTorrent(r) {
+    var progress = typeof r.progress === 'number' ? r.progress : (r.complete ? 1 : 0);
+    return {
+      hash: r.btih,
+      name: r.name || String(r.btih || '').slice(0, 8),
+      state: r.state === 'streaming' ? 'streaming' : 'cached',
+      progress: progress,
+      dlspeed: r.dlRate || 0,
+      upspeed: r.ulRate || 0,
+      source: 'stream',
+      taskId: r.taskId,
+      sizeBytes: r.sizeBytes || 0,
+      selected: Array.isArray(r.selected) ? r.selected.slice() : [],
+    };
+  }
+
+  function findTaskRow(hash) {
+    for (var i = 0; i < tasks.length; i++) {
+      if (tasks[i] && tasks[i].hash === hash) return tasks[i];
+    }
+    return null;
+  }
+
   function toggleFiles(hash, rowNode) {
     if (rowNode._filesBox) {
       rowNode.removeChild(rowNode._filesBox);
@@ -133,6 +162,22 @@
       return;
     }
     if (expanded && expanded.hash === hash) { expanded = null; return; } // 展开请求在途时再次点击 → 取消展开
+    var row = findTaskRow(hash);
+    if (row && row.source === 'stream') {
+      // B2：流式任务不走 qBt files 接口，由任务行合成单文件（多文件精确映射留 B3）
+      var streamIdx = (row.selected && row.selected[0]) || 0;
+      var streamFile = {
+        name: row.name || ('任务 ' + String(hash).slice(0, 8)),
+        progress: typeof row.progress === 'number' ? row.progress : 0,
+        size: row.sizeBytes || 1,
+        stream_btih: hash,
+        stream_task_id: row.taskId,
+        stream_index: streamIdx,
+      };
+      expanded = { hash: hash, files: [streamFile] };
+      applyFiles(hash, expanded.files);
+      return;
+    }
     var b = bridge();
     if (!b) return;
     expanded = { hash: hash, files: null };
@@ -207,7 +252,7 @@
     bar = created;
   }
 
-  // ---- 2s 轮询：download.list → matchHash 认领 → reduceTasks 重绘 ----
+  // ---- 2s 轮询：download.list（+ B2 stream.list）→ matchHash 认领 → reduceTasks 重绘 ----
   function pollOnce() {
     var b = bridge();
     if (!b || pollInFlight) return Promise.resolve(); // 防重入：上一请求未落地则跳过本轮
@@ -220,8 +265,20 @@
       var q = queue();
       var torrents = pickArray(res.data, 'torrents');
       if (pending && q && q.matchHash(torrents, pending.magnet)) pending = null;
-      tasks = q ? q.reduceTasks(torrents) : [];
-      render();
+      var base = q ? q.reduceTasks(torrents) : [];
+      // B2：流式任务并列展示；桥缺失/异常时静默退化为纯 qBt（不影响既有链路）
+      var streamList = (b.stream && typeof b.stream.list === 'function')
+        ? Promise.resolve(b.stream.list()).catch(function () { return null; })
+        : Promise.resolve(null);
+      return streamList.then(function (sres) {
+        if (gen !== mountGen) return;
+        if (sres && sres.ok && Array.isArray(sres.data) && q) {
+          tasks = q.reduceTasks(torrents.concat(sres.data.map(streamToTorrent)));
+        } else {
+          tasks = base;
+        }
+        render();
+      });
     }).catch(function () {
       if (gen === mountGen) pollInFlight = false; // 桥异常静默，下轮自动重试
     });

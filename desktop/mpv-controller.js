@@ -45,6 +45,8 @@ const MPV_EXTRA_ARG_KEYS = new Set([
   'cache',
   'cache-secs',
   'network-timeout',
+  // B2 凭据收紧：Authorization 头只由主进程桥接层按此键注入，渲染层不接触凭据
+  'http-header-fields',
 ]);
 
 // -----------------------------------------------------------------------
@@ -337,7 +339,10 @@ function createPlayer(opts) {
     // Batch 5：`--` 终止符——其后内容一律按位置参数（媒体文件）解析；
     // url 即使以 `-` 开头也不会被 mpv 当作选项解析。
     args.push('--');
-    if (opts.url) args.push(opts.url);
+    // B2 凭据收紧：流式源在 argv/meta 中一律剥离 userinfo（认证走 --http-header-fields，
+    // 由主进程桥接层注入），即便调用方误传带凭据 URL 也不会落进进程命令行。
+    const playUrl = opts.profile === 'stream' ? redactUrl(opts.url) : opts.url;
+    if (playUrl) args.push(playUrl);
 
     return new Promise((resolve, reject) => {
       let proc;
@@ -352,7 +357,7 @@ function createPlayer(opts) {
       const handle = {
         id, proc, socket: null, pipePath,
         eventHandlers: new Map(),
-        meta: { url: opts.url, title: opts.title, pid: proc.pid, startedAt: Date.now() },
+        meta: { url: playUrl, title: opts.title, pid: proc.pid, startedAt: Date.now() },
         _reqId: 1, _pending: new Map(),
       };
       _handles.set(id, handle);
@@ -494,10 +499,23 @@ function stopAndClean(id) {
   return command(id, ['stop']);
 }
 
-/** 列出所有实例 */
+
+/** 脱敏 URL：清掉 userinfo 凭据（防御性；正常链路 url 已是无凭据形态）。 */
+function redactUrl(u) {
+  if (typeof u !== 'string' || !u) return u;
+  try {
+    const p = new URL(u);
+    if (!p.username && !p.password) return u;
+    p.username = '';
+    p.password = '';
+    return p.toString();
+  } catch (_) { return u; }
+}
+
+/** 列出所有实例（URL 已脱敏，不含 userinfo 凭据）。 */
 function listPlayers() {
   return Array.from(_handles.values()).map(h => ({
-    id: h.id, pid: h.meta.pid, url: h.meta.url, title: h.meta.title, startedAt: h.meta.startedAt,
+    id: h.id, pid: h.meta.pid, url: redactUrl(h.meta.url), title: h.meta.title, startedAt: h.meta.startedAt,
   }));
 }
 
@@ -752,4 +770,5 @@ module.exports = {
   computeOverlayScreenBounds, setOverlayRect, _getHandlesForTest,
   // B2 流式 profile（参数表/超时/纯函数供单测与桥接层对齐）
   MPV_STREAM_PROFILE, MPV_STREAMING_ARGS, buildStreamingArgs, evaluateStreamStall,
+  redactUrl,
 };

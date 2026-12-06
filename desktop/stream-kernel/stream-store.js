@@ -87,6 +87,8 @@ function createStreamStore(opts) {
     ? Number(o.maxCacheBytes) : DEFAULT_MAX_CACHE_BYTES;
   const logger = typeof o.logger === 'function' ? o.logger : () => {};
   const clock = typeof o.now === 'function' ? o.now : () => Date.now();
+  // 测试可注入部分 fs 方法（如让 rmSync 抛错验证「删失败自愈」），默认全量真实 fs
+  const fsx = Object.assign({}, fs, o.fsImpl || {});
 
   let entries = Object.create(null);
   let loaded = false;
@@ -109,6 +111,7 @@ function createStreamStore(opts) {
         selected: e.selected.slice(),
         complete: e.complete,
         sizeBytes: e.sizeBytes,
+        locked: e.locked === true,
       };
     }
     return out;
@@ -120,18 +123,18 @@ function createStreamStore(opts) {
    */
   function persist() {
     let dirOk = true;
-    try { fs.mkdirSync(path.dirname(indexPath), { recursive: true }); }
+    try { fsx.mkdirSync(path.dirname(indexPath), { recursive: true }); }
     catch (_) { dirOk = false; }
     const tmp = indexPath + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2);
     try {
       if (dirOk) {
-        fs.writeFileSync(tmp, JSON.stringify({ version: INDEX_VERSION, updatedAt: clock(), entries: snapshot() }), 'utf8');
-        fs.renameSync(tmp, indexPath);
+        fsx.writeFileSync(tmp, JSON.stringify({ version: INDEX_VERSION, updatedAt: clock(), entries: snapshot() }), 'utf8');
+        fsx.renameSync(tmp, indexPath);
       } else {
         throw new Error('index dir unavailable');
       }
     } catch (err) {
-      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
+      try { if (fsx.existsSync(tmp)) fsx.unlinkSync(tmp); } catch (_) {}
       const e = new Error('STREAM_STORE_IO');
       e.code = 'STREAM_STORE_IO';
       e.cause = err;
@@ -158,12 +161,12 @@ function createStreamStore(opts) {
   function rebuildFromDisk() {
     const out = Object.create(null);
     let names = [];
-    try { names = fs.readdirSync(streamRoot()); } catch (_) { names = []; }
+    try { names = fsx.readdirSync(streamRoot()); } catch (_) { names = []; }
     for (const name of names) {
       if (!HEX40_RE.test(name)) continue;
       const dir = path.join(streamRoot(), name);
       let st;
-      try { st = fs.statSync(dir); } catch (_) { continue; }
+      try { st = fsx.statSync(dir); } catch (_) { continue; }
       if (!st.isDirectory()) continue;
       const e = normalizeEntry(name, {
         magnet: '', name: '', taskId: null,
@@ -179,7 +182,7 @@ function createStreamStore(opts) {
   function load() {
     if (loaded) return entries;
     let raw = null;
-    try { raw = fs.readFileSync(indexPath, 'utf8'); } catch (_) { raw = null; }
+    try { raw = fsx.readFileSync(indexPath, 'utf8'); } catch (_) { raw = null; }
     let parsed = null;
     if (raw) { try { parsed = parseIndex(raw); } catch (_) { parsed = null; } }
     if (parsed) {
@@ -250,7 +253,29 @@ function createStreamStore(opts) {
     },
 
     /**
+     * 在用锁：任务创建 / 取流地址 / 起播期间置 true，LRU 跳过；删除或播放结束后清除。
+     * B2 由 IPC 桥接在 add/url 置锁、delete 清锁（remove 本身即删条目）；
+     * 「不做种」的播毕自动清理归 B3。
+     */
+    setLocked(btih, flag) {
+      assertBtih(btih);
+      load();
+      const e = entries[btih];
+      if (!e) return false;
+      e.locked = flag === true;
+      persist();
+      return true;
+    },
+
+    /** 删任务目录；失败返回 false（调用方须保留索引条目与计数，允许重试）。 */
+    _rmTaskDir(btih) {
+      try { fsx.rmSync(storePathOf(btih), { recursive: true, force: true }); return true; }
+      catch (e) { logger('task dir rm failed btih=' + btih + ' ' + e.message); return false; }
+    },
+
+    /**
      * 删除条目。deleteFiles=true 时连 <cacheDir>/stream/<btih>/ 一起删；
+     * **删目录失败时保留索引条目并持久化原状**（可重试自愈，不静默丢计数）；
      * 返回是否删掉了索引条目（幂等：不存在也返回 true）。
      */
     remove(btih, options) {
@@ -258,11 +283,8 @@ function createStreamStore(opts) {
       const delFiles = !!(options && options.deleteFiles === true);
       load();
       const existed = !!entries[btih];
+      if (delFiles && !api._rmTaskDir(btih)) return existed; // 保留条目，下轮 evict/delete 可重试
       delete entries[btih];
-      if (delFiles) {
-        try { fs.rmSync(storePathOf(btih), { recursive: true, force: true }); }
-        catch (e) { logger('store rm failed btih=' + btih + ' ' + e.message); }
-      }
       persist();
       return existed;
     },
@@ -270,13 +292,13 @@ function createStreamStore(opts) {
     /** 磁盘上的任务目录集合（含未被索引收录者），供重建/对账。 */
     diskBtihs() {
       let names = [];
-      try { names = fs.readdirSync(streamRoot()); } catch (_) { names = []; }
+      try { names = fsx.readdirSync(streamRoot()); } catch (_) { names = []; }
       return names.filter((n) => HEX40_RE.test(n));
     },
 
     /**
      * LRU 淘汰：按 (lastPlayedAt || addedAt) 升序删到总量 ≤ maxCacheBytes。
-     * locked 条目（未来「正在播放」标记）跳过；淘汰即删数据目录。
+     * locked 条目（在用）跳过；淘汰即删数据目录，**删目录失败保留条目与计数**。
      * @returns {string[]} 被淘汰的 btih 列表
      */
     evict() {
@@ -292,7 +314,7 @@ function createStreamStore(opts) {
       for (const e of victims) {
         if (current <= maxCacheBytes) break;
         const size = sizeOfDir(storePathOf(e.btih));
-        try { fs.rmSync(storePathOf(e.btih), { recursive: true, force: true }); } catch (err) { logger('evict rm failed: ' + err.message); }
+        if (!api._rmTaskDir(e.btih)) continue; // 删不掉就保留，不能虚减计数
         delete entries[e.btih];
         evicted.push(e.btih);
         current -= size;

@@ -47,18 +47,48 @@
     var onError = typeof opts.onError === 'function' ? opts.onError : function () {};
     var isStale = typeof opts.isStale === 'function' ? opts.isStale : function () { return false; };
     var player = bridge && bridge.player;
-    // B2：流式任务以 streamUrl 起播（rqbit 本地 Range URL），并列/优先于 qBt 的
-    // file.content_path；两者皆空才判「不可播」。字段兼容 snake/camel 两种命名。
+    // B2：流式任务起播源解析优先级——显式 stream_url（snake/camel）> 按 stream_btih
+    // 经 bridge.stream.getUrl 取无凭据本地 Range URL > qBt 的 content_path。
+    // 渲染层永不接触 rqbit 凭据；主进程按 taskId 注入 Authorization（见 preload/ipc-video）。
     var streamUrl = file.stream_url || file.streamUrl || '';
-    var startSrc = streamUrl || file.content_path || '';
 
     var playerId = null;
     var barNode = null, panelNode = null, toggleBtn = null, seekEl = null, volEl = null;
     var subs = [], timer = null, gen = 0, destroyed = false, cleaned = false,
       ended = false, paused = false, lastRect = null, lastSentAt = -1e9,
-      lastTimeEventAt = -1e9, lastDurEventAt = -1e9, curTime = 0, curDur = 0;
+      lastTimeEventAt = -1e9, lastDurEventAt = -1e9, curTime = 0, curDur = 0,
+      lastStartSrc = null; // 最近一次起播源（断线重试复用，不重复解析）
 
     function report(res, fallback) { onError((res && res.error) || (res && res.message) || fallback); }
+
+    // 竞态守卫统一入口：已拆除 / 换带（gen）/ 挂载代次失效，任一为真即在途回调作废
+    function stale(myGen) { return destroyed || myGen !== gen || isStale(); }
+
+    /**
+     * B2 解析起播源：返回 {url, profile, streamTaskId?} 或 {error, text}。
+     * - 显式 streamUrl：直接起播；
+     * - file.stream_btih：经 bridge.stream.getUrl(btih, index) 取主进程脱敏 URL；
+     * - 否则回落 qBt 本地文件 content_path（既有链路不变）。
+     */
+    function resolveStart() {
+      if (streamUrl) return Promise.resolve({ url: streamUrl, profile: 'stream' });
+      if (file.stream_btih) {
+        var b = bridge;
+        if (!b || !b.stream || typeof b.stream.getUrl !== 'function') {
+          return Promise.resolve({ error: 'STREAM_NOT_AVAILABLE', text: '流式桥不可用，无法获取流地址' });
+        }
+        var idx = Number.isInteger(file.stream_index) ? file.stream_index : 0;
+        return Promise.resolve(b.stream.getUrl(file.stream_btih, idx)).then(function (res) {
+          if (!res || !res.ok) {
+            return { error: (res && res.error) || 'STREAM_TASK_NOT_FOUND', text: '获取流式地址失败' };
+          }
+          return { url: (res.data && res.data.url) || '', profile: 'stream', streamTaskId: res.data && res.data.taskId };
+        }).catch(function (err) {
+          return { error: String((err && err.message) || err), text: '获取流式地址失败' };
+        });
+      }
+      return Promise.resolve({ url: file.content_path || '', profile: undefined });
+    }
 
     // ---- 容器矩形（视口 CSS px）----
     function rect() {
@@ -157,7 +187,7 @@
       subscribe('shutdown', function () {
         if (ended || cleaned) return; // 播完/已清理后的进程退出属预期，不再降级
         showPanel('huilian-degraded-panel', '播放已中断（mpv 进程退出）', [
-          { id: 'huilian-retry', label: '重试', on: function () { releaseOverlay(); startOverlay(); } },
+          { id: 'huilian-retry', label: '重试', on: function () { releaseOverlay(); startOverlay(lastStartSrc); } },
           { id: 'huilian-switch', label: '换文件', on: function () { releaseOverlay(); onClose(); } },
         ]);
       });
@@ -292,15 +322,19 @@
       }).catch(function (err) { if (!destroyed) report(err, '销毁播放窗口失败'); });
     }
 
-    function startOverlay() {
+    function startOverlay(src) {
       var myGen = gen;
+      if (src) lastStartSrc = src; // 记录本次起播源，供断线「重试」复用
       var r = rect() || { x: DEFAULT_RECT.x, y: DEFAULT_RECT.y, width: DEFAULT_RECT.width, height: DEFAULT_RECT.height };
       ended = false; paused = false; curTime = 0; curDur = 0;
       return Promise.resolve(player.createOverlay({
-        url: startSrc, title: file.name || '',
+        url: src.url, title: file.name || '',
         // 流式源走 mpv streaming profile（缓存/预读/网络超时，见 mpv-controller）；
         // qBt 本地文件不传 profile，保持既有边播边删参数不变（回落路径不受影响）。
-        profile: streamUrl ? 'stream' : undefined,
+        profile: src.profile || undefined,
+        // B2：主进程据此解析 rqbit Basic Auth 头注入 --http-header-fields（凭据不下发渲染层）
+        streamTaskId: src.streamTaskId,
+        streamBtih: file.stream_btih,
         x: r.x, y: r.y, width: r.width, height: r.height,
       })).then(function (res) {
         if (destroyed || myGen !== gen || isStale()) {
@@ -341,16 +375,28 @@
       report(null, '播放桥不可用');
       return api;
     }
-    if (!startSrc) {
-      // B2：streamUrl 与 content_path 皆空才判不可播（流式任务由主进程取本地 Range URL）
-      report(null, '既无流式地址（streamUrl）也无本地文件路径（content_path），暂无法播放');
-      return api;
-    }
     if (win && win.addEventListener) {
       win.addEventListener('resize', onWinLayout);
       win.addEventListener('scroll', onWinLayout, true);
     }
-    startOverlay();
+    // B2：起播源可能需异步解析（stream_btih → getUrl）；解析与落地全程置于
+    // gen/mountGen/isStale 守卫内——卸载/重挂后在途响应一律丢弃（不画进新页）。
+    var bootGen = gen;
+    resolveStart().then(function (src) {
+      if (stale(bootGen)) return api;              // 在途期间已卸载/换页
+      if (src.error) { report(null, src.text || src.error); return api; }
+      if (!src.url) {
+        // streamUrl / stream_btih / content_path 皆不可得才判不可播
+        report(null, '既无流式地址（streamUrl）也无本地文件路径（content_path），暂无法播放');
+        return api;
+      }
+      startOverlay(src);
+      return api;
+    }).catch(function (err) {
+      if (stale(bootGen)) return api;
+      report(err, '无法启动播放');
+      return api;
+    });
     return api;
   }
 

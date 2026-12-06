@@ -237,7 +237,12 @@ function createRqbitClient(cfg) {
     return { ok: true, data: { id, deleted: del } };
   }
 
-  /** 本地流 URL（含 Basic Auth 凭据，随 URL 下发；仅供播放器使用，禁止写日志）。 */
+  /**
+   * 本地流 URL（含 Basic Auth userinfo）——**仅限主进程内部使用**。
+   * B2 凭据收紧后不再经 IPC 下发渲染层：渲染层只拿 redactedStreamUrl()，
+   * 认证头由主进程在创建 mpv overlay 时按 taskId 注入 --http-header-fields。
+   * 调用方不得把它写日志 / 回传 renderer / 放进持久化索引。
+   */
   function streamUrl(id, idx) {
     const u = new URL(baseUrl);
     u.pathname = '/torrents/' + encodeURIComponent(id) + '/stream/' + encodeURIComponent(idx);
@@ -246,7 +251,13 @@ function createRqbitClient(cfg) {
     return u.toString();
   }
 
-  /** 脱敏流 URL：仅 scheme://host:port/path，无任何凭据。 */
+  /**
+   * 认证头值（"Basic ..."）——仅返回给主进程桥接层，绝不进渲染层通道、
+   * 不写日志、不落盘。
+   */
+  function authHeader() { return authorization; }
+
+  /** 脱敏流 URL：仅 scheme://host:port/path，无任何凭据；可安全下发渲染层。 */
   function redactedStreamUrl(id, idx) {
     const u = new URL(baseUrl);
     u.pathname = '/torrents/' + encodeURIComponent(id) + '/stream/' + encodeURIComponent(idx);
@@ -260,7 +271,7 @@ function createRqbitClient(cfg) {
 
   return {
     health, list, info, stats, addMagnet, updateOnlyFiles,
-    pause, resume, remove, streamUrl, redactedStreamUrl, redactedBaseUrl,
+    pause, resume, remove, streamUrl, redactedStreamUrl, authHeader, redactedBaseUrl,
     __internals: { buildPath, classifyError, parseJsonBody, baseUrl },
   };
 }

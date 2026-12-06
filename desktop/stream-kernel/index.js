@@ -23,9 +23,10 @@
  *
  * 「不做种」决策留档：rqbit v9.1.0 没有 seeding/ratio 开关，实测仅有全局
  * `--ratelimit-upload`。本设计采取「任务级不做种」语义——任务播后 / 删除时经
- * `client.remove(id, { deleteFiles })` 清理，非常驻做种。**契约：B2 必须在
- * handleEnded / 删除路径调用 remove，才能兑现该语义**；可选 `cfg.rateLimitUploadBps`
- * 设置时映射为 `--ratelimit-upload`（默认不传，即不做额外限速，靠 remove 控制做种）。
+ * `client.remove(id, { deleteFiles })` 清理，非常驻做种。**契约：B2 已在删除通道
+ * 接入 remove；「播毕自动 remove / 结束清锁」由 B3 落实**（不夸大本批范围）；可选
+ * `cfg.rateLimitUploadBps` 设置时映射为 `--ratelimit-upload`（默认不传，即不做额外
+ * 限速，靠 remove 控制做种）。
  *
  * Windows Job Object 托管语义与 download-manager.js :118-134 完全一致：
  *   typeof (jobObject && jobObject.assign) === 'function' 守卫 + 局部 pid 引用 +
