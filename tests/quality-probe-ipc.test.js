@@ -337,24 +337,22 @@ test('A3 probe-client：非法输入（空串 / '-' 开头）零传输', async (
   assert.strictEqual(calls.length, 0);
 });
 
-test('A3 probe-client：内存缓存命中不再传输，持久化适配器同步收到条目', async () => {
+test('A3 probe-client：会话内存缓存命中不再传输；不引入完整 URL 明文持久化', async () => {
   const api = loadClientApi();
   const calls = [];
-  const store = new Map();
-  const persistent = {
-    get: (k) => store.get(k) || null,
-    set: (k, v) => { store.set(k, v); },
-  };
-  const client = api.createProbeClient({
-    transport: (i) => { calls.push(i); return Promise.resolve({ ok: true, data: { evidence: { width: 1080 }, source: 'probe', probedAt: 5 } }); },
-    persistent,
-  });
+  const transport = (i) => { calls.push(i); return Promise.resolve({ ok: true, data: { evidence: { width: 1080 }, source: 'probe', probedAt: 5 } }); };
+  const client = api.createProbeClient({ transport });
   const first = await client.probe('https://cdn/cache.mp4');
   assert.strictEqual(first.ok, true);
   const second = await client.probe('https://cdn/cache.mp4');
   assert.strictEqual(second.ok, true);
-  assert.strictEqual(calls.length, 1, '第二次应命中缓存');
-  assert.strictEqual(store.size > 0, true, '持久化适配器应收到缓存条目');
+  assert.strictEqual(calls.length, 1, '第二次应命中会话内存缓存');
+
+  // 新建客户端不得复用上一次的 URL 缓存（本模块已移除 persistent 适配器，磁盘缓存只在主进程）
+  const fresh = api.createProbeClient({ transport });
+  const third = await fresh.probe('https://cdn/cache.mp4');
+  assert.strictEqual(third.ok, true);
+  assert.strictEqual(calls.length, 2, '跨实例不应共享渲染层缓存');
 });
 
 test('A3 probe-client：手动暂停时队列积压，恢复后派发', async () => {
@@ -388,6 +386,18 @@ test('A3 probe-client：dispose 清空积压任务并以 INTERNAL 收尾（不�
   assert.strictEqual(r.error.code, 'QUALITY_PROBE_INTERNAL');
 });
 
+test('A3 probe-client：dispose 后再调用 probe() 立即返回 INTERNAL，不入队不挂起', async () => {
+  const api = loadClientApi();
+  const calls = [];
+  const client = api.createProbeClient({ transport: (i) => { calls.push(i); return Promise.resolve({ ok: true, data: {} }); } });
+  client.dispose();
+  const r = await client.probe('https://cdn/after-dispose.mp4');
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.error.code, 'QUALITY_PROBE_INTERNAL');
+  assert.strictEqual(calls.length, 0);
+  assert.strictEqual(client.stats().queued, 0, 'dispose 后不得把任务推进队列');
+});
+
 test('A3 probe-client：默认传输经 preload 桥；缺桥时返回 INTERNAL 且不抛错', async () => {
   const api = loadClientApi();
   // 无桥场景
@@ -410,4 +420,11 @@ test('A3 probe-client：默认传输经 preload 桥；缺桥时返回 INTERNAL �
   const bridged = await sandbox.StellaflixVideo.probeClient.getDefaultClient().probe('https://cdn/bridged.mp4');
   assert.strictEqual(bridged.ok, true);
   assert.strictEqual(invoked, 'https://cdn/bridged.mp4');
+
+  // dispose 后默认单例可惰性重建（详情页销毁不应永久拖垮后续搜索）
+  sandbox.StellaflixVideo.probeClient.getDefaultClient().dispose();
+  invoked = null;
+  const reborn = await sandbox.StellaflixVideo.probeClient.getDefaultClient().probe('https://cdn/reborn.mp4');
+  assert.strictEqual(reborn.ok, true);
+  assert.strictEqual(invoked, 'https://cdn/reborn.mp4');
 });

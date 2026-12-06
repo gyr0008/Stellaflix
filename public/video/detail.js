@@ -599,6 +599,16 @@
         if (logoScrollState.mo) logoScrollState.mo.disconnect();
         logoScrollState = null;
       }
+      // A3：质量探测会话收尾——丢弃本轮在途证据并释放候选/输入引用；
+      // 默认探测客户端一并 dispose（移除 visibilitychange 监听），下次进入详情页惰性重建。
+      if (typeof SFV !== 'undefined' && SFV.candidateEnrich &&
+          typeof SFV.candidateEnrich.getDefaultSession === 'function') {
+        try { SFV.candidateEnrich.getDefaultSession().close(); } catch (e) { /* 收尾失败不阻断离开 */ }
+      }
+      if (typeof SFV !== 'undefined' && SFV.probeClient &&
+          typeof SFV.probeClient.getDefaultClient === 'function') {
+        try { SFV.probeClient.getDefaultClient().dispose(); } catch (e) { /* 同上 */ }
+      }
     }
 
     // 显式可控的 logo 滚动动画：

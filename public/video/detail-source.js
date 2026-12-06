@@ -393,6 +393,12 @@
       settledKeys: {}, fallbackDone: false, everHasResult: false
     };
 
+    // A3：开启新一轮质量探测预算——按「整轮搜索」全局发放 K 个名额，跨源共享不叠加；
+    // 上一轮在途证据若未回落，会在各自候选版本校验时被 stale 守卫丢弃。
+    if (SFV.candidateEnrich && typeof SFV.candidateEnrich.getDefaultSession === 'function') {
+      try { SFV.candidateEnrich.getDefaultSession().beginRound(); } catch (e) { /* 增强失败不影响搜索 */ }
+    }
+
     if (SFV.sourcePicker && SFV.sourcePicker.open) {
       SFV.sourcePicker.open({
         title: title, poster: view.pic,
@@ -506,13 +512,12 @@
         SFV.sourcePicker.appendSource(u.key, rs.idxByKey[u.key]);
       }
       // A3：质量证据增强（并行增强点——不改归一链主体、不参与自动选源）。
-      // 搜索阶段候选通常只有 vodId / 页面 URL，无 http(s) 直链时探测自动跳过；
+      // 探测预算由 searchAndPick 入口的 beginRound() 按「整轮搜索」发放，跨源共享；
       // 有直链则异步 enrich 并回填展示字段，晚到结果由会话 stale 守卫丢弃。
-      if (SFV.candidateEnrich && typeof SFV.candidateEnrich.getSession === 'function') {
+      if (SFV.candidateEnrich && typeof SFV.candidateEnrich.getDefaultSession === 'function') {
         try {
-          SFV.candidateEnrich.getSession({
-            apply: function (enriched, original) { Object.assign(original, enriched); }
-          }).enqueue(rs.idxByKey[u.key].map(function (e) { return e.c; }));
+          SFV.candidateEnrich.getDefaultSession()
+            .enqueue(rs.idxByKey[u.key].map(function (e) { return e.c; }));
         } catch (e) { /* 增强失败绝不影响面板渲染与起播 */ }
       }
       if (SFV.sourcePicker && SFV.sourcePicker.setSourceWaiting) {

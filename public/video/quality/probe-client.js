@@ -110,8 +110,11 @@
    *   timeoutMs   单次传输超时（默认 8000）
    *   retries     额外重试次数（默认 2）
    *   backoffMs   退避序列（默认 [1000,2000,4000]）
-   *   persistent  可选持久化适配器 {get(key), set(key,value)}（会话内已过期的补充读取）
    *   cacheTtlMs / negativeTtlMs / memoryCacheLimit 缓存参数
+   *
+   * 说明：渲染层只保留**会话内存缓存**；跨会话磁盘缓存一律由主进程 probe-service
+   *   负责（命中时 IPC 直接回 source='cache'）。本模块不再提供持久化适配器，
+   *   避免完整 URL 被渲染侧落盘（P2 返修：堵住明文 URL 持久化口子）。
    */
   function createProbeClient(options) {
     var opts = options || {};
@@ -122,9 +125,6 @@
     var backoffMs = (Array.isArray(opts.backoffMs) && opts.backoffMs.length
       ? opts.backoffMs.map(Number).filter(function (n) { return isFinite(n) && n >= 0; })
       : DEFAULTS.BACKOFF_MS.slice());
-    var persistent = (opts.persistent
-      && typeof opts.persistent.get === 'function'
-      && typeof opts.persistent.set === 'function') ? opts.persistent : null;
     var cacheTtlMs = asPositiveInt(opts.cacheTtlMs, DEFAULTS.CACHE_TTL_MS);
     var negativeTtlMs = asPositiveInt(opts.negativeTtlMs, DEFAULTS.NEGATIVE_TTL_MS);
     var memLimit = asPositiveInt(opts.memoryCacheLimit, DEFAULTS.MEMORY_CACHE_LIMIT);
@@ -179,15 +179,6 @@
       var m = state.mem.get(key);
       if (m && cacheFresh(m, now)) return m.value;
       if (m) state.mem.delete(key);
-      if (persistent) {
-        try {
-          var v = persistent.get(key);
-          if (v && v.__sfvProbeCache === 1 && cacheFresh({ value: v.value, at: v.at }, now)) {
-            state.mem.set(key, { value: v.value, at: v.at });
-            return v.value;
-          }
-        } catch (e) { /* 持久化不可用即退化为纯内存 */ }
-      }
       return null;
     }
 
@@ -199,9 +190,6 @@
         var oldest = state.mem.keys().next();
         if (oldest.done) break;
         state.mem.delete(oldest.value);
-      }
-      if (persistent) {
-        try { persistent.set(key, { __sfvProbeCache: 1, value: value, at: now }); } catch (e) { /* 同上 */ }
       }
     }
 
@@ -283,6 +271,10 @@
      * @returns {Promise<{ok:true,data:{evidence,source,probedAt}}|{ok:false,error:{code,message}}>}
      */
     function probe(input) {
+      if (state.closed) {
+        // dispose 后再调用：固定 INTERNAL 立即返回，绝不把任务推进队列造成永久挂起
+        return Promise.resolve({ ok: false, error: { code: CODES.IPC, message: 'quality probe client disposed' } });
+      }
       var normalized = normalizeInput(input);
       if (!normalized || normalized.charAt(0) === '-') {
         return Promise.resolve({ ok: false, error: { code: CODES.INVALID_INPUT, message: 'invalid probe input' } });
@@ -309,8 +301,9 @@
 
     function clearCache() {
       state.mem.clear();
-      // persistent 不提供逐条清理接口时由调用方自行处理（本批不做全量清盘）
     }
+
+    function isClosed() { return state.closed; }
 
     function stats() {
       return {
@@ -340,6 +333,7 @@
       probe: probe,
       setPaused: setPaused,
       isPaused: isPaused,
+      isClosed: isClosed,
       clearCache: clearCache,
       stats: stats,
       dispose: dispose,
@@ -353,7 +347,8 @@
 
   var _defaultClient = null;
   function getDefaultClient() {
-    if (!_defaultClient) _defaultClient = createProbeClient({});
+    // dispose 后可惰性重建：详情页销毁不再永久拖垮后续搜索（P2 返修）
+    if (!_defaultClient || _defaultClient.isClosed()) _defaultClient = createProbeClient({});
     return _defaultClient;
   }
 

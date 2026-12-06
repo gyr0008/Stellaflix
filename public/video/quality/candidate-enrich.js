@@ -192,15 +192,18 @@
     return /^https?:\/\//i.test(direct) ? direct : null;
   }
 
-  /**
+    /**
    * @param {Object} options
    *   probeClient   探测客户端（默认 SFV.probeClient.getDefaultClient()）
    *   getProbeInput 候选 → 可探测直链（默认取 _ref/url/playUrl 中的 http(s)）
-   *   limit         每轮最多派发探测的候选数（默认 8，规格 §3.5 L1 K）
+   *   limit         **每一轮搜索**全局最多派发的候选数（默认 8，规格 §3.5「面板可见前 K 个」）；
+   *                 预算跨源共享——detail-source 每源各调一次 enqueue，但整轮搜索合计不超过 K
    *   apply         回填钩子 (enriched, original) => void；缺省不回填
-   *   onItem        每次成功 enrich 回调 (enriched, original, round)
+   *   onItem        每次成功 enrich 回调 (enriched, original, version)
    *   onError       探测失败回调 (original, result)
    */
+  var TRACK_CAP = 500; // candidate -> version 映射上限：超出清最旧，防长会话引用堆积
+
   function createSession(options) {
     var opts = options || {};
     var client = opts.probeClient
@@ -212,36 +215,65 @@
     var onItem = typeof opts.onItem === 'function' ? opts.onItem : null;
     var onError = typeof opts.onError === 'function' ? opts.onError : null;
 
-    var round = 0;
-    var versions = new Map();  // candidate -> 最近一次入队轮次
+    var versionCounter = 0;    // 单调递增：每个 enqueue 批次的版本号（stale 守卫依据）
+    var versions = new Map();  // candidate -> 最近一次入队版本（含上限淘汰）
     var pending = new Set();
+
+    // 搜索轮次级状态：预算与去重集跨源共享（P2 返修：避免「每源 K 个」放大成 8×源数）
+    var roundActive = false;
+    var budgetLeft = 0;
+    var pendingInputs = new Set();  // 本轮已派发、未回落的输入（去重，避免重复占预算）
+    var settledInputs = new Set();  // 本轮已成功取证的输入（跳过已探测候选）
     var closed = false;
 
-    function deliver(enriched, original, atRound) {
-      if (versions.get(original) !== atRound) return; // stale：候选已被更新，整条丢弃
+    function track(c, v) {
+      versions.set(c, v);
+      while (versions.size > TRACK_CAP) {
+        var oldest = versions.keys().next();
+        if (oldest.done) break;
+        versions.delete(oldest.value);
+      }
+    }
+
+    /** 显式开启新一轮搜索：重置全局预算与去重集（detail-source 在 searchAndPick 入口调用） */
+    function beginRound() {
+      roundActive = true;
+      budgetLeft = limit;
+      pendingInputs.clear();
+      settledInputs.clear();
+    }
+
+    function ensureRound() { if (!roundActive) beginRound(); }
+
+    function deliver(enriched, original, atVersion) {
+      if (versions.get(original) !== atVersion) return; // stale：候选已被更新，整条丢弃
       if (apply) { try { apply(enriched, original); } catch (e) { /* 回填失败不影响回调 */ } }
-      if (onItem) { try { onItem(enriched, original, atRound); } catch (e) { /* 同上 */ } }
+      if (onItem) { try { onItem(enriched, original, atVersion); } catch (e) { /* 同上 */ } }
     }
 
     /**
-     * 入队一轮候选：对其中前 limit 个可探测直链发起探测。
+     * 入队一批候选：在本轮预算内挑选可探测直链发起探测。
      * @returns {Array} 实际派发探测的候选（便于测试断言）
      */
     function enqueue(candidates) {
       if (closed) return [];
       var list = Array.isArray(candidates) ? candidates : [];
-      round += 1;
+      ensureRound();
+      versionCounter += 1;
+      var batchVersion = versionCounter;
       var picked = [];
       for (var i = 0; i < list.length; i++) {
         var c = list[i];
         if (!c || typeof c !== 'object') continue;
-        versions.set(c, round);
-        if (picked.length >= limit) continue;
+        if (picked.length >= budgetLeft) continue;      // 本轮全局预算已用尽：不改版本、不派发
         var input = null;
         try { input = getInput(c); } catch (e) { input = null; }
         if (!input) continue;
-        picked.push({ c: c, input: input, round: round });
+        if (pendingInputs.has(input) || settledInputs.has(input)) continue; // 本轮已派发/已探测：跳过且不刷新版本
+        track(c, batchVersion);                        // 仅对真正发起探测的候选推进版本（stale 守卫依据）
+        picked.push({ c: c, input: input, version: batchVersion });
       }
+      budgetLeft = Math.max(0, budgetLeft - picked.length);
 
       // 同一输入多个候选共享一次探测（客户端内部亦有 inflight 去重）
       var groups = new Map();
@@ -258,23 +290,27 @@
           return;
         }
         pending.add(input);
+        pendingInputs.add(input);
         Promise.resolve().then(function () { return client.probe(input, {}); }).then(function (res) {
           pending.delete(input);
+          pendingInputs.delete(input);
           items.forEach(function (p) {
-            if (versions.get(p.c) !== p.round) return; // stale 守卫
+            if (versions.get(p.c) !== p.version) return; // stale 守卫
             if (res && res.ok && res.data && res.data.evidence) {
+              settledInputs.add(input);
               var enriched = enrichCandidate(p.c, {
                 probe: res.data.evidence, probedAt: res.data.probedAt
               });
-              deliver(enriched, p.c, p.round);
+              deliver(enriched, p.c, p.version);
             } else if (onError) {
               try { onError(p.c, res); } catch (e) { /* 忽略 */ }
             }
           });
         }, function () {
           pending.delete(input);
+          pendingInputs.delete(input);
           items.forEach(function (p) {
-            if (versions.get(p.c) !== p.round) return;
+            if (versions.get(p.c) !== p.version) return;
             if (onError) { try { onError(p.c, null); } catch (e) { /* 忽略 */ } }
           });
         });
@@ -283,40 +319,68 @@
       return picked.map(function (p) { return p.c; });
     }
 
-    /** 使全部在途结果失效（换轮/关闭调用）；已完成的回填不受影响 */
+    /** 使全部在途结果失效并结束本轮（换轮/关闭调用）；已完成的回填不受影响 */
     function reset() {
-      round += 1;
+      versionCounter += 1;
       versions.clear();
+      roundActive = false;
+      budgetLeft = 0;
+      pendingInputs.clear();
+      settledInputs.clear();
     }
 
     function close() { closed = true; reset(); }
 
+    function isClosed() { return closed; }
+
     function stats() {
-      return { round: round, tracked: versions.size, pending: pending.size, closed: closed };
+      return {
+        version: versionCounter,
+        tracked: versions.size,
+        pending: pending.size,
+        budgetLeft: budgetLeft,
+        roundActive: roundActive,
+        closed: closed
+      };
     }
 
     return {
       enqueue: enqueue,
+      beginRound: beginRound,
       reset: reset,
       close: close,
+      isClosed: isClosed,
       stats: stats
     };
   }
 
   /* ------------------------------------------------------------------
-   * 默认会话单例（渲染层接入点；懒创建，配置仅在首次生效）
+   * 默认会话单例（渲染层接入点）：详情页销毁时 close，下次惰性重建；
+   * 内置展示字段回填（仍受 stale 守卫约束，纯函数 enrichCandidate 不改写入参）。
    * ------------------------------------------------------------------ */
 
   var _session = null;
-  function getSession(options) {
-    if (!_session) _session = createSession(options || {});
+  function getDefaultSession() {
+    if (!_session || _session.isClosed()) {
+      _session = createSession({
+        apply: function (enriched, original) { Object.assign(original, enriched); }
+      });
+    }
     return _session;
+  }
+
+  /** 生产路径请用 getDefaultSession()；本函数仅为测试/自定义场景保留（options 非空时独立建会话）。 */
+  function getSession(options) {
+    if (options) return createSession(options);
+    return getDefaultSession();
   }
 
   var api = Object.freeze({
     CONFIDENCE_RANK: CONFIDENCE_RANK,
+    TRACK_CAP: TRACK_CAP,
     enrichCandidate: enrichCandidate,
     createSession: createSession,
+    getDefaultSession: getDefaultSession,
     getSession: getSession,
     defaultProbeInput: defaultProbeInput
   });
