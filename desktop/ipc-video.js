@@ -524,7 +524,7 @@ function initIpc(options) {
       delete o.streamTaskId;
       delete o.streamBtih;
       const r = await mpvCtrl.createOverlay(o); return r;
-    } catch (err) { return { ok: false, error: err.message }; }
+    } catch (err) { return { ok: false, error: normalizeStreamError(err) }; }
   });
   handle('stellaflix-video:mpv-overlay-destroy', async (playerId) => {
     try { const r = await mpvCtrl.destroyOverlay(playerId); return { ok: true, data: r }; }

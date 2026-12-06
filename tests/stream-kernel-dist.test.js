@@ -290,6 +290,20 @@ test('B4-dist：dist-manifest 模块缺失时保持既有存在性解析语义',
   assert.strictEqual(d.error, null);
 });
 
+test('B4-dist：校验模块缺失时经注入 logger 告警一次（跳过但不静默）', () => {
+  const { path: cand, buf } = tmpCandidate('warn', Buffer.from('self-built'));
+  const logs = [];
+  const h = loadKernel({ noDistModule: true, files: { [cand]: buf } });
+  h.mod.createStreamKernel({
+    executable: cand,
+    dataDir: path.join(ROOT, '_scratch', 'b4-probe', 'kernel-data'),
+    watchdog: false,
+    logger: (...a) => logs.push(a.join(' ')),
+  });
+  assert.strictEqual(logs.length, 1, '应有一次告警');
+  assert.match(logs[0], /rqbit 分发校验模块不可用/);
+});
+
 test('B4-dist：缺二进制仍为 RQBIT_NOT_FOUND（校验开启不改变缺文件语义）', () => {
   const orig = distMod.readManifest;
   distMod.readManifest = () => ({ version: '9.1.0', sha256: 'c'.repeat(64), sizeBytes: 1 });
@@ -341,6 +355,11 @@ test('B4-dist：extraResources 目标命中内核解析候选，许可证文本�
 
   const licEntry = entries.find((e) => e.from === 'licenses/rqbit');
   assert.ok(licEntry, '许可证目录应随包');
+
+  const beta = JSON.parse(fs.readFileSync(path.join(ROOT, 'electron-builder.internal-beta.json'), 'utf8'));
+  const betaBin = (beta.extraResources || []).find((e) => e.from === '_up_/resources/rqbit');
+  assert.ok(betaBin, '内部灰度配置也需同款 extraResources');
+  assert.strictEqual(betaBin.to, 'resources/rqbit');
   const licenseText = fs.readFileSync(path.join(ROOT, 'licenses', 'rqbit', 'LICENSE.Apache-2.0.txt'), 'utf8');
   assert.match(licenseText, /Apache License/);
   assert.match(licenseText, /Version 2\.0, January 2004/);
@@ -361,8 +380,44 @@ test('B4-dist：构建脚本导出清单元数据，缺二进制报 RQBIT_BINARY
   assert.strictEqual(buildScript.META.version, '9.1.0');
   assert.strictEqual(buildScript.META.license, 'Apache-2.0');
   assert.ok(buildScript.MANIFEST_PATH.endsWith(['desktop', 'stream-kernel', 'rqbit-dist.json'].join(path.sep)));
+  assert.strictEqual(
+    JSON.parse(fs.readFileSync(buildScript.MANIFEST_PATH, 'utf8')).sha256,
+    buildScript.OFFICIAL.sha256,
+    '入库清单应锚定官方基准',
+  );
   assert.throws(
     () => buildScript.buildManifest(path.join(os.tmpdir(), 'sfv-b4-definitely-missing.exe')),
     /RQBIT_BINARY_MISSING/,
   );
+});
+
+test('B4-dist：构建脚本独立基准——非官方二进制默认拒绝写入清单', () => {
+  assert.match(buildScript.OFFICIAL.sha256, /^[a-f0-9]{64}$/);
+  assert.ok(buildScript.OFFICIAL.sizeBytes > 0);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-b4-baseline-'));
+  try {
+    const fake = path.join(dir, 'rqbit.exe');
+    fs.writeFileSync(fake, Buffer.from('not-the-official-build'));
+    const before = fs.readFileSync(buildScript.MANIFEST_PATH, 'utf8');
+
+    assert.throws(() => buildScript.buildManifest(fake), /RQBIT_BINARY_MISMATCH/);
+    assert.strictEqual(
+      fs.readFileSync(buildScript.MANIFEST_PATH, 'utf8'),
+      before,
+      '失败不得改写已入库清单（防循环锚点）',
+    );
+
+    // 显式 --accept-mismatch 放行：写临时清单并留审计标记，不触碰入库文件
+    const out = path.join(dir, 'manifest.json');
+    const { manifest } = buildScript.buildManifest(fake, { acceptMismatch: true, manifestPath: out });
+    assert.strictEqual(manifest.officialMismatchAccepted, true);
+    assert.strictEqual(
+      manifest.sha256,
+      crypto.createHash('sha256').update(fs.readFileSync(fake)).digest('hex'),
+    );
+    assert.ok(fs.existsSync(out));
+    assert.strictEqual(fs.readFileSync(buildScript.MANIFEST_PATH, 'utf8'), before, '接受路径也不得改写入库清单');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

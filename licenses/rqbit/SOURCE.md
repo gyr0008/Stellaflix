@@ -9,6 +9,8 @@
   `resources/resources/rqbit/rqbit.exe`；`desktop/stream-kernel/index.js` 的解析候选
   已覆盖该路径。二进制不入库，仅投放于 `_up_/resources/rqbit/`（见该目录 README）。
 - 校验：`desktop/stream-kernel/rqbit-dist.json`；内核运行时做 SHA256 轻校验。
+  清单由 `scripts/build-rqbit-dist.js` 生成，脚本内置官方 v9.1.0 独立基准
+  （`sha256=9fb0c0db…f3cbc`、`sizeBytes=12760064`），不符默认拒绝写入。
   固定错误码：缺文件 `RQBIT_NOT_FOUND`、哈希不一致 `RQBIT_CHECKSUM_MISMATCH`、
   候选不可读 `RQBIT_UNREADABLE`、清单缺失/损坏 `RQBIT_DIST_MANIFEST_INVALID`
   （均失败关闭，不静默降级）。

@@ -53,12 +53,27 @@ const createRqbitClient = require('./rqbit-client').createRqbitClient;
 const requiredJobObject = require('../win32-job-object');
 
 // B4：分发清单校验器。require 放 try 中且只在拿到函数时启用——vm 沙盒测试可能
-// 注入空模块，此时保持既有「仅存在性解析」语义，不因新依赖缺失而抛错。
+// 注入空模块，此时保持既有「仅存在性解析」语义（兼容嵌入测试/极端裁剪环境），
+// 不因新依赖缺失而抛错；但加载失败必须留下告警，绝不静默降级。
 let verifyRqbitCandidate = null;
+let distManifestLoadError = '';
 try {
   const dist = require('./dist-manifest');
   if (dist && typeof dist.verifyRqbitCandidate === 'function') verifyRqbitCandidate = dist.verifyRqbitCandidate;
-} catch (_) { verifyRqbitCandidate = null; }
+  else distManifestLoadError = 'dist-manifest 未导出 verifyRqbitCandidate';
+} catch (e) {
+  distManifestLoadError = String((e && e.message) || e);
+}
+if (!verifyRqbitCandidate && process && process.type === 'browser') {
+  // 仅 Electron 主进程在模块加载即告警；纯 Node / vm 沙盒不制造测试噪声。
+  // 运行期创建实例时还会经注入 logger 再告警一次（覆盖无 Node 环境的嵌入方）。
+  try {
+    process.emitWarning(
+      '[stream-kernel] rqbit 分发校验模块不可用，已降级为仅存在性解析（完整性校验关闭）：'
+        + distManifestLoadError,
+    );
+  } catch (_) { /* 无 process 的极简环境忽略 */ }
+}
 
 const KERNEL_DEFAULTS = Object.freeze({
   authUser: 'stellaflix-stream',
@@ -355,6 +370,12 @@ function assignToJobObject(jobObject, proc, logger) {
  */
 function createStreamKernel(cfg) {
   const sk = normalizeKernelCfg(cfg);
+  if (!verifyRqbitCandidate) {
+    // B4：模块缺失时保持「仅存在性解析」以兼容嵌入/裁剪环境，但必须留下告警（不静默）
+    try {
+      sk.logger('[stream-kernel] 警告：rqbit 分发校验模块不可用，完整性校验已降级为仅存在性解析。' + distManifestLoadError);
+    } catch (_) { /* logger 注入方自行保证不抛 */ }
+  }
   // 仅当调用方显式提供 jobObject（含 null/undefined）时才覆盖默认模块，
   // 与 download-manager 的「require 桩可能是 undefined/null」语义一致，便于单测注入。
   const cfgObj = cfg && typeof cfg === 'object' ? cfg : {};

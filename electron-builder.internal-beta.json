@@ -43,6 +43,18 @@
     "!public/index.*.html",
     "public/index.html"
   ],
+  "extraResources": [
+    {
+      "from": "_up_/resources/rqbit",
+      "to": "resources/rqbit",
+      "filter": ["**/*"]
+    },
+    {
+      "from": "licenses/rqbit",
+      "to": "resources/licenses/rqbit",
+      "filter": ["**/*"]
+    }
+  ],
   "asar": true,
   "win": {
     "executableName": "Stellaflix_Beat",

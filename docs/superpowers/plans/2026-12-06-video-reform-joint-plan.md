@@ -53,17 +53,26 @@
 | B1 | 已完成 | 9723ef7 + 0ddfc24 | reviewer 无 P1；P2 竞态/合规留档已修 |
 | A2 | 已完成 | ed1ff39 + 返修提交 | reviewer 无 P1；P2×3 已闭环（服务改走 probeFast 真快探 / 相对路径按项目根解析 / 二进制携带 defer→A3）；顺手补输入 trim 与 '-' 注入拦截、缓存 500 条上限 |
 | B2 | 已完成 | ec409f6 + 返修提交 | reviewer 无 P1；P2×4 已闭环：凭据不下发渲染层（getUrl 脱敏 + 主进程注入 Authorization，argv/meta/listPlayers 均无 userinfo）、LRU 在用锁与删失败自愈、汇联页↔stream.list/getUrl 真实接线、kernel 注释口径修正；全量 382/382+新增用例 |
-| B4 | 已完成 | f75bb99 + 返修 | extraResources 打包 + rqbit-dist.json SHA256 运行时校验（固定码失败关闭）+ Apache-2.0/NOTICE 来源声明 + 未签名二进制静态评估；rqbit.exe 不入库；新增 13 例单测 |
+| B4 | 已完成 | f75bb99 + 两次返修 | extraResources 打包（含 internal-beta）+ rqbit-dist.json SHA256 运行时校验（固定码失败关闭）+ 清单脚本独立官方基准（防循环锚点）+ Apache-2.0/NOTICE 来源声明 + 未签名二进制静态评估；rqbit.exe 不入库；新增 15 例单测 |
 
 ## B4 交付记录（2026-12-06，f75bb99 + 返修）
 
 ### 打包与校验
 
-- `package.json` 新增 `build.extraResources`：`_up_/resources/rqbit → resources/rqbit`（命中内核既有候选 `<resourcesPath>/resources/rqbit/rqbit.exe`）、`licenses/rqbit → resources/licenses/rqbit`。二进制不入库（`.gitignore` 全局 `*.exe`），投放步骤见 `_up_/resources/rqbit/README.md`。
+- `package.json` 新增 `build.extraResources`：`_up_/resources/rqbit → resources/rqbit`（命中内核既有候选 `<resourcesPath>/resources/rqbit/rqbit.exe`）、`licenses/rqbit → resources/licenses/rqbit`。二进制不入库（`.gitignore` 全局 `*.exe`），投放步骤见 `_up_/resources/rqbit/README.md`；`electron-builder.internal-beta.json` 已同步同款配置（避免灰度包必然 RQBIT_NOT_FOUND）。
+- 清单生成有**独立基准防循环锚点**：`scripts/build-rqbit-dist.js` 内置官方 v9.1.0 期望 SHA256 / sizeBytes；被校验二进制不符时默认抛 `RQBIT_BINARY_MISMATCH`、拒绝写清单（绝不把放错版本/被替换的二进制固化为期望值），仅显式 `--accept-mismatch` 放行并输出警示 + 清单留 `officialMismatchAccepted` 审计标记。
 - 方案采用「构建期生成清单 + 运行时轻校验」：`desktop/stream-kernel/rqbit-dist.json`（版本 / 来源 / 体积 / SHA256 / 签名状态）由 `scripts/build-rqbit-dist.js` 从官方二进制生成并入库；内核解析命中后做 SHA256 比对。
   - 取舍：单次哈希 12.7MB 成本极低（仅 start / 诊断一次），能拦住安装后损坏、被替换、放错版本；但清单与二进制同包，不是供应链安全边界——真正的锚点是发版流程「只取官方 release + 固定校验值」与后续代码签名。`streamKernel.skipIntegrityCheck=true` 可显式跳过（自用构建场景），默认始终校验。
-- 降级固定码（全部失败关闭）：缺文件 `RQBIT_NOT_FOUND`（保持 B1 语义）；哈希不一致 `RQBIT_CHECKSUM_MISMATCH`；候选不可读 `RQBIT_UNREADABLE`；清单缺失/损坏 `RQBIT_DIST_MANIFEST_INVALID`。均不静默改用下一候选、不回落 qBt。新增 13 例单测：清单读取、命中 / 篡改 / 不可读 / io 注入、候选顺序回退、显式跳过、模块缺失兼容、缺文件、清单缺失失败关闭、`start()` 拒发子进程、打包配置与构建脚本。
-- 遗留：`electron-builder.internal-beta.json` 为独立配置、未同步 `extraResources`；内部灰度包需手工补该字段，否则内核按设计报 `RQBIT_NOT_FOUND`（不静默）。
+- 降级固定码（全部失败关闭）：缺文件 `RQBIT_NOT_FOUND`（保持 B1 语义）；哈希不一致 `RQBIT_CHECKSUM_MISMATCH`；候选不可读 `RQBIT_UNREADABLE`；清单缺失/损坏 `RQBIT_DIST_MANIFEST_INVALID`。均不静默改用下一候选、不回落 qBt。新增 15 例单测：清单读取、命中 / 篡改 / 不可读 / io 注入、候选顺序回退、显式跳过、模块缺失兼容与告警、缺文件、清单缺失失败关闭、`start()` 拒发子进程、打包配置、构建脚本基准与拒绝路径。
+- 校验模块加载失败时保留「仅存在性解析」以兼容嵌入测试/裁剪环境，但不静默：Electron 主进程模块加载即 `process.emitWarning`，实例创建再经注入 logger 告警一次（已有单测覆盖）。
+
+### 评审返修（P2×1 + 顺手项）
+
+- **P2（必修）**：清单生成脚本原先直接对被校验二进制算哈希并覆盖入库清单，构成循环锚点（放错版本会被静默固化为期望值）。已改为脚本内置官方 v9.1.0 基准（SHA256 / sizeBytes），不符默认失败且不改写入库清单；仅 `--accept-mismatch` 显式放行（警示 + 审计标记），README 同步「自用构建用 skipIntegrityCheck，勿重刷入库清单」口径；补测试验证失败不改写清单。
+- `desktop/ipc-video.js` 的 `mpv-overlay-create` catch 分支改用 `normalizeStreamError(err)`，避免 B4 固定码明细中的绝对路径进入渲染层。
+- `_up_/resources/rqbit/README.md` 补齐 `RQBIT_UNREADABLE` / `RQBIT_DIST_MANIFEST_INVALID` 错误码。
+- `electron-builder.internal-beta.json` 补同款 `extraResources`。
+- P3 登记：`mpv-overlay-destroy` catch 分支仍直传 `err.message`（同类风险，本批未改，避免扩大 diff）。
 
 ### 签名 / 杀软静态评估（B4 核心结论）
 
@@ -80,6 +89,6 @@
 
 ### 验证与后续
 
-- 定向验证：`tests/stream-kernel-dist.test.js` 13/13；stream-kernel 全部 8 个套件通过。
-- 全量 `node tests/run-all.js`：通过 388 / 总 389。唯一失败为 `video-bundle-scripts.test.js` ⑥「产物存在且与源码逐字节一致」——并发会话改动 `public/video/` 后未执行 `npm run bundle` 导致的过期 bundle，与 B4 无关（更早一轮另见 `search-filter-quality.test.js` 一次 `insertBefore` flaky 报错，复跑与单跑均 PASS）。
+- 定向验证：`tests/stream-kernel-dist.test.js` 15/15；`tests/stream-kernel-ipc.test.js` 17/17（overlay-create 归一化改动）；stream-kernel 全部套件通过。
+- 全量 `node tests/run-all.js`：通过 389 / 总 389，全部通过（共享工作区口径；此前并发会话遗留的过期 bundle 已由对方修复）。
 - 留给 B5 真机验收：首帧 / 连播 / seek / 去重占盘 / 无残留 / 4K 高码率；并需真机确认安装后 `resources/resources/rqbit/rqbit.exe` 命中与校验行为正常。
