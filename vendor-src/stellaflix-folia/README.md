@@ -17,7 +17,7 @@ Folia **0.8.2**（上游仓库 [chthollyphile/folia-major](https://github.com/ch
 
 ## 构建配方
 
-1. 取完整 Folia 0.8.2 源码 checkout（含 `src/`、`packages/`、`dev/`），本机验证副本见 `_scratch/folia-0802-build`。
+1. 取完整 Folia 0.8.2 源码 checkout（含 `src/`、`packages/`、`dev/`）。本目录不含上游源码与依赖，需自行准备 checkout。
 2. 在本目录与 checkout 之间叠加：把 `src/stellaflix/`、`vite.stellaflix.config.ts`、`stellaflix.html` 覆盖到 checkout 根。
 3. 安装依赖（`kugoumusicapi` 是 GitHub tarball，必须放开远程包白名单）：
 
@@ -51,7 +51,7 @@ Folia **0.8.2**（上游仓库 [chthollyphile/folia-major](https://github.com/ch
 7. 部署到仓库（会清空并重建 `public/vendor/folia/assets`，部署前请先备份现产物）：
 
    ```
-   node scripts/deploy-vendor.cjs --upstream <checkoutRoot>
+   node scripts/deploy-vendor.cjs --dist <checkout>/dist-stellaflix --upstream <checkoutRoot>
    ```
 
    该脚本用上游版本号与 `--reference`（缺省 `v<version>`）写两份出处记录

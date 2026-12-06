@@ -9,7 +9,7 @@
 // 默认按「本脚本位于 <repo>/vendor-src/stellaflix-folia/scripts」推导：
 //   repo      仓库根目录（默认 = 脚本目录上三级：scripts/ -> stellaflix-folia/ -> vendor-src/ -> 仓库根）
 //   vendor    部署目标（默认 <repo>/public/vendor/folia）
-//   dist      构建产物目录（默认 <repo>/_scratch/folia-0802-build/dist-stellaflix）
+//   dist      构建产物目录（必填，例如 <checkout>/dist-stellaflix；不猜本机路径）
 //   upstream  上游 Folia 源码目录（可选）：取 package.json 版本号与 LICENSE/THIRD-PARTY-LICENSES.txt。
 //             不传则不猜本机路径——版本记为 unknown、跳过许可文件覆盖，并在 retrievedFrom 里写通用说明。
 //   reference 上游修订号（可选）：写进两份出处记录的 referenceRevision 字段。
@@ -54,7 +54,8 @@ const opts = parseArgs(process.argv.slice(2));
 const scriptDir = __dirname;
 const repo = path.resolve(opts.repo || path.join(scriptDir, '..', '..', '..'));
 const vendor = path.resolve(opts.vendor || path.join(repo, 'public/vendor/folia'));
-const dist = path.resolve(opts.dist || path.join(repo, '_scratch/folia-0802-build/dist-stellaflix'));
+const dist = opts.dist ? path.resolve(opts.dist) : null;
+if (!dist) fail('缺少 --dist：请传构建产物目录（例如 <checkout>/dist-stellaflix）');
 // 上游源码目录不猜本机路径：可选，缺失时版本记 unknown、跳过许可文件覆盖。
 const upstream = opts.upstream ? path.resolve(opts.upstream) : null;
 const manifestFile = path.resolve(opts.manifest || path.join(scriptDir, 'generated-modules.json'));
