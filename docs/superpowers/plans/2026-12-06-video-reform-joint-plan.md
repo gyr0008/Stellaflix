@@ -36,7 +36,7 @@
 | B2 | 最小可播闭环：IPC/preload 桥接（stream-kernel 操作，sender 校验）+ `stream-store`（btih 索引/LRU/目录布局）+ huilian-player-bar 用 `streamUrl` 起播 + mpv streaming profile（缓存预读/stall 超时/回落 qBt）；单测；真机公网 swarm 复测（阻断则如实登记） | ✅ 完成（ec409f6 + 返修提交，新增约 60 例；真机公网 add→metadata→Range 206 PASS，本机无 mpv 未起播） |
 | B3 | 灰度与设置：`mode=off/gray/on` 生效、设置 UI、失败回落与诊断面板、不做种契约落实（播毕/删除调用 remove） | ⬜ |
 | B4 | 打包分发：rqbit.exe 进 `extraResources`、未签名 exe 的 SmartScreen/杀软评估、体积与 Apache-2.0 文本随附、来源与校验值文档 | ✅ 完成（f75bb99；签名/杀软静态评估见「B4 交付记录」） |
-| B5 | 真机整链路验收：对照 POC 判据逐项签字（首帧、连播、seek、去重占盘、无残留、4K 高码率） | ⬜ |
+| B5 | 真机整链路验收：对照 POC 判据逐项签字（首帧、连播、seek、去重占盘、无残留、4K 高码率） | ✅ 完成（真机/安装态逐项签字见「B5 验收记录」；swarm/播放器因环境缺项记 BLOCKED） |
 
 ## 全局红线（每批生效）
 
@@ -54,6 +54,7 @@
 | A2 | 已完成 | ed1ff39 + 返修提交 | reviewer 无 P1；P2×3 已闭环（服务改走 probeFast 真快探 / 相对路径按项目根解析 / 二进制携带 defer→A3）；顺手补输入 trim 与 '-' 注入拦截、缓存 500 条上限 |
 | B2 | 已完成 | ec409f6 + 返修提交 | reviewer 无 P1；P2×4 已闭环：凭据不下发渲染层（getUrl 脱敏 + 主进程注入 Authorization，argv/meta/listPlayers 均无 userinfo）、LRU 在用锁与删失败自愈、汇联页↔stream.list/getUrl 真实接线、kernel 注释口径修正；全量 382/382+新增用例 |
 | B4 | 已完成 | f75bb99 + 两次返修 | extraResources 打包（含 internal-beta）+ rqbit-dist.json SHA256 运行时校验（固定码失败关闭）+ 清单脚本独立官方基准（防循环锚点）+ Apache-2.0/NOTICE 来源声明 + 未签名二进制静态评估；rqbit.exe 不入库；新增 15 例单测 |
+| B5 | 已完成 | 本批显式路径提交（哈希由调度侧核对后回填） | 真机/安装态逐项签字：运行时完整性 / 内核冒烟 / store 三项 PASS；公网 swarm 与播放器起播因环境缺项 BLOCKED（附证据与承接建议）；顺手修正 `stream-store.remove` JSDoc 契约错述并补 1 例回归测 |
 
 ## B4 交付记录（2026-12-06，f75bb99 + 返修）
 
@@ -92,3 +93,83 @@
 - 定向验证：`tests/stream-kernel-dist.test.js` 15/15；`tests/stream-kernel-ipc.test.js` 17/17（overlay-create 归一化改动）；stream-kernel 全部套件通过。
 - 全量 `node tests/run-all.js`：通过 389 / 总 389，全部通过（共享工作区口径；此前并发会话遗留的过期 bundle 已由对方修复）。
 - 留给 B5 真机验收：首帧 / 连播 / seek / 去重占盘 / 无残留 / 4K 高码率；并需真机确认安装后 `resources/resources/rqbit/rqbit.exe` 命中与校验行为正常。
+
+## B5 验收记录（2026-12-06，真机 / 安装态）
+
+- 环境：Windows x64、Node v24.18.0；被测二进制为官方 rqbit.exe v9.1.0（SHA256 `9fb0c0db…f3cbc`），取自 `_scratch/poc-b/bin/`（不入库），通过内核解析链真实 spawn。
+- 验收脚本全部位于 `_scratch/b5-verify/`（`_scratch/` 已被 .gitignore 忽略，不进仓库）：`integrity.js`、`kernel-smoke.js`、`magnet-classify.js`、`store-verify.js`。
+- 说明：B5 按「真机/安装态可复现」口径执行；凡依赖公网 P2P 出口或本机 mpv 资产的条目，若环境缺项一律如实记 BLOCKED 并给取证，不伪造数据。
+
+### 逐项签字表
+
+| # | 验收项 | 结论 | 关键证据（摘要） |
+|---|---|---|---|
+| 1 | 运行时完整性：安装态路径解析 + SHA256 校验 + 固定错误码 | **PASS** | 伪装 `process.resourcesPath=<install>/resources` 并把官方二进制投放到 `<resourcesPath>/resources/rqbit/rqbit.exe` 后命中，`error=null / integrityChecked=true`；独立哈希 size=12760064、sha256=`9fb0c0db…f3cbc`（820ms 冷读）与清单一致 |
+| 2 | 内核冒烟：start→health→stop（真实二进制） | **PASS** | `startMs=1346`（含一次 SHA256）、`health ok version=9.1.0`、`stopMs=4`；stop 后 `tasklist /FI "PID eq <pid>"` 返回「No tasks are running」（无残留进程） |
+| 3 | swarm 流式：公网 magnet add→metadata→Range 206 | **BLOCKED** | 公网 Ubuntu magnet 在默认 15s 与放宽 90s 下均 `RQBIT_TIMEOUT`；UDP DHT 探测 timeout、BT peer TCP 口 ECONNREFUSED（详见下文） |
+| 4 | 播放器起播：streamUrl → mpv / `<video>` | **BLOCKED** | `_up_/mpv/mpv.exe`、`_up_/ffmpeg/mpv.exe`、`mpv-1.dll` 全缺；打包配置无 mpv 投放项（详见下文） |
+| 5 | store 行为：btih 索引 / LRU / remove 真实文件系统抽查 | **PASS** | 8/8 断言通过：LRU 淘汰最久未播、在用锁跳过、forget 留目录 / delete 删目录、重复删除 false、索引持久化与损坏重建（详见下文） |
+
+### 项 1 运行时完整性（PASS）
+
+方法：`_scratch/b5-verify/integrity.js` 在 require 内核前用 `Object.defineProperty(process,'resourcesPath',…)` 指向临时目录 `_scratch/b5-verify/installed`，模拟 electron-builder `extraResources` 的投放结果（`to: resources/rqbit`），随后调用真实 `desktop/stream-kernel/index.js` 的 `diagnoseRqbitExecutable`。
+
+- 场景 A（安装态命中）：`found=…\installed\resources\rqbit\rqbit.exe`，`error=null`，`integrityChecked=true`，`rejected=undefined`。
+- 场景 B（缺文件）：`found=null`，`error=RQBIT_NOT_FOUND`，提示指向 `_up_/resources/rqbit` 且明示「不会静默回落到 qBt」。
+- 场景 C（篡改末字节）：`error=RQBIT_CHECKSUM_MISMATCH`，`rejected[0]` 记录 expected/actual（失败关闭，未改用后续候选）。
+- 场景 D（`skipIntegrityCheck=true`）：仍命中，`integrityChecked=false`（自用构建开关生效）。
+- 场景 E（显式 `executable` 覆盖）：回归 B1 语义，命中正常。
+- 成功路径不落日志（仅 `started/stopped`），符合「凭据/绝对路径不入日志」约束。
+
+### 项 2 内核冒烟（PASS）
+
+命令：`node _scratch/b5-verify/kernel-smoke.js`。启动参数为数组形态（仅回环 API、随机高位端口、随机 Basic Auth、禁 UPnP/LSD/DHT 持久化）；子进程 pid 挂入既有 Job Object 语义（`assign` 守卫）。实测：
+
+```
+start ok pid=36736 port=64309 startMs=1346
+health ok=true healthMs=0 data={"server":"rqbit","version":"9.1.0",...完整 API 清单}
+stop  ok stopMs=4 state.running=false client=null
+tasklist_after_stop=["INFO: No tasks are running which match the specified criteria."]
+```
+
+日志仅 `started pid=36736 addr=http://127.0.0.1:64309` 与 `stopped`，无口令、无绝对路径。
+
+### 项 3 swarm 流式（BLOCKED，环境原因）
+
+尝试对象：Ubuntu 24.04.5.1 官方 magnet（btih `43519d14…49fa`，单文件 6.25GB，https tracker）。
+
+- `addMagnet` 默认超时 15s → `RQBIT_TIMEOUT`；放宽客户端超时至 90s → 仍 `RQBIT_TIMEOUT`。
+- 分类取证（`magnet-classify.js`，8s×3）：`public-ubuntu` / `dead-local-tracker`(127.0.0.1:1) / `no-tracker-dht-only` 三种 magnet 全部 `RQBIT_TIMEOUT`；对照「本地 .torrent 文件路径」POST 仅 1ms 即返回 `HTTP_400`——说明本地 HTTP API 与请求链路本身响应正常，阻塞点在 magnet 元数据解析所需的 tracker/DHT/peer 网络。
+- 网络探测：UDP DHT `dht.transmissionbt.com:6881` 发送后 timeout；TCP tracker 主机 `185.125.190.59:443` 可连；BT peer 口 `185.125.190.59:6917` `ECONNREFUSED`。
+- 与 POC-B 记录一致：`_scratch/poc-b/result.json` 的 `real_swarm_test` 已载明同环境「tracker HTTPS 可达但唯一 peer 不支持扩展握手、DHT bootstrap 全 timeout、UDP 被阻断」，本批复核结论相同，未伪造数据。
+- 范围映射：§5.2 判据 1（首帧）/2（连播）/3（seek）依赖真实公网 swarm，无法在本环境复测；判据 4（去重占盘）在 POC-B 已 PASS（重复 POST 返回同一 id、任务数不变），本批 store 侧的去重索引抽查亦 PASS，但未重跑 rqbit 二次 add。
+- 承接建议：在具备公网 P2P 出口的灰度机/网络对 btih `43519d14…` 复测 add→metadata→Range 206，并以 ±60s seek 复测判据 3；或后续批用受控本地 swarm（POC-B 的 tracker/seeder 脚本）复跑 Range 矩阵，作为「内核侧能力」证据。
+
+### 项 4 播放器起播（BLOCKED，资产缺项）
+
+- 本机核查：`_up_/mpv/mpv.exe`、`_up_/ffmpeg/mpv.exe`、`_up_/ffmpeg/mpv-1.dll`（以及 `ffmpeg.exe`/`ffprobe.exe`）全部缺失；`_up_/` 下仅有 `resources/rqbit/README.md`。
+- 打包核查：`package.json` 与 `electron-builder.internal-beta.json` 的 `build.extraResources` 仅含 `_up_/resources/rqbit → resources/rqbit` 与 `licenses/rqbit → resources/licenses/rqbit`，无任何 mpv/ffmpeg 投放项。
+- 影响：`huilian-player-bar` 用 `streamUrl` 起 mpv overlay / HTML video 的真机首帧、连播、seek、overlay 销毁时序、4K 高码率表现均无法在本工作区验证（B2 交付已注明「本机无 mpv 未起播」）。
+- 承接项（登记，不在 B5 实施）：mpv/ffmpeg/ffprobe 随包分发与 `extraResources`/路径解析接线（与 A2/A3 的 ffprobe「随包携带 + SHA256」defer 登记合并处理）；随后在装有 mpv 的灰度机执行真机起播验收。
+
+### 项 5 store 行为（PASS）
+
+命令：`node _scratch/b5-verify/store-verify.js`（真实临时目录 + 真实 fs），8/8 通过：
+
+- LRU 顺序：X(1000B, lastPlayedAt=5000) 保留、Y(800B, addedAt=2000) 被淘汰且目录删除——按 `lastPlayedAt||addedAt` 升序淘汰正确。
+- 在用锁：把最旧的 X 上锁后触发淘汰，X 保留、Y 被淘汰（locked 跳过生效）。
+- remove 语义：`deleteFiles=false` 清条目但保留目录（对齐 forget）；`deleteFiles=true` 清条目并删目录；重复删除返回 `false`。
+- 持久化：索引文件落盘；新实例重载 `count=2`；索引写坏后按磁盘目录重建 `count=2`。
+
+### 本批顺手修复与登记项
+
+- 修复（≤几行，文案级）：`desktop/stream-kernel/stream-store.js` 的 `remove()` JSDoc 原写「幂等：不存在也返回 true」，与实现（返回该条目此前是否存在，不存在为 false）相反。行为经 B2 测试确认是有意为之（IPC delete 忽略返回值做幂等成功），故只修正文档并补 1 例回归测 `tests/stream-kernel-b5.test.js`（锁死「未入索引不得谎报存在 / 重复删除 false」契约）。
+- 登记 1（缓存口径）：`remove(btih, {deleteFiles:false})` 保留的文件不再计入索引与 LRU 统计（`stats()` 只累加在册条目），只有在索引缺失/损坏触发按盘重建时才会被重新认领；大量「forget 留文件」会绕过 `maxCacheBytes` 口径。建议后续批评估是否把无索引孤儿目录纳入盘点（对齐 §3.8 清理器）。
+- 登记 2（超时预算）：公网 magnet 的 `addMagnet` 会等待 rqbit 元数据解析，当前由客户端 `timeoutMs`（默认 15s）兜底；桥接层 `waitForStreamMetadata` 的 `metadataTimeoutMs` 只覆盖 add 之后的轮询。建议后续批明确「add 阶段也纳入 metadataTimeoutMs 预算」，避免弱网下 IPC 长挂。
+- 登记 3（沿用 B4 P3）：`mpv-overlay-destroy` catch 分支仍直传 `err.message`，同类绝对路径外泄风险，待后续小批统一归一。
+
+### 验证与后续
+
+- 定向验证：`node --test tests/stream-kernel-b5.test.js` 1/1 通过；`tests/stream-kernel-dist.test.js`、`tests/stream-kernel-process.test.js`、`tests/stream-kernel-store.test.js`、`tests/stream-kernel-ipc.test.js` 全绿。
+- 全量 `node tests/run-all.js`：通过 391 / 总 391，全部通过（共享工作区口径；较 B4 记录基线 389 净增 2，其中本批新增 1 例，其余来自并发会话在用例）。
+- 留给后续：公网 swarm 复测（判据 1–3）、真机 mpv 起播（首帧/连播/seek/4K/overlay 时序）、mpv+ffprobe 随包分发、缓存口径与 add 超时预算两项登记。

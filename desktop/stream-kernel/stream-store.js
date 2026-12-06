@@ -276,7 +276,8 @@ function createStreamStore(opts) {
     /**
      * 删除条目。deleteFiles=true 时连 <cacheDir>/stream/<btih>/ 一起删；
      * **删目录失败时保留索引条目并持久化原状**（可重试自愈，不静默丢计数）；
-     * 返回是否删掉了索引条目（幂等：不存在也返回 true）。
+     * 返回该条目此前是否存在：true=确有条目被移除；false=本就不存在。
+     * 调用方若需要「幂等成功」语义应忽略返回值（IPC delete 即如此），不要据 false 判失败。
      */
     remove(btih, options) {
       assertBtih(btih);
