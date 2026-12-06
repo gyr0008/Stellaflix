@@ -23,10 +23,10 @@
 |---|---|---|
 | A1 | `public/video/quality/quality-core.js` 纯函数 + 单测 | ✅ 完成（39bdf64 + 返修 24db240，16 例） |
 | A2 | ffprobe 探测服务：`desktop/quality/probe-service.js`（缓存/TTL/并发复用/日志净化）+ ffprobe 路径解析与二进制携带方案 + 收口 `probeFast` gap；单测 | ✅ 完成（ed1ff39 + 返修提交，20 例）；二进制携带/校验打包 **defer→A3** |
-| A3 | 渲染接入：IPC/preload 桥接（sender 校验、白名单）+ `public/video/quality/probe-client.js`（会话队列/退避/缓存读）+ 候选 enrich（stale 守卫）；单测 | ⬜ |
-| A4 | 面板与筛选：片源选择器「实测」徽章、最低清晰度过滤、来源站筛选（仅展示，不改自动选源）；单测 | ⬜ |
-| A5 | 词表并轨：`search-filter-core` 与 qualityCore 统一，两侧同修「第N集」类误判，保留旧夹具回归护栏；单测 | ⬜ |
-| A6 | 源注册表 `source-registry.js`（投影聚合/启用禁用/优先级/localStorage）+ IMDb 存在性维度；单测 | ⬜ |
+| A3 | 渲染接入：IPC/preload 桥接（sender 校验、白名单）+ `public/video/quality/probe-client.js`（会话队列/退避/缓存读）+ 候选 enrich（stale 守卫）；单测 | ✅ 完成（017561c + 返修 3309831，35 例） |
+| A4 | 面板与筛选：片源选择器「实测」徽章、最低清晰度过滤、来源站筛选（仅展示，不改自动选源）；单测 | ✅ 完成（df0f37b + 返修 41b51a3，32 例） |
+| A5 | 词表并轨：`search-filter-core` 与 qualityCore 统一，两侧同修「第N集」类误判，保留旧夹具回归护栏；单测 | ✅ 完成（5e3cd44，14 例；无 P1/P2 直接收口） |
+| A6 | 源注册表 `source-registry.js`（投影聚合/启用禁用/优先级/localStorage）+ IMDb 存在性维度；单测 | ✅ 完成（1806f30 + 返修 69a223c，17 例） |
 
 ### B 线（BT 流式内核）
 
@@ -34,7 +34,7 @@
 |---|---|---|
 | B1 | `desktop/stream-kernel/`（rqbit 托管 + 客户端 + btih）+ 单测 | ✅ 完成（9723ef7 + 返修 0ddfc24，38 例） |
 | B2 | 最小可播闭环：IPC/preload 桥接（stream-kernel 操作，sender 校验）+ `stream-store`（btih 索引/LRU/目录布局）+ huilian-player-bar 用 `streamUrl` 起播 + mpv streaming profile（缓存预读/stall 超时/回落 qBt）；单测；真机公网 swarm 复测（阻断则如实登记） | ✅ 完成（ec409f6 + 返修提交，新增约 60 例；真机公网 add→metadata→Range 206 PASS，本机无 mpv 未起播。注：该 PASS 取自 2026-12-06 日间某一网络窗口，此后日内网络策略变化使 UDP/DHT 与 BT peer TCP 出口受限，B5 同日复测已转为 BLOCKED；两项结论不矛盾，复测须记录当时网络条件） |
-| B3 | 灰度与设置：`mode=off/gray/on` 生效、设置 UI、失败回落与诊断面板、不做种契约落实（播毕/删除调用 remove） | ⬜ |
+| B3 | 灰度与设置：`mode=off/gray/on` 生效、设置 UI、失败回落与诊断面板、不做种契约落实（播毕/删除调用 remove） | ✅ 完成（186d2fd + 返修 a61c47b，25 例） |
 | B4 | 打包分发：rqbit.exe 进 `extraResources`、未签名 exe 的 SmartScreen/杀软评估、体积与 Apache-2.0 文本随附、来源与校验值文档 | ✅ 完成（f75bb99；签名/杀软静态评估见「B4 交付记录」） |
 | B5 | 真机整链路验收：对照 POC 判据逐项签字（首帧、连播、seek、去重占盘、无残留、4K 高码率） | ✅ 完成（真机/安装态逐项签字见「B5 验收记录」；swarm/播放器因环境缺项记 BLOCKED） |
 
@@ -55,6 +55,18 @@
 | B2 | 已完成 | ec409f6 + 返修提交 | reviewer 无 P1；P2×4 已闭环：凭据不下发渲染层（getUrl 脱敏 + 主进程注入 Authorization，argv/meta/listPlayers 均无 userinfo）、LRU 在用锁与删失败自愈、汇联页↔stream.list/getUrl 真实接线、kernel 注释口径修正；全量 382/382+新增用例 |
 | B4 | 已完成 | f75bb99 + 两次返修 | extraResources 打包（含 internal-beta）+ rqbit-dist.json SHA256 运行时校验（固定码失败关闭）+ 清单脚本独立官方基准（防循环锚点）+ Apache-2.0/NOTICE 来源声明 + 未签名二进制静态评估；rqbit.exe 不入库；新增 15 例单测 |
 | B5 | 已完成 | `a31dff7`（内容承载）+ 空提交 `e09d983`（B5 补记标签）；真 A5 内容为 `5e3cd44` | 历史错位说明：B5 三文件提交时被并发会话的无 pathspec `git commit` 一并带入 `a31dff7`，而该提交信息被误写为「A5：质量词表并轨 quality-core…」，其实际 diff 仅为 B5 的 `stream-store.js` / `tests/stream-kernel-b5.test.js` / 本计划文档；A5 自身内容另由 `5e3cd44` 正常提交。按红线未改写历史，故补空提交 `e09d983` 挂 B5 标签。验收：运行时完整性 / 内核冒烟 / store 三项 PASS；公网 swarm 与播放器起播因环境缺项 BLOCKED（附证据与承接建议）；顺手修正 `stream-store.remove` JSDoc 契约错述并补 1 例回归测 |
+| A3 | 已完成 | 017561c + 3309831 | reviewer 无 P1；P2×2 已闭环（会话生命周期接线 + versions 上限、K 全局预算）；顺手移除 persistent URL 落盘口子、dispose 后调用快速失败 |
+| A4 | 已完成 | df0f37b + 41b51a3 | reviewer 无 P1；P2 已闭环（appendSource 补画筛选条 + enrich onItem→refresh 渐进回填徽章）；顺手文本标签优先采信 c.quality |
+| A5 | 已完成 | 5e3cd44 | reviewer 无 P1/P2；词表并轨 + 第N集守卫 + 2K/1440P 档；差异清单见报告（HDR 收窄、Full HD 覆盖等已登记） |
+| A6 | 已完成 | 1806f30 + 69a223c | reviewer 正确性侧无 P1/P2；安全侧 P2 已闭环（启用覆盖与 store 一致性 + 跨面板同步）；normalizePriority 收紧 |
+| B3 | 已完成 | 186d2fd + a61c47b | reviewer 无 P1；P2×2 已闭环（缓存上限即时生效、设置回显一致）；播毕 remove 仅 eof 触发 |
+
+## 收尾状态（2026-12-06）
+
+- 联合计划 A1–A6 / B1–B5 全部完成；每批恰好一次双子代理 reviewer，P1/P2 均已返修闭环。
+- 全量测试：393/393（共享工作区口径，含并发会话用例）；bundle `--check` 逐字节一致。
+- 两处流程事件已登记：① A5/B5 共享索引误扫导致提交信息错位（内容承载于 `a31dff7`，见进度表 B5 行说明）；② 共享工作区大量他人 WIP 全程保留未动。
+- 遗留承接清单（下阶段）：公网 swarm 复测（需 P2P 出口灰度机，add/元数据预算建议 ≥30s）；mpv/ffmpeg/ffprobe 随包投放与真机起播验收（首帧/连播/seek/overlay 时序）；`mpv-overlay-destroy` err.message 归一；注册表优先级注入候选排序与授权源（proto:*）接线；IMDb 评分维度（O2）。
 
 ## B4 交付记录（2026-12-06，f75bb99 + 返修）
 
