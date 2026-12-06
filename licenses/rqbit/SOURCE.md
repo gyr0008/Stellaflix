@@ -8,8 +8,10 @@
 - 打包：由 `package.json` 的 `build.extraResources` 复制到安装包
   `resources/resources/rqbit/rqbit.exe`；`desktop/stream-kernel/index.js` 的解析候选
   已覆盖该路径。二进制不入库，仅投放于 `_up_/resources/rqbit/`（见该目录 README）。
-- 校验：`desktop/stream-kernel/rqbit-dist.json`；内核运行时做 SHA256 轻校验，
-  失败报 `RQBIT_CHECKSUM_MISMATCH`，缺文件报 `RQBIT_NOT_FOUND`，均不静默降级。
+- 校验：`desktop/stream-kernel/rqbit-dist.json`；内核运行时做 SHA256 轻校验。
+  固定错误码：缺文件 `RQBIT_NOT_FOUND`、哈希不一致 `RQBIT_CHECKSUM_MISMATCH`、
+  候选不可读 `RQBIT_UNREADABLE`、清单缺失/损坏 `RQBIT_DIST_MANIFEST_INVALID`
+  （均失败关闭，不静默降级）。
 - 许可证全文：`LICENSE.Apache-2.0.txt`（本目录）。
 - 签名 / 杀软静态评估与取舍留档：见
   `docs/superpowers/plans/2026-12-06-video-reform-joint-plan.md`「B4 交付记录」。

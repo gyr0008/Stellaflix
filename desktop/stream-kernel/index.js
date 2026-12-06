@@ -162,7 +162,20 @@ function loadRqbitDistManifest() {
 function diagnoseRqbitExecutable(cfg) {
   const sk = normalizeKernelCfg(cfg);
   const candidates = collectRqbitCandidates(cfg);
-  const manifest = (!sk.skipIntegrityCheck && verifyRqbitCandidate) ? loadRqbitDistManifest() : null;
+  // 默认强制校验；清单缺失/损坏属于「无法验证」，失败关闭而不是静默跳过
+  const wantIntegrity = !sk.skipIntegrityCheck && !!verifyRqbitCandidate;
+  const manifest = wantIntegrity ? loadRqbitDistManifest() : null;
+  if (wantIntegrity && !manifest) {
+    return {
+      found: null,
+      candidates,
+      error: 'RQBIT_DIST_MANIFEST_INVALID',
+      hint: '未找到或无法解析 desktop/stream-kernel/rqbit-dist.json：为避免静默跳过校验，'
+        + '内核拒绝启动；请重新安装或确认自用构建后配置 streamKernel.skipIntegrityCheck=true。',
+      rejected: undefined,
+      integrityChecked: false,
+    };
+  }
   let found = null;
   const rejected = [];
   for (const c of candidates) {
@@ -191,14 +204,19 @@ function diagnoseRqbitExecutable(cfg) {
       });
     }
   }
-  const error = found ? null : (rejected.length ? 'RQBIT_CHECKSUM_MISMATCH' : 'RQBIT_NOT_FOUND');
+  // 混合原因时优先报校验不一致；单一「不可读」原样上抛，便于诊断
+  const error = found
+    ? null
+    : (rejected.length
+      ? (rejected.some((r) => r.code === 'RQBIT_CHECKSUM_MISMATCH') ? 'RQBIT_CHECKSUM_MISMATCH' : rejected[0].code)
+      : 'RQBIT_NOT_FOUND');
   const hint = found
     ? ''
     : (rejected.length
-      ? '检测到 rqbit.exe 但 SHA256 与 desktop/stream-kernel/rqbit-dist.json 不一致'
-        + '（可能被篡改/损坏或放错版本）：' + rejected.map((x) => x.path).join(' | ')
-        + '。请改用官方 v' + (manifest.version || '') + ' 二进制；'
-        + '确认自用构建可用 streamKernel.skipIntegrityCheck=true 跳过。'
+      ? 'rqbit.exe 候选未通过完整性检查：' + rejected.map((x) => x.code + '@' + x.path).join(' | ')
+        + '。SHA256 预期值见 desktop/stream-kernel/rqbit-dist.json；'
+        + '请改用官方 v' + (manifest.version || '') + ' 二进制，确认自用构建可用 '
+        + 'streamKernel.skipIntegrityCheck=true 跳过。'
       : '请把 rqbit.exe 放到 _up_/resources/rqbit/（或配置 streamKernel.executable 指定绝对路径），'
         + '随包分发需并入 extraResources；内核不会静默回落到 qBt。');
   return {

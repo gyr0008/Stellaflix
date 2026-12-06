@@ -231,6 +231,38 @@ test('B4-dist：首个候选校验失败时回退到后续通过校验的候选'
   }
 });
 
+test('B4-dist：清单缺失/损坏按 RQBIT_DIST_MANIFEST_INVALID 失败关闭（不静默跳过）', () => {
+  const orig = distMod.readManifest;
+  const { path: cand, buf } = tmpCandidate('manifest-missing', Buffer.from('candidate-exists'));
+  distMod.readManifest = () => null;
+  try {
+    const h = loadKernel({ files: { [cand]: buf } });
+    assert.strictEqual(h.mod.resolveRqbitExecutable({ executable: cand }), null);
+    const d = h.mod.diagnoseRqbitExecutable({ executable: cand });
+    assert.strictEqual(d.error, 'RQBIT_DIST_MANIFEST_INVALID');
+    assert.strictEqual(d.integrityChecked, false);
+    assert.ok(d.hint.includes('rqbit-dist.json'), d.hint);
+  } finally {
+    distMod.readManifest = orig;
+  }
+});
+
+test('B4-dist：候选不可读时代码透传 RQBIT_UNREADABLE', () => {
+  const orig = distMod.readManifest;
+  const { path: cand } = tmpCandidate('unreadable', Buffer.alloc(0));
+  distMod.readManifest = () => ({ version: '9.1.0', sha256: 'e'.repeat(64), sizeBytes: 1 });
+  try {
+    // existsSync 命中但 readFileSync 抛错（权限/占用场景）
+    const h = loadKernel({ existsSync: (p) => p === cand, files: {} });
+    const d = h.mod.diagnoseRqbitExecutable({ executable: cand });
+    assert.strictEqual(d.found, null);
+    assert.strictEqual(d.error, 'RQBIT_UNREADABLE');
+    assert.strictEqual(d.rejected[0].code, 'RQBIT_UNREADABLE');
+  } finally {
+    distMod.readManifest = orig;
+  }
+});
+
 test('B4-dist：skipIntegrityCheck=true 显式跳过校验', () => {
   const orig = distMod.readManifest;
   const { path: cand, buf } = tmpCandidate('skip', Buffer.from('self-built-binary'));
