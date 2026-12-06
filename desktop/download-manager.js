@@ -116,13 +116,20 @@ function start() {
     _proc.on('exit', code => { _log('qbt exit', code); _proc = null; });
     // Job Object 兜底：spawn 成功即纳入托管；失败只告警，不阻断启动与就绪轮询
     if (_proc.pid) {
-      // 守卫（E2）：宿主环境裁剪/测试桩可能不含 assign，裸调会 TypeError 拖垮 start()
-      if (typeof jobObject.assign === 'function') {
-        jobObject.assign(_proc.pid).then((r) => {
-          if (!r.ok) _log('job assign failed pid=' + _proc.pid, r.error || r.unsupported);
-        }).catch((e) => _log('job assign error pid=' + _proc.pid, e.message));
+      // 守卫（E2）：宿主环境裁剪/测试桩可能不含 assign（含 require 返回 undefined/null），裸调会 TypeError 拖垮 start()
+      const pid = _proc.pid;
+      if (typeof (jobObject && jobObject.assign) !== 'function') {
+        _log('job object unavailable pid=' + pid);
       } else {
-        _log('job object unavailable pid=' + _proc.pid);
+        // 同步抛错 / 返回非 Promise / 回调期间进程已退出（_proc 置空）都不得冒泡成 unhandledRejection
+        try {
+          const ret = jobObject.assign(pid);
+          Promise.resolve(ret).then((r) => {
+            if (!r || !r.ok) _log('job assign failed pid=' + pid, (r && r.error) || (r && r.unsupported));
+          }).catch((e) => _log('job assign error pid=' + pid, e.message));
+        } catch (e) {
+          _log('job assign error pid=' + pid, e.message);
+        }
       }
     }
     // 等 Web API 就绪；就绪后确保凭据，改密/落盘失败立即 reject（经 qbt-add 的 IPC {ok:false,error} 通道上浮，不再静默变砖）

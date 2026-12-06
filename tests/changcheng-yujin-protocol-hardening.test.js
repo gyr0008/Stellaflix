@@ -177,6 +177,23 @@ test('E2：同 host 跳转保留敏感头（同源重定向不构成外泄，行
   assert.strictEqual(requests[1].method, 'POST', '同源跳转保持方法');
 });
 
+test('E2：多跳（a→b→c）跨 host 敏感头全程剥离且普通头保留', async () => {
+  const { adapters, requests } = loadAdapters([
+    { status: 302, headers: { location: 'http://b.example/x' }, body: '' },
+    { status: 302, headers: { location: 'http://c.example/y' }, body: '' },
+    { status: 200, headers: {}, body: '{"ok":true}' },
+  ]);
+  const sent = { 'Authorization': 'Bearer a', 'sign': 's1', 'x-amz-date': 'd', 'X-Custom-Keep': 'yes' };
+  await adapters.__internals.httpRequest('http://a.example/api', { method: 'GET', headers: sent });
+  assert.strictEqual(requests.length, 3, '应发生两次跳转');
+  for (let i = 1; i < requests.length; i++) {
+    assert.strictEqual(requests[i].headers.Authorization, undefined, `第 ${i} 跳不得带 Authorization`);
+    assert.strictEqual(requests[i].headers.sign, undefined, `第 ${i} 跳不得带 sign`);
+    assert.strictEqual(requests[i].headers['x-amz-date'], undefined, `第 ${i} 跳不得带 x-amz-date`);
+    assert.strictEqual(requests[i].headers['X-Custom-Keep'], 'yes', `第 ${i} 跳应保留普通头`);
+  }
+});
+
 test('E2：isSensitiveHeader 前缀规则（x-amz-* 命中，普通 x- 头不误杀）', () => {
   const { adapters } = loadAdapters([]);
   const s = adapters.__internals.isSensitiveHeader;
@@ -290,7 +307,8 @@ function loadDownloadManager(jobObjectStub, logs) {
     './win32-job-object': jobObjectStub,
   };
   const sandbox = {
-    require: (id) => stubs[id] || {},
+    // 显式 undefined/null 桩必须原样返回，不能被 || {} 静默吞掉
+    require: (id) => (Object.prototype.hasOwnProperty.call(stubs, id) ? stubs[id] : {}),
     module: { exports: {} },
     __dirname: path.join(ROOT, 'desktop'),
     console: { log: (...a) => { if (logs) logs.push(a.map(String).join(' ')); } },
@@ -332,4 +350,80 @@ test('E2：assign 可用时照常纳入托管（守卫不误伤正常路径）',
   const r = await dm.start();
   assert.strictEqual(r, true);
   assert.ok(calls.indexOf(4321) >= 0, '应以子进程 pid 调用 assign');
+});
+
+/** start() 必须「先 pending（未同步失败），随后就绪轮询成功」——任何同步抛错都会让 early 变 rejected。 */
+async function expectStartPendingThenOk(dm) {
+  const p = dm.start();
+  const early = await Promise.race([
+    p.then(() => 'resolved', (e) => 'rejected:' + e.message),
+    sleep(200).then(() => 'pending'),
+  ]);
+  assert.strictEqual(early, 'pending', 'start() 不得立即失败');
+  assert.strictEqual(await p, true, '就绪轮询应正常完成');
+}
+
+test('E2：win32-job-object require 返回 undefined / null 时 start() 不 reject 且告警', async () => {
+  for (const stub of [undefined, null]) {
+    const logs = [];
+    const { dm } = loadDownloadManager(stub, logs);
+    await expectStartPendingThenOk(dm);
+    assert.ok(logs.some(l => l.indexOf('job object unavailable') >= 0), '应记录不可用告警：' + logs.join(' | '));
+  }
+});
+
+test('E2：assign 同步抛错只告警，不阻断 start()', async () => {
+  const logs = [];
+  const { dm } = loadDownloadManager({ assign: () => { throw new Error('boom'); } }, logs);
+  await expectStartPendingThenOk(dm);
+  assert.ok(logs.some(l => l.indexOf('job assign error pid=4321') >= 0), logs.join(' | '));
+});
+
+test('E2：assign 返回非 Promise（普通对象）不产生 .then 错误', async () => {
+  const calls = [];
+  const { dm } = loadDownloadManager({
+    assign: (pid) => { calls.push(pid); return { ok: false, error: 'no-job-host' }; },
+  }, []);
+  await expectStartPendingThenOk(dm);
+  assert.ok(calls.indexOf(4321) >= 0);
+});
+
+function deferredAssign() {
+  const state = {};
+  const stub = {
+    assign: (pid) => {
+      state.pid = pid;
+      return new Promise((resolve, reject) => { state.resolve = resolve; state.reject = reject; });
+    },
+  };
+  return { stub, state };
+}
+
+test('E2：assign promise 在 _proc 被 exit 置空后才 settle —— 不 TypeError、无 unhandledRejection', async () => {
+  for (const mode of ['resolve', 'reject']) {
+    const logs = [];
+    const { stub, state } = deferredAssign();
+    const { dm, proc } = loadDownloadManager(stub, logs);
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const p = dm.start();
+      const early = await Promise.race([
+        p.then(() => 'resolved', (e) => 'rejected:' + e.message),
+        sleep(200).then(() => 'pending'),
+      ]);
+      assert.strictEqual(early, 'pending');
+      proc.emit('exit', 0); // 模拟 qbt 退出：模块内 _proc 置空
+      if (mode === 'resolve') state.resolve({ ok: false, error: 'late-assign' });
+      else state.reject(new Error('late-boom'));
+      assert.strictEqual(await p, true, 'assign 延迟 settle 不得影响就绪轮询');
+      await sleep(80); // 给潜在 unhandledRejection 留冒泡窗口
+      assert.strictEqual(unhandled.length, 0, '不得出现 unhandledRejection：' + unhandled.map(String).join(','));
+      const want = mode === 'resolve' ? 'job assign failed pid=4321' : 'job assign error pid=4321';
+      assert.ok(logs.some(l => l.indexOf(want) >= 0), '回调须使用局部 pid：' + logs.join(' | '));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  }
 });
