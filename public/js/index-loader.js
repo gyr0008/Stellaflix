@@ -171,6 +171,7 @@
     'js/modules/12-folia/00-folia-host-shims.js',
     'js/modules/12-folia/01-folia-host.js',
     'js/modules/12-folia/02-folia-space-glue.js',
+    'js/modules/12-folia/03-folia-focus-chrome.js',
     // 必须放在最后：显式把「被 HTML 内联 handler 调用、但因 async 声明不随 Annex B.3.3
     // 泄漏」的函数挂到 window。详见该文件头部注释。
     'js/modules/12-expose-inline-globals.js',

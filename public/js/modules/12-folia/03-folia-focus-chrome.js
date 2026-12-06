@@ -5,7 +5,9 @@
  * 也要一起隐藏；退出 focus 时立即恢复，不依赖鼠标唤醒。
  *
  * 为什么需要观察器：产物 focus 是 iframe 内部 React state，不发 RPC 给宿主
- * （产物入口块 main-*.js 里 onFocus 只 f(!0)，同时渲染 .local-exit-focus「显示控制栏」退出钮）。
+ * （2026-11-14 在当时的 0.7.28 产物入口块里取证：onFocus 只切内部 state，并渲染
+ *  .local-exit-focus「显示控制栏」退出钮；现 0.8.2 嵌入面尚未实现 focus 表面，
+ *  该选择器暂不出现，本模块退化为无操作）。
  * 因此以 iframe 文档里 .local-exit-focus 元素的出现/消失作为 focus 的可靠标志，
  * 镜像成宿主 body class `folia-focus-active`，由 folia-host.css 负责隐藏。
  *
