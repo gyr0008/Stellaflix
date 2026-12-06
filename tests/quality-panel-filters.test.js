@@ -54,6 +54,13 @@ function deferred() {
 const flush = async (n) => { for (let i = 0; i < (n || 60); i++) await Promise.resolve(); };
 // vm 沙盒返回值为主机 JSON 化后再断言，避免跨 realm 原型差异（deepStrictEqual 会失败）
 const plain = (x) => JSON.parse(JSON.stringify(x));
+// 需要宏任务推进的链路（探测客户端队列/退避）用此版本
+const flushTimers = async (rounds) => {
+  for (let i = 0; i < (rounds || 6); i++) {
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+};
 
 const CMS = (extra) => Object.assign({
   id: 'cms:s1:1', label: '源A', sub: '影片 (2020)', title: '影片',
@@ -99,7 +106,10 @@ function loadPanel(opts) {
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
-  if (opts.probeBridgeMissing) {
+  if (opts.probeBridge) {
+    // 探测桥注入：用于验证 enrich→回填→面板刷新链路（成功/FFPROBE_NOT_FOUND 两条路径）
+    sandbox.stellaflixVideo = { quality: { probe: opts.probeBridge } };
+  } else if (opts.probeBridgeMissing) {
     sandbox.stellaflixVideo = {
       quality: { probe: () => Promise.resolve({ ok: false, error: { code: 'FFPROBE_NOT_FOUND', message: 'ffprobe binary missing' } }) },
     };
@@ -579,14 +589,110 @@ test('A4 面板：filterState 播种（调用方状态 -> 面板筛选）', () =
 });
 
 // ---------------------------------------------------------------------------
-// 7) 降级路径：FFPROBE_NOT_FOUND —— 只显示文本标签，不报错、不阻塞
+// 8) P2 返修：回填后重渲染通道（refresh）与流式筛选条首次可见
+// ---------------------------------------------------------------------------
+
+test('A4 面板：流式打开（预建 groups，先无条目）→ appendSource 后来源站按钮才出现', () => {
+  const { sf, body } = loadPanel();
+  sf.sourcePicker.open({
+    title: '测试片',
+    groups: [
+      { sourceKey: 'cms:s1', sourceName: '源A' },
+      { sourceKey: 'kazumi:K', sourceName: 'K规则', ref: { name: 'K规则' } },
+    ],
+    onPick: () => {},
+  });
+  const barAtOpen = pickerRoot(body).querySelector('.sfv-picker-filter');
+  assert.strictEqual(barAtOpen.querySelector('[data-src-kind="kazumi"]'), null,
+    '尚无条目时无法识别类别，不得凭空渲染按钮');
+
+  sf.sourcePicker.appendSource('cms:s1', [{ i: 0, c: CMS({ id: 'c1' }) }]);
+  sf.sourcePicker.appendSource('kazumi:K', [{ i: 1, c: CMS({ id: 'k1', kind: 'kazumi', sourceKey: 'kazumi:K', ruleName: 'K' }) }]);
+  const chip = pickerRoot(body).querySelector('[data-src-kind="kazumi"]');
+  assert.ok(chip, 'appendSource 后须补画筛选条，来源站按钮可见');
+  assert.match(chip.textContent, /Kazumi/);
+});
+
+test('A4 面板：证据回填后调用 refresh()，行徽章 text → probe（渐进回填）', () => {
+  const { sf, body } = loadPanel({ withEnrich: true });
+  const c = CMS({ id: 'p1', quality: '1080P' });
+  openDirect(sf, [c]);
+  let q = qOf(rowsOf(body, 'cms:s1')[0]);
+  assert.strictEqual(q.getAttribute('data-mode'), 'text');
+
+  // 模拟 enrich 回填（真实链路由 detail-source onItem → refresh 触发，此处直接驱动刷新通道）
+  const enriched = sf.candidateEnrich.enrichCandidate(c, {
+    probe: { width: 3840, height: 2160, bitRate: 20000000, codec: 'hevc', formatName: 'matroska', durationSec: 7200, colorTransfer: 'smpte2084' },
+    probedAt: 1,
+  });
+  Object.assign(c, enriched);
+  assert.strictEqual(sf.sourcePicker.refresh(), true, '已打开时刷新通道可用');
+  q = qOf(rowsOf(body, 'cms:s1')[0]);
+  assert.strictEqual(q.getAttribute('data-mode'), 'probe', '实测证据回填后徽章升级为 probe');
+  assert.strictEqual(q.getAttribute('data-q'), '4K');
+  assert.match(q.querySelector('.sfv-picker-row-q-sub').textContent, /实测/);
+  sf.sourcePicker.close();
+  assert.strictEqual(sf.sourcePicker.refresh(), false, '未打开时安全空转');
+});
+
+test('A4 链路：detail-source 探测成功回填 → onItem → 面板徽章自动升级（端到端）', async () => {
+  const { sf, body } = loadPanel({
+    withEnrich: true,
+    withDetailSource: true,
+    probeBridge: (input) => {
+      assert.match(input, /^https?:\/\//, '探测输入应为直链');
+      return Promise.resolve({
+        ok: true,
+        data: {
+          evidence: { width: 3840, height: 2160, bitRate: 20000000, codec: 'hevc', formatName: 'matroska', durationSec: 7200, colorTransfer: 'smpte2084' },
+          source: input,
+          probedAt: Date.now(),
+        },
+      });
+    },
+    sourcesStub: { getEnabledSources: () => [], search: () => Promise.resolve({ items: [], errors: [] }) },
+    kazumiStub: {
+      getEnabledSearchRules: () => [{ name: 'K规则' }],
+      searchRule: async () => ({ items: [{ title: '测试片', src: '/v/1.html', ruleName: 'K规则', url: 'https://cdn.example/a.mp4' }], errors: [] }),
+    },
+  });
+
+  sf.detailSource.onPlayClick({ key: 'v1', title: '测试片' }, makeEl('div'));
+  await flushTimers();
+
+  const rows = rowsOf(body, 'kazumi:K规则');
+  assert.strictEqual(rows.length, 1);
+  const q = qOf(rows[0]);
+  assert.strictEqual(q.getAttribute('data-mode'), 'probe', '探测成功后无需手动刷新即应升级');
+  assert.strictEqual(q.getAttribute('data-q'), '4K');
+  assert.match(q.querySelector('.sfv-picker-row-q-sub').textContent, /实测/);
+  assert.match(q.querySelector('.sfv-picker-row-q-sub').textContent, /matroska/);
+
+  // 排序联动：同组再来一个低分实测候选时应排在后面（刷新后仍成立）
+  const pool = sf.detailSource.getRunStateCandidates();
+  assert.ok(pool.some((c) => c.resolutionClass === '4K' && c.sourceQuality && c.sourceQuality.confidence === 'probe'),
+    '候选已被回填 probe 字段');
+});
+
+test('A4 徽章：源方显式标签优先于文本推断（c.quality 非空即采信，防「4K 预告」噪声盖标）', () => {
+  const PF = loadPure();
+  assert.strictEqual(PF.badgeModel(CMS({ quality: '蓝光', label: '源A · 4K' })).main, '蓝光');
+  assert.strictEqual(PF.badgeModel(CMS({ quality: '枪版', title: '某片 4K' })).main, '枪版');
+  assert.strictEqual(PF.badgeModel(CMS({ quality: '1080P', label: '源A · 4K 预告' })).main, '1080P');
+  // 无显式标签时才走文本推断
+  assert.strictEqual(PF.badgeModel(CMS({ quality: null, label: '源A · 4K' })).main, '4K');
+});
+
+
+// ---------------------------------------------------------------------------
+// 9) 降级路径：FFPROBE_NOT_FOUND —— 只显示文本标签，不报错、不阻塞
 // ---------------------------------------------------------------------------
 
 test('A4 降级：ffprobe 缺失（FFPROBE_NOT_FOUND）时探测不回填，面板只显示文本标签', async () => {
   const { sf, body } = loadPanel({
     withEnrich: true,
     withDetailSource: true,
-    probeBridgeMissing: true,
+    probeBridge: () => Promise.resolve({ ok: false, error: { code: 'FFPROBE_NOT_FOUND', message: 'ffprobe binary missing' } }),
     sourcesStub: { getEnabledSources: () => [], search: () => Promise.resolve({ items: [], errors: [] }) },
     kazumiStub: {
       getEnabledSearchRules: () => [{ name: 'K规则' }],

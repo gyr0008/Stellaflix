@@ -323,18 +323,20 @@
     var conf = (sq && (sq.confidence === 'probe' || sq.confidence === 'manifest')) ? sq.confidence : null;
     var cls = normalizeClass(c.resolutionClass);
     var textCls = cls ? null : effectiveResolutionClass(c);
+    // 旧「事实标签」出口（c.quality：蓝光/HDR/枪版/TC…）是源方显式声明，优先于标题/备注的文本推断；
+    // 仅当它为空白时才用文本推断档（避免备注里的「4K 预告」之类噪声盖掉真实标签）。
+    var qualityTag = (typeof c.quality === 'string') ? c.quality.trim() : '';
 
     var main = null;
     var mode = null;
     if (cls) {
       main = cls;
       mode = conf || 'text';
+    } else if (qualityTag) {
+      main = qualityTag;
+      mode = 'text';
     } else if (textCls) {
       main = textCls;
-      mode = 'text';
-    } else if (typeof c.quality === 'string' && c.quality) {
-      // 旧「事实标签」出口（蓝光/HDR/枪版等非分辨率档），仍属文本层
-      main = c.quality;
       mode = 'text';
     } else if (c.dolbyVision) {
       main = '杜比视界';

@@ -213,6 +213,8 @@
     var limit = asPositiveInt(opts.limit) || 8;
     var apply = typeof opts.apply === 'function' ? opts.apply : null;
     var onItem = typeof opts.onItem === 'function' ? opts.onItem : null;
+    // 默认会话专用展示层钩子（createSession 公共 options 亦可传；两者互不冲突）
+    var itemListener = typeof opts.itemListener === 'function' ? opts.itemListener : null;
     var onError = typeof opts.onError === 'function' ? opts.onError : null;
 
     var versionCounter = 0;    // 单调递增：每个 enqueue 批次的版本号（stale 守卫依据）
@@ -249,6 +251,7 @@
       if (versions.get(original) !== atVersion) return; // stale：候选已被更新，整条丢弃
       if (apply) { try { apply(enriched, original); } catch (e) { /* 回填失败不影响回调 */ } }
       if (onItem) { try { onItem(enriched, original, atVersion); } catch (e) { /* 同上 */ } }
+      if (itemListener) { try { itemListener(enriched, original, atVersion); } catch (e) { /* 同上 */ } }
     }
 
     /**
@@ -360,10 +363,22 @@
    * ------------------------------------------------------------------ */
 
   var _session = null;
+  // 展示层钩子（仅默认会话使用）：detail-source 注册「回填后面板重渲染」，
+  // 使展示层无需在创建时传入 options（保持 getDefaultSession() 零参调用形态）。
+  var _sessionItemListener = null;
+  function setDefaultItemListener(fn) {
+    _sessionItemListener = (typeof fn === 'function') ? fn : null;
+  }
+
   function getDefaultSession() {
     if (!_session || _session.isClosed()) {
       _session = createSession({
-        apply: function (enriched, original) { Object.assign(original, enriched); }
+        apply: function (enriched, original) { Object.assign(original, enriched); },
+        itemListener: function (enriched, original, version) {
+          if (_sessionItemListener) {
+            try { _sessionItemListener(enriched, original, version); } catch (e) { /* 展示层失败不影响回填 */ }
+          }
+        }
       });
     }
     return _session;
@@ -382,6 +397,7 @@
     createSession: createSession,
     getDefaultSession: getDefaultSession,
     getSession: getSession,
+    setDefaultItemListener: setDefaultItemListener,
     defaultProbeInput: defaultProbeInput
   });
 

@@ -396,6 +396,11 @@
     // A3：开启新一轮质量探测预算——按「整轮搜索」全局发放 K 个名额，跨源共享不叠加；
     // 上一轮在途证据若未回落，会在各自候选版本校验时被 stale 守卫丢弃。
     if (SFV.candidateEnrich && typeof SFV.candidateEnrich.getDefaultSession === 'function') {
+      // A4：把面板重渲染挂到默认增强会话（证据回填后徽章 text→probe、筛选条/排序联动）。
+      // stale 守卫已在会话内完成，此处不重复实现版本判断；面板关闭时 refresh 内部空转。
+      if (typeof SFV.candidateEnrich.setDefaultItemListener === 'function') {
+        try { SFV.candidateEnrich.setDefaultItemListener(notifyEnrichItem); } catch (e) { /* 同上 */ }
+      }
       try { SFV.candidateEnrich.getDefaultSession().beginRound(); } catch (e) { /* 增强失败不影响搜索 */ }
     }
 
@@ -776,6 +781,19 @@
       });
     } else {
       toast('未找到「' + title + '」的可用播放源');
+    }
+  }
+
+  // ---------------------------------------------------------------- 质量增强接入（A3/A4）
+  /**
+   * A4：探测证据回填后的展示层钩子——让行内徽章从文本档升级为实测档、并联动筛选条/排序。
+   * stale 版本守卫已在 candidate-enrich 会话内完成（非 stale 才回调），此处不重复实现；
+   * 面板未打开时 sourcePicker.refresh() 内部空转，逐条回调失败也不得影响探测与起播。
+   * 注册点见 searchAndPick 入口的 setDefaultItemListener（默认会话零参创建，形态保持不变）。
+   */
+  function notifyEnrichItem() {
+    if (SFV.sourcePicker && typeof SFV.sourcePicker.refresh === 'function') {
+      try { SFV.sourcePicker.refresh(); } catch (e) { /* 重渲染失败不影响主链路 */ }
     }
   }
 

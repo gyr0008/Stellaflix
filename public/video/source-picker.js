@@ -217,6 +217,16 @@
     renderFilterBar();
   }
 
+  /**
+   * A4：最小刷新通道（供外部在候选证据回填后调用，如 detail-source 的 enrich onItem）。
+   * 内部复用 applyPanelView——重算过滤/排序并重画行与筛选条；未打开时安全空转。
+   */
+  function refresh() {
+    if (!root) return false;
+    try { applyPanelView(); } catch (e) { return false; }
+    return true;
+  }
+
   // 最低清晰度选项（'' = 不限）；档位文案与 quality-core 全序一致（2K < 1440P）
   var MIN_RES_OPTIONS = [['', '不限'], ['720P', '720P'], ['1080P', '1080P'], ['2K', '2K'], ['1440P', '1440P'], ['4K', '4K']];
 
@@ -711,6 +721,8 @@
     setStatus(sourceKey, hasItems ? 'ok' : 'none');
     // 更新标题计数
     updateCount();
+    // A4：条目增量后来源类别可能首次可识别（如流式预建 groups 时筛选条还是空的），补画一次。
+    renderFilterBar();
   }
 
   // 源内「等待中」占位（流式期间显示）
@@ -755,6 +767,8 @@
     showAliasDialog: showAliasDialog, showManualDialog: showManualDialog,
     // A4：面板筛选状态（跨次打开保留；调用方可经 open({filterState}) 播种）
     getFilterState: getFilterState, resetFilter: resetFilter,
+    // A4：证据回填后的最小刷新通道（detail-source enrich onItem 调用）
+    refresh: refresh,
     _test: {
       groupBySource: groupBySource, statusToDot: statusToDot,
       getTitle: function () { return currentTitle; },
