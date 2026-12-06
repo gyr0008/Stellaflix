@@ -185,7 +185,9 @@
       subscribe('time-pos', function (p) { lastTimeEventAt = global.Date.now(); applyTime(eventValue(p)); });
       subscribe('duration', function (p) { lastDurEventAt = global.Date.now(); applyDuration(eventValue(p)); });
       subscribe('property-change', onPropertyChange);
-      subscribe('end-file', handleEnded);
+      // B3 review：仅 eof（正常播毕）走「不做种」；error/quit 属非正常结束，
+      // 保留索引与在用锁，便于用户重试/续播，不误摘任务。
+      subscribe('end-file', function (p) { handleEnded(p); });
       // B3：内核/播放器侧停滞看门狗（mpv-controller profile==='stream' 时广播）→
       // 复用既有状态通道弹面板，提供「转完整下载」手动回落。
       subscribe('stalled', function () {
@@ -236,13 +238,16 @@
     }
 
     // I6：播完面板统一入口——桌面 end-file 事件与轮询推导皆走此；ended/cleaned 双守卫，每次播放仅弹一次。
-    function handleEnded() {
+    // payload.reason: eof=正常播毕（可做种清理）；error/quit=非正常结束（不摘索引）。
+    function handleEnded(payload) {
       if (ended || cleaned) return;
+      var reason = payload && payload.reason ? String(payload.reason) : '';
+      var completed = !reason || reason === 'eof';
       ended = true;
-      stopStreamSeeding(); // B3：不做种——先停流式任务再弹「已播完」
+      if (completed) stopStreamSeeding(); // B3：不做种——仅正常播毕才停流式任务
       showPanel('huilian-done-panel', '已播完', [
         { id: 'huilian-done-del', label: '删任务+删文件', on: deleteTaskAndFiles },
-        { id: 'huilian-done-keep', label: '保留任务', on: function () { keepOnly(); } },
+        { id: 'huilian-done-keep', label: '保留文件', on: function () { keepOnly(); } },
       ]);
     }
     function mountDom() {

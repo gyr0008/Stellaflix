@@ -311,8 +311,9 @@ function createStreamStore(opts) {
           || a.btih.localeCompare(b.btih));
       const evicted = [];
       let current = total;
+      // 判定与 setMaxCacheBytes/stats 同源：一律读 api.maxCacheBytes（B3 review P2-1）
       for (const e of victims) {
-        if (current <= maxCacheBytes) break;
+        if (current <= api.maxCacheBytes) break;
         const size = sizeOfDir(storePathOf(e.btih));
         if (!api._rmTaskDir(e.btih)) continue; // 删不掉就保留，不能虚减计数
         delete entries[e.btih];
@@ -335,10 +336,9 @@ function createStreamStore(opts) {
      * 非有限正数时忽略（保持原值），返回生效后的上限。
      */
     setMaxCacheBytes(bytes) {
-      const n = Number(bytes);
-      if (!Number.isFinite(n) || n < 0) return maxCacheBytes;
-      // 用对象属性而非闭包变量，保证 api.maxCacheBytes 与 evict 判定一致
-      api.maxCacheBytes = Math.round(n);
+      // 类型前置校验：拒绝布尔/字符串等可被 Number() 强转的值（B3 review）
+      if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return api.maxCacheBytes;
+      api.maxCacheBytes = Math.round(bytes);
       try { api.evict(); } catch (_) { /* 淘汰失败不影响上限生效 */ }
       return api.maxCacheBytes;
     },

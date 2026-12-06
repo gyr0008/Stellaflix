@@ -194,7 +194,7 @@
     card.appendChild(btnRow);
 
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
-      '「不做种」：任务播毕或删除时经内核移除（保留本地数据），非常驻做种。设置仅在本机生效。'));
+      '「不做种」：正常播毕（eof）或手动删除时经内核移除任务（保留本地文件），非常驻做种；异常中断不摘任务。设置仅在本机生效。'));
 
     overlay.appendChild(card);
     overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });

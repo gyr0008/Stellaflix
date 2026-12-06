@@ -53,12 +53,16 @@ function normalizeOverrides(raw) {
   if (typeof src.defaultKernel === 'string' && src.defaultKernel) out.defaultKernel = src.defaultKernel;
   if (typeof src.executable === 'string') out.executable = src.executable;
   if (typeof src.dataDir === 'string') out.dataDir = src.dataDir;
-  const md = Number(src.metadataTimeoutMs);
-  if (Number.isFinite(md) && md > 0) out.metadataTimeoutMs = Math.round(md);
-  const st = Number(src.stallTimeoutMs);
-  if (Number.isFinite(st) && st > 0) out.stallTimeoutMs = Math.round(st);
-  const mc = Number(src.maxCacheBytes);
-  if (Number.isFinite(mc) && mc >= 0) out.maxCacheBytes = Math.round(mc);
+  // 数值键先校类型：避免 true→1 / false→0 / "abc"→NaN 等隐式强转（B3 review）
+  if (typeof src.metadataTimeoutMs === 'number' && Number.isFinite(src.metadataTimeoutMs) && src.metadataTimeoutMs > 0) {
+    out.metadataTimeoutMs = Math.round(src.metadataTimeoutMs);
+  }
+  if (typeof src.stallTimeoutMs === 'number' && Number.isFinite(src.stallTimeoutMs) && src.stallTimeoutMs > 0) {
+    out.stallTimeoutMs = Math.round(src.stallTimeoutMs);
+  }
+  if (typeof src.maxCacheBytes === 'number' && Number.isFinite(src.maxCacheBytes) && src.maxCacheBytes >= 0) {
+    out.maxCacheBytes = Math.round(src.maxCacheBytes);
+  }
   return out;
 }
 

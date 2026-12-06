@@ -361,8 +361,13 @@ function applyStreamUserSettings(patch) {
   const rt = _streamRt;
   if (rt) {
     rt.mode = streamRoute.normalizeMode(mode);
-    if (normalized.maxCacheBytes !== undefined && rt.store && typeof rt.store.setMaxCacheBytes === 'function') {
-      rt.store.setMaxCacheBytes(normalized.maxCacheBytes);
+    // B3 review P2-2：回写 rt.maxCacheBytes，保证 config-get 回显与设置页一致，
+    // 否则保存后重新拉取会用旧上限覆盖输入框与 localStorage 镜像。
+    if (normalized.maxCacheBytes !== undefined) {
+      rt.maxCacheBytes = normalized.maxCacheBytes;
+      if (rt.store && typeof rt.store.setMaxCacheBytes === 'function') {
+        rt.store.setMaxCacheBytes(normalized.maxCacheBytes);
+      }
     }
     if (!rt.cfg) rt.cfg = {};
     if (!rt.cfg.streamKernel) rt.cfg.streamKernel = {};
@@ -684,6 +689,8 @@ function initIpc(options) {
         const t = e.taskId ? byTask.get(e.taskId) : null;
         // B3 展示修正：拉实时 stats 填 progress/peers/速率/ETA（旧实现这些恒为 0，
         // 仅 complete 二元态），并在 finished 时把 complete 落进索引（原来无写入方）。
+        // 已知开销（B3 review 登记）：每轮 list 对每个在库任务串行 await stats，
+        // 任务量增大时 IPC 往返线性增加；后续如需可改内核批量快照或降频。
         let st = null;
         if (client && e.taskId && typeof client.stats === 'function') {
           const sr = await client.stats(e.taskId);

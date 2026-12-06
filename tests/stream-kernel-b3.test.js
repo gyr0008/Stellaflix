@@ -29,6 +29,7 @@ const SETTINGS_SRC = fs.readFileSync(path.join(ROOT, 'public', 'video', 'stream-
 const realBtih = require('../desktop/stream-kernel/btih');
 const route = require('../desktop/stream-kernel/route');
 const settingsStore = require('../desktop/stream-kernel/settings-store');
+const { createStreamStore } = require('../desktop/stream-kernel/stream-store');
 const videoConfig = require('../desktop/video-config');
 
 const MAGNET = 'magnet:?xt=urn:btih:43519d14444904f6015e1a0d92018068fb0a49fa&tr=https%3A%2F%2Fa%2Fannounce';
@@ -108,6 +109,48 @@ test('B3-settings：写读往返 + 原子性（无 .tmp 残留）+ 损坏文件�
   }
 });
 
+test('B3-settings：数值键前置类型校验（true/false/字符串不得隐式强转）', () => {
+  const out = settingsStore.normalizeOverrides({ maxCacheBytes: true, metadataTimeoutMs: false, stallTimeoutMs: '60000' });
+  assert.equal('maxCacheBytes' in out, false);
+  assert.equal('metadataTimeoutMs' in out, false);
+  assert.equal('stallTimeoutMs' in out, false);
+});
+
+test('B3-store：建库后下调 setMaxCacheBytes 立即淘汰到新上限（P2-1 回归）', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-ev-'));
+  try {
+    const cacheDir = path.join(dir, 'cache');
+    const mkTask = (b, size) => {
+      const d = path.join(cacheDir, 'stream', b);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, 'f.bin'), Buffer.alloc(size));
+    };
+    mkTask('a'.repeat(40), 1000);
+    mkTask('b'.repeat(40), 1000);
+    const st = createStreamStore({
+      cacheDir,
+      indexPath: path.join(dir, 'idx.json'),
+      maxCacheBytes: 10 * 1024,
+    });
+    st.put({ btih: 'a'.repeat(40), magnet: '', name: 'a', taskId: 't1' });
+    st.put({ btih: 'b'.repeat(40), magnet: '', name: 'b', taskId: 't2' });
+    assert.equal(st.stats().count, 2, '高上限下两任务都在库');
+    assert.equal(st.stats().maxCacheBytes, 10 * 1024);
+
+    // 运行期降档：必须立即触发淘汰，而不是等重启
+    assert.equal(st.setMaxCacheBytes(1500), 1500);
+    assert.ok(st.stats().totalBytes <= 1500, '降档后磁盘总量须 ≤ 新上限');
+    assert.equal(st.stats().count, 1, '应淘汰一个任务');
+    assert.equal(st.stats().maxCacheBytes, 1500, 'stats 与判定同源');
+
+    // 非法值（布尔/负数/字符串）不改上限
+    assert.equal(st.setMaxCacheBytes(true), 1500);
+    assert.equal(st.setMaxCacheBytes(-1), 1500);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ===========================================================================
 //  三、video-config：streamKernel 段真实产出 + 覆盖层合并
 // ===========================================================================
@@ -179,7 +222,7 @@ function loadIpc(cfg, userDataPath) {
     createPlayer: () => Promise.resolve({}), destroyPlayer: () => Promise.resolve(true),
     command: () => Promise.resolve({}), getProperty: () => Promise.resolve(0),
     setProperty: () => Promise.resolve({}), seek: () => Promise.resolve({}),
-    stopAndClean: () => Promise.resolve({}), resolveMpvAssets: () => ({}), listPlayers: () => [],
+    stopAndClean: () => Promise.resolve({}), listPlayers: () => [],
     createOverlay: () => Promise.resolve({ ok: true, data: {} }),
     destroyOverlay: () => Promise.resolve(true), setOverlayRect: () => true,
   };
@@ -247,6 +290,7 @@ function fakeRuntime(overrides) {
   };
   const removed = new Set();
   const liveTask = { id: 'task-1', infoHash: BTIH, name: '演示电影' };
+  const mctx = { maxCacheBytes: 10737418240 };
   const store = {
     storePath: (b) => '/fake/StellaMedia/cache/stream/' + b,
     get: (b) => entries.get(b) || null,
@@ -255,7 +299,9 @@ function fakeRuntime(overrides) {
     touch: () => true,
     setLocked: () => true,
     remove: (b) => { entries.delete(b); return true; },
-    stats: () => ({ count: entries.size, totalBytes: 0, maxCacheBytes: 10737418240 }),
+    // B3：与真实 store 同形（setMaxCacheBytes + stats 同源），供设置即时生效断言
+    setMaxCacheBytes(n) { mctx.maxCacheBytes = n; return mctx.maxCacheBytes; },
+    stats: () => ({ count: entries.size, totalBytes: 0, maxCacheBytes: mctx.maxCacheBytes }),
   };
   const kernel = { start: () => Promise.resolve(true), state: { running: true, available: true }, client };
   return Object.assign({
@@ -356,6 +402,12 @@ test('B3-ipc：config-get 回显生效值；config-set 落盘并即时改 mode/�
   const onDisk = settingsStore.readOverrides(path.join(s.dir, settingsStore.SETTINGS_FILE_NAME));
   assert.equal(onDisk.mode, 'gray');
   assert.equal(onDisk.maxCacheBytes, 2048);
+  // B3 review P2-2：保存后回显必须是新上限（rt.maxCacheBytes 同步回写），
+  // 否则设置页重新拉取会用过期值覆盖输入框与 localStorage 镜像。
+  assert.equal(s.rt.maxCacheBytes, 2048, 'rt.maxCacheBytes 须即时回写');
+  assert.equal(s.rt.store.stats().maxCacheBytes, 2048, 'store 上限须即时生效');
+  const g2 = await s.handlers[CH.cg](s.env.trusted());
+  assert.equal(g2.data.maxCacheBytes, 2048, 'config-get 回显新上限');
 
   // 非法字段被归一丢弃，不影响既有值
   const bad = await s.handlers[CH.cs](s.env.trusted(), { mode: 'yolo', evil: 1 });
@@ -583,9 +635,31 @@ test('B3-ui：播毕（end-file）落实不做种——stream.remove(btih,false)
   await flush();
   const ended = t.events.find((e) => e.event === 'end-file' && !e.removed);
   assert.ok(ended, '应订阅 end-file 事件');
-  ended.cb({});
+  // eof（正常播毕）→ 不做种
+  ended.cb({ reason: 'eof' });
   await flush();
-  assert.deepEqual(norm(t.calls.streamRemove), [[BTIH, false]], '播毕应 forget（保留文件）停做种');
+  assert.deepEqual(norm(t.calls.streamRemove), [[BTIH, false]], 'eof 应 forget（保留文件）停做种');
+});
+
+test('B3-ui：异常结束（error/quit）不摘索引——仅弹面板，不调 stream.remove', async () => {
+  const t = uiSetup();
+  t.sandbox.StellaflixVideo.huilianPlayerBar.create({
+    bridge: t.bridge,
+    container: t.stage,
+    file: { name: 's.mkv', size: 1048576, stream_btih: BTIH, stream_index: 0 },
+    hash: BTIH,
+    onClose: () => {},
+    onError: () => {},
+    isStale: () => false,
+  });
+  await flush();
+  await flush();
+  const ended = t.events.find((e) => e.event === 'end-file' && !e.removed);
+  assert.ok(ended);
+  ended.cb({ reason: 'error' });
+  await flush();
+  assert.equal(t.calls.streamRemove.length, 0, '非正常结束不得移除任务/清锁');
+  assert.ok(t.doc.querySelector('#huilian-done-del'), '仍应给出「已播完」面板供重试');
 });
 
 test('B3-ui：删除按钮对流式任务走 stream.remove(true)，不误调 qBt download.delete', async () => {
