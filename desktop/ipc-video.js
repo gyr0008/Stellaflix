@@ -298,6 +298,43 @@ function getStreamRuntime(cfg) {
 function _setStreamRuntimeForTest(rt) { _streamRt = rt; }
 function _clearStreamRuntimeForTest() { _streamRt = null; }
 
+// -----------------------------------------------------------------------
+//  Batch A3：质量探测桥接（仅展示用，不参与自动选源）
+// -----------------------------------------------------------------------
+// 通道：quality-probe（渲染层 SFV.probeClient 经 preload window.stellaflixVideo.quality.probe）。
+// 职责边界与 stream-kernel 同构：本层只做「输入守卫 + 固定错误码归一」，探测编排/
+// 缓存/TTL/限流/日志净化全部在 desktop/quality/probe-service.js。
+//
+// 错误口径：一律收敛为固定英文串（与 handle() 既有 {ok:false,error} 形状一致）；
+// probe-service 返回的 message（可能含候选路径）只留主进程日志，绝不回传渲染层。
+const QUALITY_PROBE_CHANNEL = 'stellaflix-video:quality-probe';
+const QUALITY_PROBE_ERR = Object.freeze({
+  INVALID_INPUT: 'PROBE_INVALID_INPUT',
+  DISABLED: 'PROBE_DISABLED',
+  NOT_FOUND: 'FFPROBE_NOT_FOUND',
+  TIMEOUT: 'FFPROBE_TIMEOUT',
+  JSON: 'FFPROBE_JSON',
+  EXIT: 'FFPROBE_EXIT',
+  ERROR: 'FFPROBE_ERROR',
+  INTERNAL: 'QUALITY_PROBE_INTERNAL',
+  UNKNOWN: 'QUALITY_PROBE_ERROR',
+});
+const QUALITY_PROBE_KNOWN = new Set(Object.keys(QUALITY_PROBE_ERR).map((k) => QUALITY_PROBE_ERR[k]));
+
+/** 归一探测结果：成功透传 data；失败只回固定码（message 不外泄）。 */
+function normalizeQualityProbeResult(r) {
+  if (!r || typeof r !== 'object') return { ok: false, error: QUALITY_PROBE_ERR.INTERNAL };
+  if (r.ok === true) return { ok: true, data: r.data };
+  const code = (r.error && typeof r.error === 'object' && typeof r.error.code === 'string')
+    ? r.error.code
+    : (typeof r.error === 'string' ? r.error : '');
+  return { ok: false, error: QUALITY_PROBE_KNOWN.has(code) ? code : QUALITY_PROBE_ERR.UNKNOWN };
+}
+
+function loadProbeService() {
+  try { return require('./quality/probe-service'); } catch (e) { return null; }
+}
+
 function initIpc(options) {
   const opts = options || {};
   _isTrustedSender = typeof opts.isTrustedSender === 'function' ? opts.isTrustedSender : null;
@@ -308,6 +345,16 @@ function initIpc(options) {
   ffprobe.setConfig(cfg);
   // 存在性守卫：部分测试/工具以裁剪过的协议适配桩加载本模块，未带 setConfig 时跳过
   if (typeof protocolAdapters.setConfig === 'function') protocolAdapters.setConfig(cfg);
+  // Batch A3：质量探测服务接线。probe-service 需要完整 cfg——内部自取 cfg.quality.probe
+  // （enabled/timeoutMs/cacheEnabled/ffprobePath）与 cfg.mediaLibrary.rootDir（缓存落盘位置），
+  // 故此处传整份配置而非仅 quality.probe 子节。
+  const probeService = loadProbeService();
+  if (probeService && typeof probeService.setConfig === 'function') {
+    probeService.setConfig(cfg);
+    if (typeof probeService.setLogger === 'function') {
+      probeService.setLogger((level, msg) => _log('quality-probe', level, msg));
+    }
+  }
   if (cfg.mpv && cfg.mpv.enableLogging) _log = (...a) => console.log('[video-ipc]', ...a);
 
   // Batch 6：协议适配器门禁——video-config.protocols.*.enabled 真正生效。
@@ -658,6 +705,21 @@ function initIpc(options) {
     catch (err) { return { ok: false, error: err.message }; }
   });
 
+  // ---- 质量探测（Batch A3：仅展示用）----
+  // 输入只接受字符串；空串 / '-' 开头由 probe-service 再判一次（双保险，防选项注入）。
+  handle(QUALITY_PROBE_CHANNEL, async ({ input } = {}) => {
+    if (typeof input !== 'string') return { ok: false, error: QUALITY_PROBE_ERR.INVALID_INPUT };
+    const svc = loadProbeService();
+    if (!svc || typeof svc.probe !== 'function') return { ok: false, error: QUALITY_PROBE_ERR.INTERNAL };
+    try {
+      return normalizeQualityProbeResult(await svc.probe(input));
+    } catch (err) {
+      _log('quality-probe handler error: ' + String((err && err.message) || err));
+      return { ok: false, error: QUALITY_PROBE_ERR.INTERNAL };
+    }
+    });
+
+
   _log('video IPC handlers registered');
 }
 
@@ -673,4 +735,8 @@ module.exports = {
   normalizeStreamError,
   _setStreamRuntimeForTest,
   _clearStreamRuntimeForTest,
+  // A3 质量探测桥接（通道/错误码供 preload 与渲染层客户端对齐）
+  QUALITY_PROBE_CHANNEL,
+  QUALITY_PROBE_ERR,
+  normalizeQualityProbeResult,
 };

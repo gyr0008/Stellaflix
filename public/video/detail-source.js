@@ -505,6 +505,16 @@
       if (SFV.sourcePicker && SFV.sourcePicker.appendSource) {
         SFV.sourcePicker.appendSource(u.key, rs.idxByKey[u.key]);
       }
+      // A3：质量证据增强（并行增强点——不改归一链主体、不参与自动选源）。
+      // 搜索阶段候选通常只有 vodId / 页面 URL，无 http(s) 直链时探测自动跳过；
+      // 有直链则异步 enrich 并回填展示字段，晚到结果由会话 stale 守卫丢弃。
+      if (SFV.candidateEnrich && typeof SFV.candidateEnrich.getSession === 'function') {
+        try {
+          SFV.candidateEnrich.getSession({
+            apply: function (enriched, original) { Object.assign(original, enriched); }
+          }).enqueue(rs.idxByKey[u.key].map(function (e) { return e.c; }));
+        } catch (e) { /* 增强失败绝不影响面板渲染与起播 */ }
+      }
       if (SFV.sourcePicker && SFV.sourcePicker.setSourceWaiting) {
         SFV.sourcePicker.setSourceWaiting(u.key, false);
       }

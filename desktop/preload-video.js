@@ -11,8 +11,10 @@
  *   - player.on*          ：播放器事件订阅
  *   - protocol.resolve*   ：各协议解析（Emby / Alist / Aliyun / WebDAV）
  *   - download.*          ：qBittorrent 任务管理
- *   - ffmpeg.*            ：ffprobe 元数据探测
+ *   - ffmpeg.*            ：ffprobe 元数据探测（原始 MediaInfo，既有链路）
  *   - stream.*            ：stream-kernel 流式任务（添加/列表/删除/取流 URL，B2）
+ *   - quality.*           ：质量探测（A3：仅展示用；主进程 probe-service 带缓存/TTL，
+ *                          错误为固定码、不含内部路径/URL）
  *
  * 设计原则：
  *   - 只暴露"安全白名单"操作，绝不暴露 shell / fs / child_process
@@ -47,6 +49,8 @@ const CHANNELS = {
   qbtProgress: 'stellaflix-video:qbt-progress',
   // ffmpeg
   ffprobeProbe: 'stellaflix-video:ffprobe-probe',
+  // quality（A3：渲染层质量探测客户端经此走主进程 probe-service）
+  qualityProbe: 'stellaflix-video:quality-probe',
   // stream-kernel（B2：rqbit 边下边播最小闭环）
   streamAdd: 'stellaflix-video:stream-add',
   streamList: 'stellaflix-video:stream-list',
@@ -97,6 +101,12 @@ const ffmpeg = {
   probe: (input) => ipcRenderer.invoke(CHANNELS.ffprobeProbe, { input }),
 };
 
+// quality：A3 渲染层探测客户端白名单。只暴露「按输入探测」一条，主进程负责路径解析、
+// 限流、缓存与错误收敛；返回固定码形状，绝不回传内部路径或完整 URL。
+const quality = {
+  probe: (input) => ipcRenderer.invoke(CHANNELS.qualityProbe, { input }),
+};
+
 // stream-kernel 白名单：仅暴露 B2 四条操作（添加 magnet / 任务列表 / 删除 / 取流 URL）。
 // 主进程侧同名 handler 一律走 handle() 的发送方校验；错误为固定码，不含内部路径。
 // 凭据口径：getUrl 只返回**无凭据** URL（rqbit Basic Auth userinfo 已剥离）；
@@ -115,5 +125,5 @@ const stream = {
 };
 
 contextBridge.exposeInMainWorld('stellaflixVideo', {
-  player, protocol, download, ffmpeg, stream,
+  player, protocol, download, ffmpeg, stream, quality,
 });
