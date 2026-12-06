@@ -43,6 +43,18 @@ const {
 
 // ---- 日志 URL 摘要（E1：与 source-adapter-core.safeUrlSummaryFallback 同算法）----
 // 主进程不能 require 渲染层文件，故内联复刻；只输出 scheme://host[:port]。
+// 非 URL 文本收口：去 userinfo、拒控制字符/尖括号、限长（与核心 sanitizeLogTextHead 同规则）。
+function sanitizeLogTextHead(head) {
+  let s = String(head == null ? '' : head);
+  let prefix = '';
+  if (s.slice(0, 2) === '//') { prefix = '//'; s = s.slice(2); }
+  const slash = s.indexOf('/');
+  const at = s.lastIndexOf('@');
+  if (at >= 0 && (slash < 0 || at < slash)) s = s.slice(at + 1);
+  s = prefix + s;
+  if (!s || /[\x00-\x1f<>]/.test(s)) return '(invalid-url)';
+  return s.length > 120 ? s.slice(0, 117) + '...' : s;
+}
 function summarizeUrl(u) {
   const s = String(u == null ? '' : u).trim();
   if (!s) return '(empty)';
@@ -56,7 +68,7 @@ function summarizeUrl(u) {
   }
   const cut = s.search(/[?#]/);
   const head = cut >= 0 ? s.slice(0, cut) : s;
-  return head.length > 120 ? head.slice(0, 117) + '...' : head;
+  return sanitizeLogTextHead(head);
 }
 
 const { autoUpdater } = require('electron-updater');
@@ -6057,6 +6069,7 @@ const SFV_SNIFF_INJECT = `(function () {
   if (window.__sfvSniffHooked) return;
   window.__sfvSniffHooked = true;
   // E1：注入脚本内同样只打印 scheme://host[:port] 摘要，避免 token 外泄
+  var sanitizeLogTextHead = ${sanitizeLogTextHead};
   var summarize = ${summarizeUrl};
   function report(url, tag) {
     try {

@@ -47,6 +47,18 @@ let ffmpegBinaryReady = !!(ffmpegStaticPath && fs.existsSync(ffmpegStaticPath));
 
 // ---- 日志 URL 摘要（E1：与 source-adapter-core.safeUrlSummaryFallback 同算法）----
 // 服务端不能 require 渲染层文件，故内联复刻；只输出 scheme://host[:port]。
+// 非 URL 文本收口：去 userinfo、拒控制字符/尖括号、限长（与核心 sanitizeLogTextHead 同规则）。
+function sanitizeLogTextHead(head) {
+  let s = String(head == null ? '' : head);
+  let prefix = '';
+  if (s.slice(0, 2) === '//') { prefix = '//'; s = s.slice(2); }
+  const slash = s.indexOf('/');
+  const at = s.lastIndexOf('@');
+  if (at >= 0 && (slash < 0 || at < slash)) s = s.slice(at + 1);
+  s = prefix + s;
+  if (!s || /[\x00-\x1f<>]/.test(s)) return '(invalid-url)';
+  return s.length > 120 ? s.slice(0, 117) + '...' : s;
+}
 function summarizeUrl(u) {
   const s = String(u == null ? '' : u).trim();
   if (!s) return '(empty)';
@@ -60,7 +72,7 @@ function summarizeUrl(u) {
   }
   const cut = s.search(/[?#]/);
   const head = cut >= 0 ? s.slice(0, cut) : s;
-  return head.length > 120 ? head.slice(0, 117) + '...' : head;
+  return sanitizeLogTextHead(head);
 }
 
 // ---- 上游错误文本脱敏（E1）：只红掉文本内嵌的 http(s) URL，保留可读报错与标点 ----
@@ -3844,7 +3856,14 @@ const server = http.createServer(async (req, res) => {
       }
       if (!up) {
         const lastErr = failures.length ? failures[failures.length - 1] : { error: 'no-upstream' };
-        console.error('[BangumiSearch] 全部源失败：', JSON.stringify(failures));
+        // failures 携带上游 detail/e.message（可能含完整带 token URL）：逐字段脱敏后再打日志
+        const safeFailures = failures.map((f) => ({
+          label: f.label,
+          ...(f.status != null ? { status: f.status } : {}),
+          ...(f.message ? { message: redactDetailText(f.message) } : {}),
+          ...(f.error ? { error: redactDetailText(f.error) } : {}),
+        }));
+        console.error('[BangumiSearch] 全部源失败：', JSON.stringify(safeFailures));
         sendJSON(res, {
           error: 'bangumi_search_upstream_failed',
           message: '全部源失败: ' + failures.map((f) => f.label + ' ' + (f.status != null ? 'HTTP ' + f.status : f.error)).join('; '),

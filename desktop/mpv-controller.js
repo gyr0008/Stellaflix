@@ -44,6 +44,18 @@ const MPV_EXTRA_ARG_KEYS = new Set([
 ]);
 
 // ---- 日志 URL 摘要（E1：与 source-adapter-core.safeUrlSummaryFallback 同算法）----
+// 非 URL 文本收口：去 userinfo、拒控制字符/尖括号、限长（与核心 sanitizeLogTextHead 同规则）。
+function sanitizeLogTextHead(head) {
+  let s = String(head == null ? '' : head);
+  let prefix = '';
+  if (s.slice(0, 2) === '//') { prefix = '//'; s = s.slice(2); }
+  const slash = s.indexOf('/');
+  const at = s.lastIndexOf('@');
+  if (at >= 0 && (slash < 0 || at < slash)) s = s.slice(at + 1);
+  s = prefix + s;
+  if (!s || /[\x00-\x1f<>]/.test(s)) return '(invalid-url)';
+  return s.length > 120 ? s.slice(0, 117) + '...' : s;
+}
 function summarizeUrl(u) {
   const s = String(u == null ? '' : u).trim();
   if (!s) return '(empty)';
@@ -57,17 +69,23 @@ function summarizeUrl(u) {
   }
   const cut = s.search(/[?#]/);
   const head = cut >= 0 ? s.slice(0, cut) : s;
-  return head.length > 120 ? head.slice(0, 117) + '...' : head;
+  return sanitizeLogTextHead(head);
 }
 
-// extraArgs 是 `--key=value` 配置项（非 URL）：保留 key，URL 形态的 value 走摘要，其余截断。
+// extraArgs 是 `--key=value` 配置项（非 URL）：保留 key；整串或 value 呈 URL 形态时走摘要，其余截断。
 function summarizeExtraArg(item) {
-  const eq = item.indexOf('=');
-  if (eq < 0) return item.length > 60 ? item.slice(0, 57) + '...' : item;
-  const key = item.slice(0, eq);
-  const val = item.slice(eq + 1);
-  if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//.test(val)) return key + '=' + summarizeUrl(val);
-  return key + '=' + (val.length > 60 ? val.slice(0, 57) + '...' : val);
+  const s = String(item == null ? '' : item);
+  // 裸 URL（query 里的 '=' 不是键值分隔符）：整串摘要，避免 token 原样回显
+  if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//i.test(s)) return summarizeUrl(s);
+  const eq = s.indexOf('=');
+  if (eq < 0) return s.length > 60 ? s.slice(0, 57) + '...' : s;
+  const key = s.slice(0, eq);
+  const val = s.slice(eq + 1);
+  let out;
+  if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//i.test(val)) out = key + '=' + summarizeUrl(val);
+  else out = key + '=' + (val.length > 60 ? val.slice(0, 57) + '...' : val);
+  // 拼接结果若仍呈 URL 形态（key 段自带 scheme 等畸形），兜底再摘要一次
+  return /^[a-zA-Z][a-zA-Z0-9+.\-]*:\/\//i.test(out) ? summarizeUrl(out) : out;
 }
 
 // lazy require electron（避免顶层 require 在 electron 尚未 boot 时失败）

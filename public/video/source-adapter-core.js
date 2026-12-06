@@ -254,10 +254,29 @@
   }
 
   /**
+   * 非 URL 文本的日志收口：去 userinfo（`@` 前无 `/`）、拒绝控制字符/尖括号，再限长。
+   * 与 URL 分支同规则；主进程/server 侧内联复刻实现共用同一净化步骤。
+   * @param {*} head
+   * @returns {string}
+   */
+  function sanitizeLogTextHead(head) {
+    var s = String(head == null ? '' : head);
+    // 协议相对串 //user:pass@host/…：先剥离前导 // 再判定 userinfo
+    var prefix = '';
+    if (s.slice(0, 2) === '//') { prefix = '//'; s = s.slice(2); }
+    var slash = s.indexOf('/');
+    var at = s.lastIndexOf('@');
+    if (at >= 0 && (slash < 0 || at < slash)) s = s.slice(at + 1);
+    s = prefix + s;
+    if (!s || /[\x00-\x1f<>]/.test(s)) return '(invalid-url)';
+    return s.length > 120 ? s.slice(0, 117) + '...' : s;
+  }
+
+  /**
    * 解析失败/catch 时的安全兜底：只输出 scheme://host[:port]，绝不带 path/query/hash，
    * 因此畸形 URL 里夹带的 token 也不会进入日志。
-   * 说明：本函数同样用于主进程/server 侧内联复刻（见 desktop/main.js、server.js），
-   *      三处算法必须保持一致。
+   * 说明：本函数同样用于主进程/server 侧内联复刻（见 desktop/main.js、server.js、
+   *      daily-hot-api.js、desktop/mpv-controller.js），五处算法必须保持一致。
    * @param {*} url
    * @returns {string}
    */
@@ -273,10 +292,10 @@
       if (authority && !/[\x00-\x1f<>]/.test(authority)) return m[1] + '://' + authority;
       return '(invalid-url)';
     }
-    // 非 URL 文本：截断并在 ? / # 前收口，避免把 query/token 尾部带进日志
+    // 非 URL 文本：在 ? / # 前收口，再走同源净化（去 userinfo、拒控制字符）
     var cut = s.search(/[?#]/);
     var head = cut >= 0 ? s.slice(0, cut) : s;
-    return head.length > 120 ? head.slice(0, 117) + '...' : head;
+    return sanitizeLogTextHead(head);
   }
 
   /**
@@ -461,6 +480,7 @@
     resolve: resolve,
     urlSummary: urlSummary,
     _urlSummaryFallback: safeUrlSummaryFallback,
+    _sanitizeLogTextHead: sanitizeLogTextHead,
     sanitizeHlsUrl: sanitizeHlsUrl,
     looksLikeRealM3u8: looksLikeRealM3u8,
     isSupportedPlayUrl: isSupportedPlayUrl,

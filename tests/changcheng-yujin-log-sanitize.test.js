@@ -14,6 +14,7 @@
  */
 
 const test = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -73,6 +74,80 @@ test('urlSummary：畸形 userinfo URL 兜底去掉 user:pass，仅留 authority
   assert.ok(!s.includes('@'), 'userinfo 不得原样保留');
   assert.ok(!s.includes('t=1'), 'query 不得进入兜底输出');
   assert.ok(/^https:\/\/[^\/?#]+$/.test(s), '兜底输出必须是 scheme://authority 形态: ' + s);
+});
+
+test('_urlSummaryFallback：非 URL 分支去 userinfo（P2-1）', () => {
+  const fb = loadCore()._urlSummaryFallback;
+  const TOKEN = 'SECRET-TOKEN-ABCDEF';
+  // 协议相对串：剥掉 // 前缀后 @ 前无 '/' → 去 userinfo；query 已在收口处截掉
+  const s = fb('//user:pass@bad host/x?t=' + TOKEN);
+  assert.ok(!s.includes('user:pass'), 'userinfo 不得原样保留: ' + s);
+  assert.ok(!s.includes('@'), '不得残留 @: ' + s);
+  assert.ok(!s.includes(TOKEN), 'token 不得进入日志');
+  assert.equal(s, '//bad host/x');
+});
+
+test('_sanitizeLogTextHead：控制字符/尖括号判非法（P2-1）', () => {
+  const sac = loadCore();
+  const TOKEN = 'SECRET-TOKEN-ABCDEF';
+  assert.equal(sac._sanitizeLogTextHead('java\nscript:foo?token=' + TOKEN), '(invalid-url)');
+  assert.equal(sac._sanitizeLogTextHead('a<b>c'), '(invalid-url)');
+  assert.equal(sac._sanitizeLogTextHead('plain text'), 'plain text');
+  // 超长短文本仍限长（净化后行为不回归）
+  const long = sac._sanitizeLogTextHead('x'.repeat(200));
+  assert.equal(long.length, 120);
+  assert.ok(long.endsWith('...'));
+});
+
+// ---------------------------------------------------------------- mpv extraArgs 摘要
+
+// vm 载入 mpv-controller.js，只取 summarizeUrl / summarizeExtraArg 两个纯函数。
+function loadMpvSummarizers() {
+  const src = read('desktop/mpv-controller.js') +
+    '\nmodule.exports.__e1LogTest = { summarizeUrl: summarizeUrl, summarizeExtraArg: summarizeExtraArg };\n';
+  const sandbox = {
+    require: (id) => {
+      if (id === 'child_process') return { spawn() {}, execFile() {}, spawnSync: () => ({ status: 0 }) };
+      if (id === 'net') return { connect() {}, createConnection() {} };
+      if (id === 'electron') return {};
+      if (id === './win32-job-object') return {};
+      return require(id);
+    },
+    module: { exports: {} }, exports: {},
+    __dirname: path.join(ROOT, 'desktop'),
+    console, Buffer, process, setTimeout, clearTimeout, URL,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox, { filename: 'mpv-controller.js' });
+  return sandbox.module.exports.__e1LogTest;
+}
+
+test('summarizeExtraArg（mpv）：裸 URL 整串摘要，query token 不外泄（P2-3）', () => {
+  const { summarizeExtraArg } = loadMpvSummarizers();
+  const TOKEN = 'SECRET-TOKEN-ABCDEF';
+  // query 里的 '=' 不得被当键值分隔符拼回原串
+  const bare = summarizeExtraArg('http://cdn.example.com/a.m3u8?token=' + TOKEN);
+  assert.equal(bare, 'http://cdn.example.com');
+  assert.ok(!bare.includes(TOKEN), 'token 不得出现在摘要');
+  assert.ok(!bare.includes('?token'), 'query 不得出现在摘要');
+});
+
+test('summarizeExtraArg（mpv）：--key=http://…?token= 形态摘要 value（P2-3）', () => {
+  const { summarizeExtraArg } = loadMpvSummarizers();
+  const TOKEN = 'SECRET-TOKEN-ABCDEF';
+  const kv = summarizeExtraArg('--stream-lavf-o=http://cdn.example.com/a.m3u8?token=' + TOKEN);
+  assert.equal(kv, '--stream-lavf-o=http://cdn.example.com');
+  assert.ok(!kv.includes(TOKEN));
+  // 普通配置项保持原样
+  assert.equal(summarizeExtraArg('demuxer-max-bytes=128MiB'), 'demuxer-max-bytes=128MiB');
+  assert.equal(summarizeExtraArg('--no-config'), '--no-config');
+});
+
+test('summarizeUrl（mpv）：非 URL 文本与核心同规则（P2-1 复刻一致）', () => {
+  const { summarizeUrl } = loadMpvSummarizers();
+  const TOKEN = 'SECRET-TOKEN-ABCDEF';
+  assert.equal(summarizeUrl('java\nscript:foo?token=' + TOKEN), '(invalid-url)');
+  assert.equal(summarizeUrl('//user:pass@bad host/x?t=' + TOKEN), '//bad host/x');
 });
 
 // ---------------------------------------------------------------- 失败标记生命周期
@@ -191,4 +266,44 @@ test('__sfv_failed_url：close 关闭播放器时清除', () => {
   } finally {
     env.dom.window.close();
   }
+});
+
+// ---------------------------------------------------------------- server BangumiSearch 失败日志
+
+// 真实 server.js（独立端口），覆盖 /api/bangumi/search 全部源失败时的 console.error 脱敏。
+const SRV_PORT = 39873;
+process.env.PORT = String(SRV_PORT);
+delete process.env.HOST;
+process.env.STELLAFLIX_BANGUMI_SEARCH_UPSTREAMS =
+  'https://up-a.example.com/search?token=UP-A,https://up-b.example.com/search?token=UP-B';
+const server = require('../server.js');
+const SRV_BASE = 'http://127.0.0.1:' + SRV_PORT;
+const realFetch = globalThis.fetch;
+after(() => { try { server.close(); } catch (_) {} });
+
+test('server /api/bangumi/search：全部源失败的日志不泄漏上游 detail 中 token（P2-2）', async () => {
+  await new Promise((resolve) => { if (server.listening) resolve(); else server.once('listening', resolve); });
+  const TOKEN = 'SECRET-TOKEN-ABCDEF';
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ message: 'bad signature https://cdn.example.com/x?token=' + TOKEN }),
+    { status: 401, headers: { 'content-type': 'application/json' } }
+  );
+  const errs = [];
+  const origErr = console.error;
+  console.error = (...a) => { errs.push(a.map(String).join(' ')); };
+  try {
+    const r = await realFetch(SRV_BASE + '/api/bangumi/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ keyword: 'x' }),
+    });
+    assert.equal(r.status, 502, '前置：两个源都失败应回 502');
+  } finally {
+    console.error = origErr;
+    globalThis.fetch = realFetch;
+  }
+  const joined = errs.join('\n');
+  assert.ok(joined.includes('全部源失败'), '前置：应打出失败汇总日志');
+  assert.ok(!joined.includes(TOKEN), '上游 detail 中的 token 不得出现在日志');
+  assert.ok(!joined.includes('?token='), '日志不得出现原始 query');
 });
