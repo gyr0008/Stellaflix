@@ -1,12 +1,12 @@
-// 本地播放器根壳（本切片的第一片嵌入面）：
-//   Home  = 本地面 LocalPosterWall（有限拼贴：每首歌一张卡，见该文件注释）
+// 本地播放器根壳（嵌入面 Home）：
+//   Home  = 上游 PosterWall（@/components/app/lattice/PosterWall，0.8.2 原版无限 lattice，未改一行）
 //   底部 = 上游 FloatingPlayerControls
 //
-// Provider 链与上游 Lattice.tsx 完全一致（由内向外）：
+// Provider 链沿用上游 Lattice.tsx 的嵌套顺序（由内向外）：
 //   LatticeTransportContext.Provider
 //     → LatticePlaybackProvider
 //       → LatticeLyricsProvider
-//         → LocalPosterWall
+//         → PosterWall（挂在 .lattice-root 舞台内）
 // FloatingPlayerControls 不依赖 React Context，直接读 zustand store（底栏偏移/槽位）。
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +16,7 @@ import { LatticeTransportContext, type LatticeTransport } from '@/components/app
 import LatticeLyricsProvider from '@/components/app/lattice/lyrics/LatticeLyricsProvider';
 import type { LatticeLyricSource } from '@/components/app/lattice/lyrics/types';
 import { buildLatticeTiles, type LatticeTile } from '@/components/app/lattice/latticeModel';
+import PosterWall from '@/components/app/lattice/PosterWall';
 import '@/components/wall/wall.css';
 import '@/components/app/lattice/Lattice.css';
 import FloatingPlayerControls, { type SlotContextFromApp, type TrackNavigation } from '@/components/FloatingPlayerControls';
@@ -29,7 +30,7 @@ import { loopModeToPlayMode, nextLoopMode, toPlayerState } from './localPlayerDa
 import { LOCAL_PLAYER_I18N_NAMESPACE } from './localPlayerI18n';
 import { readLocalLatticePreferences, readLocalVisualPreferences } from './localSettings';
 import { LocalVisualSettings } from './LocalVisualSettings';
-import LocalPosterWall from './LocalPosterWall';
+import { PlaylistSwitcher } from './PlaylistSwitcher';
 import { useLocalPlayer } from './useLocalPlayer';
 
 const asSeconds = (value: number) => Math.max(0, Number.isFinite(value) ? value : 0);
@@ -47,7 +48,8 @@ export default function LocalPlayer() {
     const {
         state, queue, currentSong, currentTime, lyricCurrentTime, loopMode,
         command, pause, resume, error, clearError,
-        lyrics, lyricsUnavailable, tracksSource, currentIndex,
+        lyrics, lyricsUnavailable, tracksSource, tracksPlaylistId, tracksTotal,
+        currentIndex, playlists, switchToPlaylist, refreshPlaylists,
     } = player;
 
     // 墙面外观（与 Lattice.tsx 同一批设置驱动 class / CSS 变量）。
@@ -116,6 +118,9 @@ export default function LocalPlayer() {
     const handleNavigateToPlayer = useCallback(() => {
         ensureFoliaInterface();
     }, [ensureFoliaInterface]);
+
+    // 墙内没有上一级：上游 PosterWall 的 onBack 契约在此为 no-op（与 vendor 行为一致）。
+    const handleBack = useCallback(() => undefined, []);
 
     const toggleLoop = useCallback(() => {
         const next = nextLoopMode(loopMode);
@@ -283,6 +288,8 @@ export default function LocalPlayer() {
             data-active={String(state?.interface === 'folia')}
             data-view="home"
             data-tracks-source={tracksSource}
+            data-tracks-playlist-id={tracksPlaylistId}
+            data-tracks-total={String(tracksTotal)}
             data-current-index={String(currentIndex)}
         >
             <div className="local-stage">
@@ -312,13 +319,15 @@ export default function LocalPlayer() {
                     } as React.CSSProperties}
                     aria-label={t('home.latticeLabel')}
                 >
-                    <LocalPosterWall
+                    <PosterWall
                         tiles={tiles}
+                        currentSong={currentSong}
                         onPlay={handlePlayTile}
                         onPlayFromWall={handlePlayFromWall}
                         onTogglePlayback={handleTogglePlayback}
                         onSeek={handleSeek}
                         onOpenPlayer={handleOpenPlayer}
+                        onBack={handleBack}
                     />
                     {/* 歌词拿不到时的本地降级文案：只声明「无歌词」，不伪造空源行。 */}
                     {lyricsUnavailable && (
@@ -337,6 +346,13 @@ export default function LocalPlayer() {
                 </LatticePlaybackProvider>
                 </LatticeTransportContext.Provider>
             </div>
+
+            <PlaylistSwitcher
+                playlists={playlists}
+                activeId={tracksPlaylistId}
+                onSwitch={switchToPlaylist}
+                onRefresh={refreshPlaylists}
+            />
 
             <button
                 type="button"

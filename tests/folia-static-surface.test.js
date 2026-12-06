@@ -130,21 +130,39 @@ test('许可与出处记录随包且未被改名', () => {
   assert.ok(upstream.referenceRevision.length > 0, 'referenceRevision 不得为空（上游 0.8.2 出处修订）');
 });
 
-// 黑屏/堆叠回归：嵌入面海报墙是 LocalPosterWall 的**有限网格**（不是上游无限 lattice），
-// 一旦产物 CSS 丢了网格容器/舞台的定位声明，卡片会退回 position:static 竖向堆叠，
-// 容器被撑高、可视区停空白。这里钉的是**实际渲染**的类名与关键声明：
-//   - 类名来源：vendor-src/stellaflix-folia/src/stellaflix/local/LocalPosterWall.tsx（网格/卡片）
-//     与 LocalPlayer.tsx（.local-stage 舞台容器）；
-//   - 声明来源：产物 CSS（assets/*.css），且必须校验命中规则所在的 CSS 文件真的被 index.html 链接，
-//     否则规则写在未被引入的文件里也会「假绿」。
+// 黑屏/堆叠回归：嵌入面海报墙自 B7 起恢复上游 0.8.2 `PosterWall`（无限周期 lattice），
+// LocalPosterWall 已弃用。一旦产物 CSS 丢了 lattice 视口/世界容器的定位声明，海报卡会退回
+// position:static 竖向堆叠，世界容器被撑高、相机停在空白区表现为整屏纯黑。这里钉的是
+// **实际渲染**的 lattice 类名与关键声明：
+//   - 组件侧证据：vendor-src 的 LocalPlayer.tsx 确实 import 并挂载 `@/components/app/lattice/PosterWall`；
+//     本机构建副本在场时再核对该组件源码真的渲染 lattice-field / lattice-world（避免守卫钉到
+//     「没人用的选择器」）。`_scratch/` 是 gitignored 中间物、干净检出不在场，此时由产物入口块
+//     反查这两个类名兜底——import + 产物内容双证仍成立。
+//   - 产物侧证据：入口 bundle 含类名（组件真进了构建图）；CSS 规则含关键声明，且必须校验命中规则
+//     所在的 CSS 文件真的被 index.html 链接，否则规则写在未被引入的文件里也会「假绿」。
 // 只验选择器存在会被「留个空规则」骗过，所以逐个断言防堆叠的声明本身。
-test('产物 local-poster 网格基础样式齐全（黑屏/堆叠回归）', () => {
-  // 先钉住源码真的渲染这些类名（避免守卫钉到无人使用的上游选择器）。
-  const wallSrc = read('vendor-src/stellaflix-folia/src/stellaflix/local/LocalPosterWall.tsx');
-  assert.match(wallSrc, /local-poster-grid/, 'LocalPosterWall 应渲染 local-poster-grid 容器');
-  assert.match(wallSrc, /'local-poster'/, 'LocalPosterWall 应渲染 local-poster 卡片');
+test('产物 lattice 墙面基础样式齐全（黑屏/堆叠回归）', () => {
+  // 先钉住嵌入面真的挂载上游 PosterWall（避免守卫钉到无人使用的组件）。
   const playerSrc = read('vendor-src/stellaflix-folia/src/stellaflix/local/LocalPlayer.tsx');
+  assert.match(playerSrc, /from '@\/components\/app\/lattice\/PosterWall'/, 'LocalPlayer 应 import 上游 PosterWall');
+  assert.match(playerSrc, /<PosterWall\b/, 'LocalPlayer 应挂载 PosterWall');
   assert.match(playerSrc, /local-stage/, 'LocalPlayer 应渲染 local-stage 舞台容器');
+
+  // 组件源码侧复核（若构建副本在场）：PosterWall 真的渲染这两个 lattice 类名。
+  const upstreamWall = '_scratch/folia-0802-build/src/components/app/lattice/PosterWall.tsx';
+  if (fs.existsSync(path.join(ROOT, upstreamWall))) {
+    const wallSrc = read(upstreamWall);
+    assert.match(wallSrc, /className="lattice-field"/, '上游 PosterWall 应渲染 lattice-field');
+    assert.match(wallSrc, /className="lattice-world"/, '上游 PosterWall 应渲染 lattice-world');
+  }
+
+  // 产物入口块：类名必须真在构建图里（不是 import 了一个被裁剪的空壳）。
+  const html = read('public/vendor/folia/index.html');
+  const entryMatch = html.match(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']\.\/(assets\/[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8}\.js)["']/i);
+  assert.ok(entryMatch, 'index.html 缺 module 入口脚本（assets/<name>-<hash>.js）');
+  const entryBundle = read(path.posix.join('public/vendor/folia', entryMatch[1].replace(/^\.\//, '')));
+  assert.ok(entryBundle.includes('lattice-field'), '产物入口块缺 lattice-field（PosterWall 未进包）');
+  assert.ok(entryBundle.includes('lattice-world'), '产物入口块缺 lattice-world（PosterWall 未进包）');
 
   const assetsDir = path.join(ROOT, 'public', 'vendor', 'folia', 'assets');
   const cssFiles = fs.readdirSync(assetsDir).filter((name) => name.endsWith('.css'));
@@ -155,7 +173,6 @@ test('产物 local-poster 网格基础样式齐全（黑屏/堆叠回归）', ()
   ]));
 
   // index.html 真正引入的样式表（modulepreload 只是预载，不算样式引入）。
-  const html = read('public/vendor/folia/index.html');
   const linkedCss = [...html.matchAll(/<link\b[^>]*\brel=["']stylesheet["'][^>]*>/gi)]
     .map((tag) => (tag[0].match(/\bhref=["']([^"']+)["']/i) || [])[1])
     .filter(Boolean)
@@ -166,12 +183,12 @@ test('产物 local-poster 网格基础样式齐全（黑屏/堆叠回归）', ()
   // 返回命中的规则体，并确保它所在的 CSS 文件确实被 index.html 链接。
   //
   // 已知局限（别高估这条守卫的边界）：正则对每个 CSS 文件只取**第一条**命中规则，
-  // 同文件里后追加的覆盖规则（例如再写一条 `.local-stage{position:static}` 盖掉前一条）
+  // 同文件里后追加的覆盖规则（例如再写一条 `.lattice-world{position:static}` 盖掉前一条）
   // 不会被检查——「先合法、后被覆盖改坏」的回归仍会漏报；多文件命中时同样只看先遍历到的那条。
   // 需要更严的口径时应改为收集全部命中并逐个断言。
-  const ruleBody = (selector) => {
+  const ruleBodyFrom = (files, selector) => {
     const pattern = new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{([^}]*)\\}');
-    for (const [name, text] of cssText) {
+    for (const [name, text] of files) {
       const m = text.match(pattern);
       if (!m) continue;
       assert.ok(
@@ -180,25 +197,51 @@ test('产物 local-poster 网格基础样式齐全（黑屏/堆叠回归）', ()
       );
       return m[1];
     }
-    assert.fail(`产物 CSS 缺 ${selector}{…} 基础规则（海报墙会堆叠成黑屏）`);
+    return null;
+  };
+  const ruleBody = (selector) => {
+    const body = ruleBodyFrom(cssText, selector);
+    assert.ok(body !== null, `产物 CSS 缺 ${selector}{…} 基础规则（海报墙会堆叠成黑屏）`);
+    return body;
   };
 
-  // 舞台容器：网格的定位/滚动几何实际由 .local-stage 提供，必须绝对定位铺满。
+  // 外层舞台：嵌入面自己包的容器，绝对定位铺满（这一层丢了一样会塌）。
   const stage = ruleBody('.local-stage');
   assert.match(stage, /position:\s*absolute\b/, '.local-stage 必须绝对定位');
   assert.match(stage, /inset:\s*0\b/, '.local-stage 必须铺满（inset:0）');
 
-  // 网格容器：必须仍是绝对定位铺满 + 可滚动 + grid 布局，否则卡片竖向堆叠出屏。
-  const grid = ruleBody('.local-poster-grid');
-  for (const decl of ['display:grid', 'position:absolute', 'inset:0', 'overflow-y:auto']) {
-    assert.ok(grid.includes(decl), `.local-poster-grid 缺关键声明 ${decl}（防竖向堆叠）`);
-  }
+  // lattice-field：相机视口，绝对定位铺满 + 裁掉超出部分（海报卡都在它的坐标系里平移）。
+  const field = ruleBody('.lattice-field');
+  assert.match(field, /position:\s*absolute\b/, '.lattice-field 必须绝对定位');
+  assert.match(field, /inset:\s*0\b/, '.lattice-field 必须铺满（inset:0）');
+  assert.match(field, /overflow:\s*(hidden|clip)\b/, '.lattice-field 必须裁掉超出视口的海报');
 
-  // 卡片：防堆叠不靠卡片自身定位（那靠上面容器的 grid + absolute + overflow-y）。
-  // 卡片的 position:relative 真正作用是给绝对定位的角标/标题层/展开控件当包含块。
-  const poster = ruleBody('.local-poster');
-  assert.match(poster, /position:\s*relative\b/, '.local-poster 应为 relative（给角标/标题层提供包含块）');
-  assert.ok(/aspect-ratio:\s*1\b/.test(poster), '.local-poster 应有正方形 aspect-ratio');
+  // lattice-world：承载全部海报卡的世界容器，绝对定位铺满后 transform 原点才正确。
+  const world = ruleBody('.lattice-world');
+  assert.match(world, /position:\s*absolute\b/, '.lattice-world 必须绝对定位');
+  assert.match(world, /inset:\s*0\b/, '.lattice-world 必须铺满（inset:0）');
+
+  // lattice-root：PosterWall 外面的 lattice 舞台根，同样要绝对铺满 + 裁溢出。
+  const root = ruleBody('.lattice-root');
+  assert.match(root, /position:\s*absolute\b/, '.lattice-root 必须绝对定位');
+  assert.match(root, /inset:\s*0\b/, '.lattice-root 必须铺满（inset:0）');
+  assert.match(root, /overflow:\s*hidden\b/, '.lattice-root 必须 overflow:hidden');
+
+  // 变异自检（防守卫退化成恒绿）：把 `.lattice-world` 的 position/inset 从**内存副本**里删掉，
+  // 同一套断言必须判红。只证明守卫真的在读声明，不写盘。
+  const worldFile = [...cssText.entries()].find(([, text]) => text.includes('.lattice-world{'));
+  assert.ok(worldFile, '无法定位 .lattice-world 所在 CSS 文件（变异自检前置）');
+  const mutatedCss = new Map(cssText);
+  mutatedCss.set(worldFile[0], worldFile[1]
+    .replace(/position:\s*absolute;?\s*/g, '')
+    .replace(/inset:\s*0;?\s*/g, ''));
+  const mutatedWorld = ruleBodyFrom(mutatedCss, '.lattice-world');
+  assert.ok(mutatedWorld !== null, '变异副本仍应命中 .lattice-world（只删声明，不删规则）');
+  assert.throws(
+    () => assert.match(mutatedWorld, /position:\s*absolute\b/, '变异后应缺 position:absolute'),
+    /变异后应缺 position:absolute/,
+    '删掉 .lattice-world 的 position/inset 后守卫必须变红',
+  );
 });
 
 // 0.8.2 起 lucideIconResolver 走 lucide-react/dynamicIconImports，每个图标都成了动态入口。

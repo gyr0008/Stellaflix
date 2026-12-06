@@ -1,12 +1,17 @@
-// 嵌入面本地面：有限海报拼贴（每首歌一张卡）。
+// 【已弃用，未被引用】嵌入面本地面：有限海报拼贴（每首歌一张卡）。
 //
-// 为什么不用上游 PosterWall：上游 queue wall 是「无限周期 lattice」——layout.ts 让每个
-// cell 的 cellSlots 个座位按 `queueIndex % totalEntries` 取歌，并把整个 cell 周期性平铺到
-// 平面上；相机视野一旦跨 cell 就必然看到同一批歌反复出现（11 首也会画出几十张重复卡）。
-// 那是上游产品刻意的设计，但对「本地曲库墙」语义是错的：墙应恰好展示当前列表一次。
+// B7 起墙面恢复上游 `@/components/app/lattice/PosterWall`（原形态），本文件不再挂载，
+// 仅保留作为历史实现与回归对照。文件刻意保留（不删除）：「有限网格」可在需要时快速回退。
+// 黑屏守卫（tests/folia-static-surface.test.js）已改为钉真实渲染的 lattice 类名
+// （`.lattice-field` / `.lattice-world`），不再从本文件读取类名，新代码请勿 import 本模块。
 //
-// 这里保留上游的视觉语言（封面背景、角标、正在播高亮、展开后的 LatticePlaybackControls
-// 与歌词上下文），但布局改为有限网格：tiles 数组里每个 tile 只渲染一张卡。
+// 为什么曾被启用：上游 queue wall 是「无限周期 lattice」——layout.ts 让每个 cell 的
+// cellSlots 个座位按 `queueIndex % totalEntries` 取歌，并把整个 cell 周期性平铺到平面上；
+// 相机视野一旦跨 cell 就必然看到同一批歌反复出现（11 首也会画出几十张重复卡）。
+// 那是上游产品刻意的设计；B7 验收拍板以「恢复原形态」为准，故重新交给上游 PosterWall。
+//
+// 这里曾保留上游的视觉语言（封面背景、角标、正在播高亮、展开后的 LatticePlaybackControls
+// 与歌词上下文），布局为有限网格：tiles 数组里每个 tile 只渲染一张卡。
 import React, { useCallback, useMemo, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { getSizedCoverUrl } from '@/utils/coverUrl';

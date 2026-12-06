@@ -133,6 +133,120 @@ body {
   background: rgba(255, 255, 255, 0.14);
 }
 
+/* 歌单切换：海报墙左上角（设置按钮在右上角），菜单向下展开。 */
+.local-playlist-switcher {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 75;
+}
+
+.local-playlist-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(300px, 52vw);
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.local-playlist-button:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.local-playlist-button-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-playlist-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 76;
+}
+
+.local-playlist-menu {
+  position: absolute;
+  top: 46px;
+  left: 0;
+  z-index: 77;
+  min-width: 230px;
+  max-width: min(320px, 80vw);
+  max-height: min(56vh, 420px);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(18, 18, 21, 0.94);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.local-playlist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+}
+
+.local-playlist-item:hover,
+.local-playlist-item:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.local-playlist-item.is-active {
+  background: rgba(255, 255, 255, 0.12);
+  font-weight: 600;
+}
+
+.local-playlist-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-playlist-count {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.local-playlist-empty {
+  padding: 10px 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.local-playlist-error {
+  position: absolute;
+  top: 46px;
+  left: 0;
+  z-index: 78;
+  max-width: min(320px, 80vw);
+  margin-bottom: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(127, 29, 29, 0.94);
+  color: #fff;
+  font-size: 12px;
+}
+
+
 /* 设置面板：右侧抽屉，内部用上游 settings kit 组件。 */
 .local-settings {
   position: absolute;

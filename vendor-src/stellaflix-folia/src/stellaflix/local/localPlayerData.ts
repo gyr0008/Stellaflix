@@ -69,6 +69,35 @@ export const normalizeTrackProjection = (raw: unknown): BridgeTrackProjection | 
     };
 };
 
+/**
+ * 宿主 listPlaylists 的条目（01-folia-host.js listPlaylists/projectPlaylist）：
+ * { id, name, count, cover, readOnly }。名字与数量一律以宿主返回为准。
+ */
+export interface HostPlaylistProjection {
+    id: string;
+    name: string;
+    count: number;
+    readOnly: boolean;
+}
+
+export const normalizeHostPlaylists = (raw: unknown): HostPlaylistProjection[] => {
+    if (!Array.isArray(raw)) return [];
+    const playlists: HostPlaylistProjection[] = [];
+    for (const entry of raw) {
+        if (!entry || typeof entry !== 'object') continue;
+        const record = entry as Record<string, unknown>;
+        const id = asNonEmptyString(record.id);
+        if (!id) continue;
+        playlists.push({
+            id,
+            name: asNonEmptyString(record.name) || id,
+            count: Math.max(0, Math.round(asFiniteNumber(record.count))),
+            readOnly: record.readOnly === true,
+        });
+    }
+    return playlists;
+};
+
 /** listTracks/getQueue 的 pageTracks 形状：{ items, total, offset, limit }。 */
 export const normalizeTrackPage = (raw: unknown): BridgeTrackProjection[] => {
     if (!raw || typeof raw !== 'object') return [];

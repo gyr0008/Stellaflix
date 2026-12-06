@@ -1,8 +1,11 @@
-// 本地播放器控制器 Hook：挂载即从桥拉 getState/getQueue，订阅宿主事件，包装命令副作用。
+// 本地播放器控制器 Hook：挂载即从桥拉 getState/listTracks/listPlaylists，订阅宿主事件，包装命令副作用。
 //
 // 对齐 vendor `di()`（控制器）与 `Ti()`（列表 Hook）：
 // - 成功副作用沿用「像 state 就当 state，否则非查询方法补一次 getState」的启发式；
-// - 列表主数据源改为 getQueue（真实播放队列）；getQueue 失败或队列为空时明确降级 listTracks；
+// - 墙面列表主数据源是 listTracks({ playlistId })：宿主的「全部可见曲」双池目录
+//   （本地扫到的文件 + 导入歌单在线对象），按 offset 翻页取全量（pageTracks limit≤1000）；
+// - getQueue 只作可选辅助：拿 currentIndex/revision 校准当前曲位置；拿不到就用 currentSong.id
+//   在目录里定位，绝不把墙静默换成播放队列；
 // - 位置走 rAF 平滑时钟（vendor 用 0.5*rate 的粗补偿，这里按 anchor + elapsed*rate 连续推进）；
 // - 歌词消费 lyrics 事件，并在切歌时主动 getLyrics（宿主也会自动推）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,30 +20,35 @@ import { consumeAudioEvent } from './audioStream';
 import {
     dedupeTrackProjections,
     normalizeHostLyrics,
+    normalizeHostPlaylists,
     normalizeHostState,
     normalizeHostTrackPage,
-    normalizeTrackPage,
     toLoopMode,
     toLyricLines,
     toSongResult,
     type BridgeStateProjection,
     type BridgeTrackProjection,
+    type HostPlaylistProjection,
 } from './localPlayerData';
 
 /** 这些方法的返回不是 state，命令成功后不需要补取 getState。 */
 const QUERY_METHODS = new Set(['listTracks', 'listPlaylists', 'getQueue', 'getLyrics']);
 
-/** 会改动队列顺序/内容的命令：成功后立即重取队列页，不等下一拍 state 的 queueRevision。 */
+/** 会改动队列顺序/内容的命令：成功后立即重取墙面目录，不等下一拍 state 的 queueRevision。 */
 const QUEUE_MUTATING_METHODS = new Set(['play', 'playQueue', 'setQueue', 'addToQueue', 'next', 'previous']);
 
-/** getQueue 分页参数（宿主 pageTracks 的 limit 上限是 1000）。 */
-const QUEUE_PAGE_LIMIT = 1000;
-/** 一次性最多取 10 页 = 10,000 首；再大的队列留给后续虚拟列表切片。 */
-const QUEUE_MAX_PAGES = 10;
-/** listTracks 兼容路径的单页大小，保持第一片行为。 */
-const LIBRARY_FALLBACK_LIMIT = 200;
+/** listTracks 分页参数（宿主 pageTracks 的 limit 上限是 1000）。 */
+const TRACKS_PAGE_LIMIT = 1000;
+/** 一次性最多取 10 页 = 10,000 首；再大的目录留给后续虚拟列表切片。 */
+const TRACKS_MAX_PAGES = 10;
+/** getQueue 只作可选的位置校准，取一页即可拿到 currentIndex/revision。 */
+const QUEUE_PROBE_LIMIT = 1;
 
-export type TracksSource = 'queue' | 'library';
+/**
+ * 墙面列表来源：library=listTracks 目录（主源）；unavailable=目录拉取失败后的显式降级
+ * （保留上一次列表并置错误条，不回落成播放队列）。
+ */
+export type TracksSource = 'library' | 'unavailable';
 
 const sameTrackFields = (a: BridgeTrackProjection, b: BridgeTrackProjection) => (
     a.id === b.id && a.title === b.title && a.artist === b.artist && a.album === b.album
@@ -124,14 +132,20 @@ const syncUiLanguage = (language: string | null | undefined): void => {
 export interface LocalPlayerController {
     connected: boolean;
     state: BridgeStateProjection | null;
-    /** 墙上画的列表（getQueue 优先，library 兼容降级），已映射成上游 SongResult。 */
+    /** 墙上画的列表（listTracks 目录，按 playlistId 取全量），已映射成上游 SongResult。 */
     queue: ReturnType<typeof toSongResult>[];
     currentSong: ReturnType<typeof toSongResult> | null;
     tracks: BridgeTrackProjection[];
-    /** 当前 tracks 的来源：queue=真实播放队列；library=getQueue 不可用时的曲库降级。 */
+    /** 当前 tracks 的来源：library=listTracks 目录；unavailable=目录拉取失败（不回落队列）。 */
     tracksSource: TracksSource;
-    /** 队列模式下的播放头位置（getQueue.currentIndex）；library 模式为 -1。 */
+    /** 当前墙面目录的 playlistId（library/local-only/special-liked/local-playlist:*）。 */
+    tracksPlaylistId: string;
+    /** 当前目录的总条数（宿主 pageTracks.total，含未翻到的部分）。 */
+    tracksTotal: number;
+    /** 播放头在当前目录里的位置；-1=未定位。仅诊断/高亮用，墙的 section 由 currentSong 决定。 */
     currentIndex: number;
+    /** listPlaylists 的结果（全部音乐/本地音乐/特别喜欢 + 自建歌单）。 */
+    playlists: HostPlaylistProjection[];
     error: string | null;
     currentTime: MotionValue<number>;
     lyricCurrentTime: MotionValue<number>;
@@ -142,20 +156,33 @@ export interface LocalPlayerController {
     command: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
     pause: () => Promise<unknown>;
     resume: () => Promise<unknown>;
+    /** 切歌单：先让宿主 switchPlaylist（返回 getState），再用 listTracks(playlistId) 刷新墙。 */
+    switchToPlaylist: (playlistId: string) => Promise<void>;
+    refreshPlaylists: () => Promise<void>;
     clearError: () => void;
 }
 
 export function useLocalPlayer(): LocalPlayerController {
     const [state, setState] = useState<BridgeStateProjection | null>(null);
     const [tracks, setTracks] = useState<BridgeTrackProjection[]>([]);
-    const [tracksSource, setTracksSource] = useState<TracksSource>('queue');
+    const [tracksSource, setTracksSource] = useState<TracksSource>('library');
+    const [tracksPlaylistId, setTracksPlaylistId] = useState('library');
+    const [tracksTotal, setTracksTotal] = useState(0);
     const [currentIndex, setCurrentIndex] = useState(-1);
+    const [playlists, setPlaylists] = useState<HostPlaylistProjection[]>([]);
     const [lyricsLines, setLyricsLines] = useState<Line[]>([]);
     const [lyricsLoadedFor, setLyricsLoadedFor] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const stateRef = useRef<BridgeStateProjection | null>(null);
     const tracksRef = useRef<BridgeTrackProjection[]>([]);
-    const tracksSourceRef = useRef<TracksSource>('queue');
+    const tracksSourceRef = useRef<TracksSource>('library');
+    const tracksPlaylistIdRef = useRef('library');
+    /**
+     * 初始播放源只播种一次：进入 Folia 时若主应用已在自建歌单/特别喜欢，墙面目录与切换器
+     * 高亮都要跟宿主 getState().playbackPlaylistId 对齐。之后 PlaylistSwitcher 的显式选择优先，
+     * 不被后续 state 事件反复改写（见 applyState / switchToPlaylist）。
+     */
+    const didSeedPlaylistRef = useRef(false);
     const lyricsTrackIdRef = useRef<string | null>(null);
     const lyricsRequestSeq = useRef(0);
     /** 命令路径（play/next…）切歌时复用主 effect 里的 getLyrics 请求，避免重复实现与竞态。 */
@@ -164,7 +191,11 @@ export function useLocalPlayer(): LocalPlayerController {
     const queueRefreshTimer = useRef<number | null>(null);
     /** 重取序号：只接受最后一次 refreshTracks 的结果，避免并发翻页互相覆盖/追加。 */
     const tracksRequestSeq = useRef(0);
-    const refreshRef = useRef<{ refreshState: () => void; refreshTracks: () => void; } | null>(null);
+    const refreshRef = useRef<{
+        refreshState: () => void;
+        refreshTracks: (playlistId?: string) => Promise<void>;
+        refreshPlaylists: () => Promise<void>;
+    } | null>(null);
 
     // 平滑时钟锚点：state tick（可见 5Hz）写入，rAF 在两拍之间连续推进。
     const anchorRef = useRef({ position: 0, duration: 0, playing: false, rate: 1, at: 0 });
@@ -222,6 +253,16 @@ export function useLocalPlayer(): LocalPlayerController {
             stateRef.current = next;
             setState(next);
             setError(null);
+            // 初始播放源同步：宿主 getState().playbackPlaylistId 是主应用当前播放源。
+            // 首次拿到时播种成墙面目录（拿不到就保持 'library'），之后用户显式切换优先。
+            if (!didSeedPlaylistRef.current) {
+                didSeedPlaylistRef.current = true;
+                const hostPlaylistId = next.playbackPlaylistId;
+                if (hostPlaylistId && tracksPlaylistIdRef.current !== hostPlaylistId) {
+                    tracksPlaylistIdRef.current = hostPlaylistId;
+                    setTracksPlaylistId(hostPlaylistId);
+                }
+            }
             // 界面语言以宿主 state.uiLanguage 为准（vendor zA 同款）：localPlayer 命名空间随之切换。
             syncUiLanguage(next.uiLanguage);
             const now = typeof performance === 'undefined' ? Date.now() : performance.now();
@@ -244,8 +285,14 @@ export function useLocalPlayer(): LocalPlayerController {
                 if (trackId) requestLyrics();
             }
 
-            // 队列 revision 变化：真实队列可能被宿主面板改动，重取一次（防抖）。
-            // 不区分当前来源：library 降级期间队列若被填充，也要能升回 queue。
+            // 目录顺序与队列顺序可不一致：当前曲位置按 id 在已加载目录里定位；
+            // 定位不到时不改写（保留上一次的值）。currentIndex 仅作诊断/高亮。
+            if (trackId) {
+                const located = tracksRef.current.findIndex(item => item.id === trackId);
+                if (located >= 0) setCurrentIndex(located);
+            }
+
+            // 队列 revision 变化：宿主面板可能改队列/切播放源，重取一次目录并重新定位（防抖）。
             const previousRevision = lastQueueRevisionRef.current;
             lastQueueRevisionRef.current = next.queueRevision;
             if (previousRevision !== null && next.queueRevision !== previousRevision) {
@@ -264,80 +311,103 @@ export function useLocalPlayer(): LocalPlayerController {
             });
 
         /**
-         * 队列语义：getQueue 一次性翻完（宿主 limit≤1000）。失败或队列为空时
-         * 明确降级 listTracks（曲库条目仍能在墙上点播）。
+         * 目录语义：listTracks({ playlistId }) 一次性翻完（宿主 limit≤1000）。
+         * 这是「全部可见曲」双池目录，墙按它画；不再把播放队列当墙面列表。
          *
-         * TODO(search): 宿主 pageTracks/getQueue 支持 query + offset 的检索，但本切片没有搜索框，
-         * vendor Ti 的 query 防抖/最小间隔未接线 —— 当前是「整队列一次取」的明确降级。
+         * getQueue 仅用于校准 currentIndex：取一页拿到宿主 currentIdx/revision；
+         * 拿不到或位置对不上当前曲时，用 currentSong.id 在目录里定位。
          */
-        const refreshTracks = async () => {
+        const refreshTracks = async (playlistId?: string) => {
+            const previousPlaylistId = tracksPlaylistIdRef.current;
+            if (playlistId !== undefined && playlistId !== previousPlaylistId) {
+                tracksPlaylistIdRef.current = playlistId;
+                setTracksPlaylistId(playlistId);
+            }
+            const targetPlaylistId = tracksPlaylistIdRef.current;
             const requestSeq = ++tracksRequestSeq.current;
             const isStale = () => !alive || requestSeq !== tracksRequestSeq.current;
+
+            /** 可选校准：getQueue 的 currentIndex 只有在确实指向当前曲时才采信。 */
+            const resolveCurrentIndex = async (items: BridgeTrackProjection[]): Promise<number> => {
+                const currentId = stateRef.current?.currentTrack?.id ?? null;
+                let index = -1;
+                try {
+                    const raw = await transport.request('getQueue', { offset: 0, limit: QUEUE_PROBE_LIMIT });
+                    if (!isStale()) {
+                        const probe = normalizeHostTrackPage(raw);
+                        if (probe.currentIndex >= 0 && probe.currentIndex < items.length) index = probe.currentIndex;
+                        // 位置与当前曲不符（队列与目录顺序不同）时丢弃，交给 id 定位。
+                        if (currentId && items[index]?.id !== currentId) index = -1;
+                    }
+                } catch {
+                    // getQueue 不可用：明确降级为 id 定位，不是「把墙换成队列」。
+                }
+                if (index < 0 && currentId) index = items.findIndex(item => item.id === currentId);
+                return index;
+            };
+
             try {
                 const items: BridgeTrackProjection[] = [];
                 let offset = 0;
                 let total = 0;
-                let headIndex = -1;
-                for (let page = 0; page < QUEUE_MAX_PAGES; page += 1) {
-                    const raw = await transport.request('getQueue', { offset, limit: QUEUE_PAGE_LIMIT });
+                for (let page = 0; page < TRACKS_MAX_PAGES; page += 1) {
+                    const raw = await transport.request('listTracks', {
+                        playlistId: targetPlaylistId,
+                        offset,
+                        limit: TRACKS_PAGE_LIMIT,
+                    });
                     if (isStale()) return;
                     const normalized = normalizeHostTrackPage(raw);
-                    if (page === 0) {
-                        total = normalized.total;
-                        headIndex = normalized.currentIndex;
-                    }
+                    if (page === 0) total = normalized.total;
                     items.push(...normalized.items);
                     if (!normalized.items.length) break;
                     offset += normalized.items.length;
                     if (offset >= total) break;
                 }
-                // 整表替换前先按 id 去重并截到 total：跨页重叠/重复 id 不会进 tiles。
+                // 整表替换前按 id 去重并截到 total：跨页重叠/重复 id 不会进 tiles。
                 const incoming = dedupeTrackProjections(items).slice(0, Math.max(0, total));
-                if (alive && total > 0 && incoming.length > 0) {
-                    const previousSource = tracksSourceRef.current;
-                    const merged = previousSource === 'queue'
-                        ? mergeTrackPage(tracksRef.current, incoming)
-                        : adoptTrackIdentities(tracksRef.current, incoming);
-                    tracksRef.current = merged;
-                    tracksSourceRef.current = 'queue';
-                    setTracks(merged);
-                    setTracksSource('queue');
-                    setCurrentIndex(headIndex);
-                    return;
-                }
-                // 队列为空不是错误：降级曲库，墙面不因此空白。
-            } catch {
-                // getQueue 不可用（老宿主/裁剪页）：落到下面的 listTracks。
-            }
-            if (isStale()) return;
-            try {
-                const raw = await transport.request('listTracks', { limit: LIBRARY_FALLBACK_LIMIT });
-                if (isStale()) return;
-                const incoming = dedupeTrackProjections(normalizeTrackPage(raw));
-                const merged = tracksSourceRef.current === 'library'
+                const samePlaylist = tracksSourceRef.current === 'library'
+                    && previousPlaylistId === targetPlaylistId
+                    && tracksRef.current.length > 0;
+                const merged = samePlaylist
                     ? mergeTrackPage(tracksRef.current, incoming)
                     : adoptTrackIdentities(tracksRef.current, incoming);
                 tracksRef.current = merged;
                 tracksSourceRef.current = 'library';
                 setTracks(merged);
                 setTracksSource('library');
-                setCurrentIndex(-1);
-            } catch {
-                // 列表失败兜底空页（不弹错误），与 vendor 的 Si 一致。
-                if (alive && requestSeq === tracksRequestSeq.current) {
-                    tracksRef.current = [];
-                    tracksSourceRef.current = 'queue';
-                    setTracks([]);
-                    setTracksSource('queue');
-                    setCurrentIndex(-1);
-                }
+                setTracksTotal(total);
+                if (isStale()) return;
+                const located = await resolveCurrentIndex(merged);
+                if (!isStale()) setCurrentIndex(located);
+            } catch (requestError) {
+                // 目录拉取失败：保留上一次列表 + 显式错误条，绝不静默变成播放队列。
+                if (isStale()) return;
+                tracksSourceRef.current = 'unavailable';
+                setTracksSource('unavailable');
+                setError(toMessage(requestError));
             }
         };
 
-        refreshRef.current = { refreshState, refreshTracks };
+        /** listPlaylists：全部音乐/本地音乐/特别喜欢 + 自建歌单（名字与数量一律用宿主返回）。 */
+        const refreshPlaylists = async () => {
+            try {
+                const raw = await transport.request('listPlaylists');
+                if (!alive) return;
+                setPlaylists(normalizeHostPlaylists(raw));
+            } catch {
+                // 歌单列表是辅助信息：拿不到就保留旧列表，不遮挡墙面。
+            }
+        };
+
+        refreshRef.current = { refreshState, refreshTracks, refreshPlaylists };
         requestLyricsRef.current = requestLyrics;
-        void refreshState();
-        void refreshTracks();
+        // 先 getState 播种宿主当前播放源，再用该 playlistId 拉目录，避免启动瞬间画错源。
+        void (async () => {
+            await refreshState();
+            await refreshTracks();
+        })();
+        void refreshPlaylists();
 
         const unsubscribes = [
             transport.subscribe('state', applyState),
@@ -357,6 +427,7 @@ export function useLocalPlayer(): LocalPlayerController {
                 const active = Boolean(data && typeof data === 'object' && (data as { active?: unknown }).active);
                 if (active) {
                     void refreshState();
+                    void refreshPlaylists();
                     void refreshTracks();
                 }
             }),
@@ -365,6 +436,7 @@ export function useLocalPlayer(): LocalPlayerController {
         const onVisibilityChange = () => {
             if (document.visibilityState === 'visible') {
                 void refreshState();
+                void refreshPlaylists();
                 void refreshTracks();
             }
         };
@@ -454,6 +526,24 @@ export function useLocalPlayer(): LocalPlayerController {
     const pause = useCallback(() => command('pause'), [command]);
     const resume = useCallback(() => command('resume'), [command]);
 
+    /**
+     * 切歌单：先让宿主 switchPlaylist（它返回 getState，command 顺带应用），
+     * 再用 listTracks({ playlistId }) 重取该源目录刷新墙面，最后同步宿主返回的歌单名/数量。
+     */
+    const switchToPlaylist = useCallback(async (playlistId: string) => {
+        // 用户显式选择优先于初始播种：即使首次 getState 还没回来也不被它覆盖。
+        didSeedPlaylistRef.current = true;
+        await command('switchPlaylist', { playlistId });
+        tracksPlaylistIdRef.current = playlistId;
+        setTracksPlaylistId(playlistId);
+        await refreshRef.current?.refreshTracks(playlistId);
+        await refreshRef.current?.refreshPlaylists();
+    }, [command]);
+
+    const refreshPlaylists = useCallback(async () => {
+        await refreshRef.current?.refreshPlaylists();
+    }, []);
+
     const queue = useMemo(() => tracks.map(toSongResult), [tracks]);
 
     const currentSong = useMemo(() => (
@@ -479,7 +569,10 @@ export function useLocalPlayer(): LocalPlayerController {
         currentSong,
         tracks,
         tracksSource,
+        tracksPlaylistId,
+        tracksTotal,
         currentIndex,
+        playlists,
         error,
         currentTime,
         lyricCurrentTime,
@@ -489,6 +582,8 @@ export function useLocalPlayer(): LocalPlayerController {
         command,
         pause,
         resume,
+        switchToPlaylist,
+        refreshPlaylists,
         clearError: () => setError(null),
     };
 }
