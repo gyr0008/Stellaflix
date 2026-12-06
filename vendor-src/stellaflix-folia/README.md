@@ -57,10 +57,12 @@ Folia **0.8.2**（上游仓库 [chthollyphile/folia-major](https://github.com/ch
    该脚本用上游版本号与 `--reference`（缺省 `v<version>`）写两份出处记录
    （`MINERADIO-UPSTREAM.json` / `STELLAFLIX-UPSTREAM.json`，含 `license: AGPL-3.0` 与
    `referenceRevision`）与构建清单，入口 `stellaflix.html` 部署后改名 `index.html`。
+   两份出处记录的 `retrievedFrom` 只记 basename/URL（或 `--retrieved-from` 显式给定），绝不拼接本机绝对路径。
    `--upstream` 用于读上游 `package.json` 版本号与 `LICENSE`/`THIRD-PARTY-LICENSES.txt`；不传则不猜本机路径，
    版本记为 `unknown`、跳过许可文件覆盖。其余路径可参数化：`--repo` / `--vendor` / `--dist` /
    `--manifest` / `--entry` / `--retrieved-from` / `--reference`；加 `--dry-run` 只打印计划不写盘。
-   未生成 manifest 时部署不报错退出，只跳过 `local-player-build.json`（但守卫会因此钉不住模块覆盖）。
+   未生成 manifest 时部署不报错退出，而是显著告警并删除产物侧旧 `local-player-build.json`
+   （避免守卫读到上一批的过期 modules）。
 
 ## 许可与出处
 
@@ -71,4 +73,6 @@ Folia **0.8.2**（上游仓库 [chthollyphile/folia-major](https://github.com/ch
 - 上游源码来源：用户提供的源码目录（无 VCS 元数据；部署时经 `--upstream <dir>` 指定，缺省不猜路径）
 - 适配层：Stellaflix 本地播放器面（`src/stellaflix/**`），构建产物用于 `/vendor/folia/index.html?host=stellaflix&surface=local-player-v3`
 
-产物侧出处以 `public/vendor/folia/MINERADIO-UPSTREAM.json` 与 `public/vendor/folia/STELLAFLIX-UPSTREAM.json` 为准（由 `deploy-vendor.cjs` 写入，含 `version` / `license` / `referenceRevision`）。注意：本机这份上游快照没有 `.git`，出处记录里的 `referenceRevision` 默认写版本发布标签（如 `v0.8.2`）；若构建实际对应的提交已知，部署时用 `--reference <commit>` 显式钉住。
+产物侧出处以 `public/vendor/folia/STELLAFLIX-UPSTREAM.json` 与 `public/vendor/folia/MINERADIO-UPSTREAM.json` 为准（由 `deploy-vendor.cjs` 写入，含 `version` / `license` / `referenceRevision`）。两份记录现在都写 0.8.2 出处；`MINERADIO-UPSTREAM.json` 只是文件名沿用旧品牌，内容同为 0.8.2（Mineradio 0.7.16 / 0.7.28 历史在 `_backup-0.7.16/` 与 git 历史中）。注意：本机这份上游快照没有 `.git`，出处记录里的 `referenceRevision` 默认写版本发布标签（如 `v0.8.2`）；若构建实际对应的提交已知，部署时用 `--reference <commit>` 显式钉住。
+
+产物侧 `THIRD-PARTY-LICENSES.txt` 仍是上一代清单：上游 0.8.2 源码未提供该文件，部署脚本在未提供上游文件时保留现存版本。后续拿到 0.8.2 对应清单时应替换。

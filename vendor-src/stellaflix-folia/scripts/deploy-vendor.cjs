@@ -15,7 +15,8 @@
 //   reference 上游修订号（可选）：写进两份出处记录的 referenceRevision 字段。
 //             缺省取 `v<version>`（如 v0.8.2）；用户提供的源码快照无 VCS 元数据时由调用方显式指定。
 //   manifest  产物清单（可选，默认 <本脚本目录>/generated-modules.json，用 gen-manifest.cjs 生成）。
-//             缺失时跳过 local-player-build.json 而不是报错退出（README 仍建议部署前生成）。
+//             缺失时报显著告警并删除产物侧旧 local-player-build.json（避免守卫读到过期清单），
+//             不整体退出（README 仍建议部署前生成）。
 //   entry     产物入口文件名（默认 stellaflix.html，部署后改名 index.html）
 //
 // 行为：清空目标 assets/ 与 index.html → 拷入新产物 → 覆盖 icon.svg/runtime-config.js
@@ -81,17 +82,23 @@ if (upstream) {
   console.error('deploy-vendor: 未指定 --upstream，版本记为 unknown（出处记录仍会写 license/referenceRevision）');
 }
 
-// manifest 是部署前置推荐项，但缺失不应阻断部署：跳过构建清单而不是整体退出。
+// manifest 是部署前置推荐项，但缺失不应阻断部署：显著告警并清掉产物侧旧清单，
+// 避免守卫读到上一批的过期 modules（而不是静默保留）。
 let mods = null;
+const manifestMissingReason = (error) => (error ? '（' + error.message + '）' : '');
 if (fs.existsSync(manifestFile)) {
   try {
     mods = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
   } catch (error) {
-    console.error('deploy-vendor: 读取 manifest 失败，跳过 local-player-build.json（' + error.message + '）');
+    console.error('deploy-vendor: [警告] 读取 manifest 失败，已删除产物侧旧 local-player-build.json'
+      + manifestMissingReason(error));
   }
 } else {
-  console.error('deploy-vendor: 未找到 manifest（' + manifestFile + '），跳过 local-player-build.json；'
-    + '建议先跑 node scripts/gen-manifest.cjs <checkoutRoot> 生成后再部署');
+  console.error('deploy-vendor: [警告] 未找到 manifest（' + manifestFile + '），已删除产物侧旧 '
+    + 'local-player-build.json；建议先跑 node scripts/gen-manifest.cjs <checkoutRoot> 生成后再部署');
+}
+if (!mods) {
+  removeIfExists(path.join(vendor, 'local-player-build.json'), 'local-player-build.json（manifest 缺失，清旧防串批）');
 }
 
 const referenceRevision = opts.reference || (version !== 'unknown' ? 'v' + version : 'unversioned-source-snapshot');
@@ -103,9 +110,11 @@ const provenance = {
   referenceRevision,
   surface: 'folia-local-player',
   adaptationLayer: 'stellaflix (src/stellaflix/**, AGPL corresponding source distributed with the batch)',
+  // 只记 basename/URL 或由 --retrieved-from 显式控制，绝不拼接本机绝对路径
+  // （出处记录会进版本库，绝对路径既是噪声也是隐私泄漏）。
   retrievedFrom: opts['retrieved-from']
     || 'user-provided Folia source tree (no VCS metadata; upstream release tag for this version)'
-    + (upstream ? ' @ ' + upstream : ''),
+    + (upstream ? ' @ ' + path.basename(upstream) : ''),
   retrievedAt: new Date().toISOString(),
 };
 

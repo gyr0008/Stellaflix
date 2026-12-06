@@ -130,18 +130,40 @@ test('许可与出处记录随包且未被改名', () => {
   assert.ok(upstream.referenceRevision.length > 0, 'referenceRevision 不得为空（上游 0.8.2 出处修订）');
 });
 
-// 黑屏回归：LocalPosterWall 的基础布局规则一旦在产物 CSS 里丢失，海报卡会退回
-// position:static 竖向堆叠，世界容器被撑到十几万像素高、相机停在空白区（整屏纯黑）。
-// 这里扫产物 CSS 断言三条 lattice 选择器仍在（换产物包/重建时必须成立）。
-test('产物 lattice 拼贴基础样式齐全（黑屏回归）', () => {
+// 黑屏/堆叠回归：嵌入面海报墙是 LocalPosterWall 的**有限网格**（不是上游无限 lattice），
+// 一旦产物 CSS 丢了网格容器/卡片的定位声明，卡片会退回 position:static 竖向堆叠，
+// 容器被撑高、可视区停空白。这里钉的是**实际渲染**的类名与关键声明：
+//   - 类名来源：vendor-src/stellaflix-folia/src/stellaflix/local/LocalPosterWall.tsx；
+//   - 声明来源：产物 CSS（assets/*.css）。
+// 只验选择器存在会被「留个空规则」骗过，所以逐个断言防堆叠的声明本身。
+test('产物 local-poster 网格基础样式齐全（黑屏/堆叠回归）', () => {
+  // 先钉住源码真的渲染这两个类名（避免守卫钉到无人使用的上游选择器）。
+  const wallSrc = read('vendor-src/stellaflix-folia/src/stellaflix/local/LocalPosterWall.tsx');
+  assert.match(wallSrc, /local-poster-grid/, 'LocalPosterWall 应渲染 local-poster-grid 容器');
+  assert.match(wallSrc, /'local-poster'/, 'LocalPosterWall 应渲染 local-poster 卡片');
+
   const assetsDir = path.join(ROOT, 'public', 'vendor', 'folia', 'assets');
   const cssFiles = fs.readdirSync(assetsDir).filter((name) => name.endsWith('.css'));
   assert.ok(cssFiles.length > 0, 'assets 下没有 CSS 产物');
   const allCss = cssFiles.map((name) => fs.readFileSync(path.join(assetsDir, name), 'utf8')).join('\n');
-  for (const selector of ['.lattice-field', '.lattice-world', '.lattice-poster']) {
-    assert.match(allCss, new RegExp('\\' + selector + '\\{'),
-      `产物 CSS 缺 ${selector} 基础规则（拼贴会堆叠成黑屏）`);
+
+  const ruleBody = (selector) => {
+    const m = allCss.match(new RegExp('\\' + selector + '\\{([^}]*)\\}'));
+    assert.ok(m, `产物 CSS 缺 ${selector}{…} 基础规则（海报墙会堆叠成黑屏）`);
+    return m[1];
+  };
+
+  // 网格容器：必须仍是绝对定位铺满 + 可滚动 + grid 布局，否则卡片竖向堆叠出屏。
+  const grid = ruleBody('.local-poster-grid');
+  for (const decl of ['display:grid', 'position:absolute', 'inset:0', 'overflow-y:auto']) {
+    assert.ok(grid.includes(decl), `.local-poster-grid 缺关键声明 ${decl}（防竖向堆叠）`);
   }
+
+  // 卡片：必须是非 static 定位（相对即可），static 会让网格项退回文档流堆叠。
+  const poster = ruleBody('.local-poster');
+  assert.match(poster, /position:\s*(?!static)[a-z]+/, '.local-poster 的 position 不得为 static');
+  assert.ok(!/position:\s*static/.test(poster), '.local-poster 不得退回 position:static');
+  assert.ok(/aspect-ratio:\s*1\b/.test(poster), '.local-poster 应有正方形 aspect-ratio');
 });
 
 // 0.8.2 起 lucideIconResolver 走 lucide-react/dynamicIconImports，每个图标都成了动态入口。
