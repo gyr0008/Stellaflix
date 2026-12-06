@@ -1,0 +1,535 @@
+'use strict';
+
+/**
+ * Stellaflare 影视态 — rqbit sidecar 进程托管 (stream-kernel/index.js)
+ * ----------------------------------------------------------------------------
+ * 职责：解析/定位 rqbit.exe，spawn 并托管（Windows Job Object），探活就绪，
+ * 提供本地 HTTP 客户端句柄与幂等 stop，附带轻量看门狗。
+ *
+ * 本批只做「进程 + 客户端」最小闭环，不改动 ipc-video / preload / player /
+ * download-manager / video-config 等既有文件。
+ *
+ * 启动参数全部走数组、不经 shell（见 buildLaunchArgs）。安全默认对齐 POC 实测：
+ *   - HTTP API 仅回环 127.0.0.1:随机高位端口（监听 0 由系统分配后关闭）；
+ *   - 随机强 Basic Auth（RQBIT_HTTP_BASIC_AUTH_USERPASS=user:random）；
+ *   - 禁用 UPnP 端口转发、禁用 LSD 局域网宣告、禁用 mDNS；
+ *   - BT 监听地址可由 cfg.listenIp 配置（默认同样仅回环，收紧攻击面）；
+ *   - 会话持久化目录落在 dataDir 内；DHT 持久化按 POC 结论禁用
+ *     （rqbit 无「DHT 目录」选项，启用会让多实例争抢固定 UDP 端口）。
+ *
+ * Windows Job Object 托管语义与 download-manager.js :118-134 完全一致：
+ *   typeof (jobObject && jobObject.assign) === 'function' 守卫 + 局部 pid 引用 +
+ *   try/catch + Promise.resolve 包裹；非 Windows / 无 assign 时降级为普通 kill。
+ */
+
+const { spawn, spawnSync } = require('child_process');
+const net = require('net');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const createRqbitClient = require('./rqbit-client').createRqbitClient;
+const requiredJobObject = require('../win32-job-object');
+
+const KERNEL_DEFAULTS = Object.freeze({
+  authUser: 'stellaflix-stream',
+  timeoutMs: 15000,
+  readyTimeoutMs: 15000,
+  watchdog: true,
+  watchdogIntervalMs: 30000,
+  listenIp: '127.0.0.1',
+});
+
+// ---------------------------------------------------------------------------
+//  配置归一
+// ---------------------------------------------------------------------------
+
+/** 允许直接传 streamKernel 段，也允许把字段平铺在顶层（后者优先）。 */
+function normalizeKernelCfg(cfg) {
+  const raw = cfg && typeof cfg === 'object' ? cfg : {};
+  const nested = raw.streamKernel && typeof raw.streamKernel === 'object' ? raw.streamKernel : {};
+  const sk = Object.assign({}, nested, raw);
+  return {
+    executable: sk.executable || sk.exePath || '',
+    dataDir: sk.dataDir || path.join(os.tmpdir(), 'Stellaflix', 'stream-kernel'),
+    port: Number.isFinite(Number(sk.port)) ? Number(sk.port) : 0,
+    authUser: sk.authUser || KERNEL_DEFAULTS.authUser,
+    authPassword: typeof sk.authPassword === 'string' ? sk.authPassword : '',
+    timeoutMs: Number.isFinite(Number(sk.timeoutMs)) && Number(sk.timeoutMs) > 0
+      ? Number(sk.timeoutMs) : KERNEL_DEFAULTS.timeoutMs,
+    readyTimeoutMs: Number.isFinite(Number(sk.readyTimeoutMs)) && Number(sk.readyTimeoutMs) > 0
+      ? Number(sk.readyTimeoutMs) : KERNEL_DEFAULTS.readyTimeoutMs,
+    listenIp: sk.listenIp || KERNEL_DEFAULTS.listenIp,
+    watchdog: sk.watchdog !== false,
+    watchdogIntervalMs: Number.isFinite(Number(sk.watchdogIntervalMs)) && Number(sk.watchdogIntervalMs) > 0
+      ? Number(sk.watchdogIntervalMs) : KERNEL_DEFAULTS.watchdogIntervalMs,
+    jobObject: sk.jobObject,
+    transport: typeof sk.transport === 'function' ? sk.transport : undefined,
+    logger: typeof sk.logger === 'function'
+      ? sk.logger
+      : (sk.enableLogging ? (...a) => console.log('[stream-kernel]', ...a) : () => {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+//  可执行文件解析
+// ---------------------------------------------------------------------------
+
+function safeExists(p) {
+  try { return !!p && fs.existsSync(p); } catch (_) { return false; }
+}
+
+/** 按仓库 _up_/resources 惯例收集候选路径（去重，保持优先级）。 */
+function collectRqbitCandidates(cfg) {
+  const sk = normalizeKernelCfg(cfg);
+  // 本模块位于 desktop/stream-kernel/，仓库根要向上两级（对齐 video-config 的 __dirname/.. 语义）
+  const root = path.resolve(__dirname, '..', '..');
+  const list = [];
+  const push = (p) => { if (p && list.indexOf(p) === -1) list.push(p); };
+  if (sk.executable) push(path.resolve(String(sk.executable)));
+  // 开发/便携惯例：_up_/resources/qbittorrent/qbittorrent.exe 的同级位置
+  push(path.join(root, '_up_', 'resources', 'rqbit', 'rqbit.exe'));
+  push(path.join(root, '_up_', 'resources', 'rqbit', 'rqbit'));
+  push(path.join(root, '_up_', 'rqbit', 'rqbit.exe'));
+  push(path.join(root, 'resources', 'rqbit', 'rqbit.exe'));
+  // Electron 打包后的 extraResources：<resourcesPath>/resources/rqbit/rqbit.exe
+  if (process.resourcesPath) {
+    push(path.join(process.resourcesPath, 'resources', 'rqbit', 'rqbit.exe'));
+    push(path.join(process.resourcesPath, 'rqbit.exe'));
+  }
+  return list;
+}
+
+/**
+ * 解析 rqbit 可执行文件；找不到返回 null（诊断信息见 diagnoseRqbitExecutable）。
+ * @param {object} cfg
+ * @returns {string|null}
+ */
+function resolveRqbitExecutable(cfg) {
+  const diag = diagnoseRqbitExecutable(cfg);
+  return diag.found;
+}
+
+/** 可诊断版本：返回命中路径、候选列表与错误说明（不含凭据）。 */
+function diagnoseRqbitExecutable(cfg) {
+  const candidates = collectRqbitCandidates(cfg);
+  const found = candidates.find(safeExists) || null;
+  return {
+    found,
+    candidates,
+    error: found ? null : 'RQBIT_NOT_FOUND',
+    hint: found
+      ? ''
+      : '请把 rqbit.exe 放到 _up_/resources/rqbit/（或配置 streamKernel.executable 指定绝对路径），'
+        + '随包分发需并入 extraResources；内核不会静默回落到 qBt。',
+  };
+}
+
+// ---------------------------------------------------------------------------
+//  启动参数构造（纯函数，便于单测）
+// ---------------------------------------------------------------------------
+
+/**
+ * 构造 rqbit 启动参数数组——绝不拼接 shell 字符串。
+ * 注意：全局选项必须在 `server start` 子命令之前，`--persistence-location`
+ * 与 OUTPUT_FOLDER 属于 `server start`。
+ */
+function buildLaunchArgs(opts) {
+  const o = opts || {};
+  const args = [
+    '--http-api-listen-addr', '127.0.0.1:' + o.apiPort,
+    '--listen-port', String(o.btPort),
+    '--listen-ip', o.listenIp || KERNEL_DEFAULTS.listenIp,
+    '--ipv4-only',
+    '--disable-upnp-port-forward',
+    '--disable-dht-persistence',
+    '--disable-lsd',
+    '--experimental-enable-utp-listen',
+    'server', 'start',
+    '--persistence-location', o.sessionDir,
+    o.downloadsDir,
+  ];
+  return args.filter((x) => x !== undefined && x !== null && x !== '');
+}
+
+// ---------------------------------------------------------------------------
+//  随机端口 / 随机口令
+// ---------------------------------------------------------------------------
+
+/**
+ * 取空闲端口：listen(0) 让系统分配后立即关闭。
+ * 说明：未采用「20000–60000 随机盲选」，因为盲选无法避免选中已占用端口；
+ * OS 分配的临时端口同样是高位随机端口，残留的极小 TOCTOU 窗口由 rqbit 绑定失败
+ * → 就绪超时兜底。需要固定端口时可传 cfg.port。
+ */
+function pickFreePort() {
+  return new Promise((resolve, reject) => {
+    let srv;
+    try {
+      srv = net.createServer();
+    } catch (err) {
+      reject(new Error('RQBIT_PORT_FAILED'));
+      return;
+    }
+    srv.on('error', () => reject(new Error('RQBIT_PORT_FAILED')));
+    try {
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = addr && addr.port;
+        srv.close(() => {
+          if (port) resolve(port);
+          else reject(new Error('RQBIT_PORT_FAILED'));
+        });
+      });
+    } catch (err) {
+      reject(new Error('RQBIT_PORT_FAILED'));
+    }
+  });
+}
+
+/** 随机强口令（仅存内存 / 子进程 env，不落盘、不写日志）。 */
+function randomPassword() {
+  return crypto.randomBytes(20).toString('base64url');
+}
+
+// ---------------------------------------------------------------------------
+//  进程树回收（对齐 download-manager.killProcessTree）
+// ---------------------------------------------------------------------------
+
+function killProcessTree(proc) {
+  if (!proc || proc.exitCode !== null) return;
+  try {
+    if (process.platform === 'win32' && proc.pid) {
+      spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 2000 });
+      return;
+    }
+  } catch (_) { /* 降级到 proc.kill */ }
+  try { proc.kill('SIGKILL'); } catch (_) {}
+}
+
+// ---------------------------------------------------------------------------
+//  Job Object 托管（语义对齐 download-manager.js :118-134）
+// ---------------------------------------------------------------------------
+
+/**
+ * 把子进程 pid 挂入 Windows Job Object。
+ * 守卫：宿主/测试桩可能不含 assign（undefined/null/{}），裸调会 TypeError 拖垮 start()；
+ * 回调只引用局部 pid；同步抛错 / 非 Promise 返回 / 延迟 settle 都不得冒泡。
+ */
+function assignToJobObject(jobObject, proc, logger) {
+  if (!proc || !proc.pid) return;
+  const pid = proc.pid;
+  if (typeof (jobObject && jobObject.assign) !== 'function') {
+    logger('job object unavailable pid=' + pid);
+    return;
+  }
+  try {
+    const ret = jobObject.assign(pid);
+    Promise.resolve(ret).then((r) => {
+      if (!r || !r.ok) logger('job assign failed pid=' + pid);
+    }).catch((e) => {
+      logger('job assign error pid=' + pid, e && e.message);
+    });
+  } catch (e) {
+    logger('job assign error pid=' + pid, e && e.message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+//  createStreamKernel
+// ---------------------------------------------------------------------------
+
+/**
+ * @param {object} cfg
+ * @returns {{start:Function, stop:Function, client:object|null, state:object, __internals:object}}
+ */
+function createStreamKernel(cfg) {
+  const sk = normalizeKernelCfg(cfg);
+  // 仅当调用方显式提供 jobObject（含 null/undefined）时才覆盖默认模块，
+  // 与 download-manager 的「require 桩可能是 undefined/null」语义一致，便于单测注入。
+  const cfgObj = cfg && typeof cfg === 'object' ? cfg : {};
+  const nestedObj = cfgObj.streamKernel && typeof cfgObj.streamKernel === 'object' ? cfgObj.streamKernel : {};
+  const hasJobObjectOverride = ('jobObject' in cfgObj) || ('jobObject' in nestedObj);
+  const jobObject = hasJobObjectOverride ? sk.jobObject : requiredJobObject;
+
+  const state = {
+    running: false,
+    ready: false,
+    pid: null,
+    port: null,
+    baseUrl: null,
+    available: true,
+    lastError: null,
+    startedAt: null,
+  };
+
+  let _proc = null;
+  let _client = null;
+  let _starting = null;
+  let _stopping = null;
+  let _watchdogTimer = null;
+  let _watchdogFailures = 0;
+  let _restarted = false;
+
+  function ensureDataDirs() {
+    const dirs = [sk.dataDir, path.join(sk.dataDir, 'downloads'), path.join(sk.dataDir, 'session')];
+    for (const d of dirs) {
+      try { fs.mkdirSync(d, { recursive: true }); }
+      catch (_) { throw new Error('RQBIT_DATA_DIR_FAILED: ' + d); }
+    }
+  }
+
+  function resetState() {
+    state.running = false;
+    state.ready = false;
+    state.pid = null;
+    state.port = null;
+    state.baseUrl = null;
+    state.lastError = null;
+    state.startedAt = null;
+  }
+
+  function clearProcQuietly(proc) {
+    if (!proc) return;
+    // 就绪失败/超时属于异常路径：整棵进程树兜底回收（Windows 走 taskkill /T /F）
+    killProcessTree(proc);
+  }
+
+  /** 就绪轮询：health 成功或超时；期间进程退出视为失败。 */
+  function waitForReady(proc, deadlineMs) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (msg) => {
+        if (settled) return;
+        settled = true;
+        clearProcQuietly(proc);
+        _proc = null;
+        resetState();
+        state.lastError = msg;
+        reject(new Error(msg));
+      };
+      proc.on('exit', () => fail('RQBIT_EXITED_BEFORE_READY'));
+      proc.on('error', () => fail('RQBIT_SPAWN_FAILED'));
+
+      const tick = async () => {
+        if (settled) return;
+        let r;
+        try { r = await _client.health(); } catch (_) { r = null; }
+        if (r && r.ok) {
+          settled = true;
+          state.running = true;
+          state.ready = true;
+          state.pid = proc.pid || null;
+          resolve(true);
+          return;
+        }
+        if (Date.now() > deadlineMs) { fail('RQBIT_READY_TIMEOUT'); return; }
+        setTimeout(tick, 250);
+      };
+      setTimeout(tick, 200);
+    });
+  }
+
+  async function doStart() {
+    const diag = diagnoseRqbitExecutable(sk);
+    if (!diag.found) {
+      const e = new Error(diag.error + '（候选：' + diag.candidates.join(' | ') + '）');
+      e.detail = diag;
+      throw e;
+    }
+    ensureDataDirs();
+
+    const apiPort = sk.port > 0 ? sk.port : await pickFreePort();
+    const btPort = await pickFreePort();
+    const password = sk.authPassword || randomPassword();
+    const origin = 'http://127.0.0.1:' + apiPort;
+    const sessionDir = path.join(sk.dataDir, 'session');
+    const downloadsDir = path.join(sk.dataDir, 'downloads');
+
+    _client = createRqbitClient({
+      baseUrl: origin,
+      authUser: sk.authUser,
+      authPassword: password,
+      timeoutMs: sk.timeoutMs,
+      transport: sk.transport,
+    });
+
+    state.baseUrl = origin;
+    state.port = apiPort;
+    state.available = true;
+    state.lastError = null;
+    state.startedAt = Date.now();
+
+    const args = buildLaunchArgs({
+      apiPort, btPort, listenIp: sk.listenIp, sessionDir, downloadsDir,
+    });
+
+    // 环境：复制后清掉所有 RQBIT_*，只注入本次随机口令（防外部变量干扰监听/认证）
+    const env = Object.assign({}, process.env);
+    for (const k of Object.keys(env)) {
+      if (/^RQBIT_/.test(k)) delete env[k];
+    }
+    env.RQBIT_HTTP_BASIC_AUTH_USERPASS = sk.authUser + ':' + password;
+
+    let proc;
+    try {
+      proc = spawn(diag.found, args, {
+        windowsHide: true,
+        cwd: sk.dataDir,
+        detached: false,
+        stdio: ['ignore', 'ignore', 'ignore'],
+        env,
+      });
+    } catch (_) {
+      state.available = false;
+      state.lastError = 'RQBIT_SPAWN_FAILED';
+      throw new Error('RQBIT_SPAWN_FAILED');
+    }
+
+    _proc = proc;
+    state.pid = proc.pid || null;
+    assignToJobObject(jobObject, proc, sk.logger);
+
+    try {
+      await waitForReady(proc, Date.now() + sk.readyTimeoutMs);
+    } catch (err) {
+      state.available = false;
+      throw err;
+    }
+    startWatchdog();
+    sk.logger('started pid=' + state.pid + ' addr=' + origin);
+    return true;
+  }
+
+  async function start() {
+    if (_starting) return _starting;
+    if (_proc && _proc.exitCode === null) return true;
+    _starting = doStart();
+    try {
+      return await _starting;
+    } finally {
+      _starting = null;
+    }
+  }
+
+  async function doStop() {
+    stopWatchdog();
+    const proc = _proc;
+    if (!proc || proc.exitCode !== null) {
+      _proc = null;
+      _client = null;
+      resetState();
+      return true;
+    }
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      try { proc.once('exit', finish); } catch (_) { /* 假 proc 可能不支持 */ }
+      try { proc.kill('SIGTERM'); } catch (_) {}
+      setTimeout(() => {
+        if (proc.exitCode === null) {
+          killProcessTree(proc);
+          setTimeout(finish, 400);
+        } else {
+          finish();
+        }
+      }, 1000);
+    });
+    _proc = null;
+    _client = null;
+    resetState();
+    sk.logger('stopped');
+    return true;
+  }
+
+  function stop() {
+    if (_stopping) return _stopping;
+    _stopping = doStop().finally(() => { _stopping = null; });
+    return _stopping;
+  }
+
+  // ---------------------------------------------------------------------
+  //  看门狗（轻量）：健康检查连续失败 2 次 → 尝试自动重启一次；
+  //  仍失败或进程已退出则标记 available=false（本次会话不再自动拉起，
+  //  由上层决定回落 qBt / 提示用户）。_intervalMs 可被配置，定时器 unref
+  //  以免阻止进程退出。
+  // ---------------------------------------------------------------------
+  function startWatchdog() {
+    if (!sk.watchdog) return;
+    stopWatchdog();
+    _watchdogFailures = 0;
+    _watchdogTimer = setInterval(async () => {
+      if (!_proc || _proc.exitCode !== null || !_client) {
+        markUnavailable('PROCESS_EXITED');
+        return;
+      }
+      let r = null;
+      try { r = await _client.health(); } catch (_) { r = null; }
+      if (r && r.ok) { _watchdogFailures = 0; return; }
+      _watchdogFailures += 1;
+      if (_watchdogFailures < 2) return;
+      if (!_restarted) {
+        _restarted = true;
+        sk.logger('watchdog: health failed, attempting restart');
+        try {
+          await doStop();
+          await doStart();
+          _watchdogFailures = 0;
+        } catch (_) {
+          markUnavailable('RESTART_FAILED');
+        }
+      } else {
+        markUnavailable('HEALTH_FAILED');
+      }
+    }, sk.watchdogIntervalMs);
+    if (_watchdogTimer && typeof _watchdogTimer.unref === 'function') _watchdogTimer.unref();
+  }
+
+  function stopWatchdog() {
+    if (_watchdogTimer) {
+      clearInterval(_watchdogTimer);
+      _watchdogTimer = null;
+    }
+  }
+
+  function markUnavailable(reason) {
+    state.available = false;
+    state.lastError = reason;
+    stopWatchdog();
+    sk.logger('watchdog: unavailable reason=' + reason);
+  }
+
+  const handle = {
+    start,
+    stop,
+    state,
+    __internals: {
+      buildLaunchArgs,
+      pickFreePort,
+      diagnoseRqbitExecutable,
+      normalizeKernelCfg,
+      getProc: () => _proc,
+      getClient: () => _client,
+    },
+  };
+  // client 延迟绑定：端口在 start 时才确定，用 getter 保证拿到的是当前实例
+  Object.defineProperty(handle, 'client', {
+    enumerable: true,
+    get: () => _client,
+  });
+  return handle;
+}
+
+module.exports = {
+  createStreamKernel,
+  resolveRqbitExecutable,
+  diagnoseRqbitExecutable,
+  collectRqbitCandidates,
+  buildLaunchArgs,
+  pickFreePort,
+  randomPassword,
+  assignToJobObject,
+  killProcessTree,
+  KERNEL_DEFAULTS,
+};

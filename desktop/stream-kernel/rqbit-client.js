@@ -1,0 +1,361 @@
+'use strict';
+
+/**
+ * Stellaflare 影视态 — rqbit sidecar HTTP API 客户端 (stream-kernel/rqbit-client.js)
+ * ----------------------------------------------------------------------------
+ * 只负责「与本地 rqbit HTTP API 通信」，不做进程管理（见同目录 index.js）。
+ *
+ * 契约：
+ *   - 所有方法返回 { ok:true, data } / { ok:false, error }，error 一律是固定英文串；
+ *   - 每个请求带 Authorization: Basic ...（凭据来自构造参数）；
+ *   - URL、Authorization、凭据绝不写入日志或错误对象（错误只用状态码/错误码归类）。
+ *
+ * 实测端点（rqbit v9.1.0，见 _scratch/poc-b 与 B1 复核）：
+ *   GET  /                                   → 可用 API 清单（探活用）
+ *   GET  /torrents                           → 任务列表
+ *   POST /torrents                           → 添加（body 为 magnet/http(s) 文本；
+ *                                               query 支持 output_folder / overwrite / initial_peers）
+ *   GET  /torrents/{id}                      → 详情（含 files）
+ *   GET  /torrents/{id}/stats/v1             → 实时统计（进度/速率/peers）
+ *   GET  /torrents/{id}/stream/{idx}         → Range 流
+ *   POST /torrents/{id}/update_only_files    → {"only_files":[0,1]}
+ *   POST /torrents/{id}/pause                → 暂停
+ *   POST /torrents/{id}/start                → 续传（rqbit 的 resume 端点名是 start）
+ *   POST /torrents/{id}/delete               → 删除任务并删文件
+ *   POST /torrents/{id}/forget               → 删除任务但保留文件
+ *
+ * 与旧 POC 记录的差异：POC 只记了 torrents / stream / update_only_files 三个端点，
+ * 本次用二进制自带 API 清单补齐了 pause/start/delete/forget/stats，命名以上表为准。
+ *
+ * 可测性：constructor 支持注入 transport({method,href,headers,body}) => Promise<{status,headers,body}>，
+ * 便于 node:test + vm 沙盒确定性覆盖超时/非 2xx/头信息；不注入时走真实 node:http。
+ */
+
+const http = require('http');
+
+const DEFAULT_TIMEOUT_MS = 15000;
+const DEFAULT_BASE_URL = 'http://127.0.0.1:3030';
+
+/** 固定错误串（不含任何 URL / 凭据信息）。 */
+const ERR = {
+  TIMEOUT: 'RQBIT_TIMEOUT',
+  REFUSED: 'RQBIT_CONNECT_REFUSED',
+  REQUEST: 'RQBIT_REQUEST_FAILED',
+  BAD_RESPONSE: 'RQBIT_BAD_RESPONSE',
+  BAD_JSON: 'RQBIT_INVALID_JSON',
+  NO_ID: 'RQBIT_ADD_NO_ID',
+  ARG: 'RQBIT_INVALID_ARGUMENT',
+  MAGNET: 'RQBIT_INVALID_MAGNET',
+};
+
+/** 把传输层异常归一成固定错误串，绝不回显原始 message（可能含 host/端口等敏感上下文）。 */
+function classifyError(err) {
+  const e = err || {};
+  const msg = String(e.message || '');
+  if (e.code === 'ECONNREFUSED' || e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN') return ERR.REFUSED;
+  if (e.code === 'ETIMEDOUT' || e.code === 'ESOCKETTIMEDOUT' || /timeout/i.test(msg)) return ERR.TIMEOUT;
+  return ERR.REQUEST;
+}
+
+/** pathname + query（键值均 encode；缺省 query 为空）。 */
+function buildPath(pathname, query) {
+  let p = String(pathname || '');
+  if (!p.startsWith('/')) p = '/' + p;
+  if (query && typeof query === 'object') {
+    const usp = new URLSearchParams();
+    for (const k of Object.keys(query)) {
+      const v = query[k];
+      if (v === undefined || v === null || v === '') continue;
+      usp.append(k, String(v));
+    }
+    const s = usp.toString();
+    if (s) p += (p.indexOf('?') >= 0 ? '&' : '?') + s;
+  }
+  return p;
+}
+
+function parseJsonBody(text) {
+  if (text === undefined || text === null || text === '') return null;
+  try { return JSON.parse(text); } catch (_) { return undefined; }
+}
+
+/**
+ * @param {object} cfg
+ * @param {string} cfg.baseUrl        rqbit HTTP API 基址，如 http://127.0.0.1:34521
+ * @param {string} cfg.authUser       Basic Auth 用户名
+ * @param {string} cfg.authPassword   Basic Auth 口令
+ * @param {number} [cfg.timeoutMs]    单请求超时（默认 15000）
+ * @param {Function} [cfg.transport]  测试注入的传输层
+ */
+function createRqbitClient(cfg) {
+  const c = cfg && typeof cfg === 'object' ? cfg : {};
+  const baseUrl = String(c.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  let parsedBase;
+  try {
+    parsedBase = new URL(baseUrl);
+  } catch (_) {
+    throw new Error('RQBIT_INVALID_BASE_URL');
+  }
+  if (!/^https?:$/.test(parsedBase.protocol)) throw new Error('RQBIT_INVALID_BASE_URL');
+
+  const authUser = c.authUser === undefined || c.authUser === null ? '' : String(c.authUser);
+  const authPassword = c.authPassword === undefined || c.authPassword === null ? '' : String(c.authPassword);
+  const timeoutMs = Number.isFinite(Number(c.timeoutMs)) && Number(c.timeoutMs) > 0
+    ? Number(c.timeoutMs) : DEFAULT_TIMEOUT_MS;
+  const authorization = 'Basic ' + Buffer.from(authUser + ':' + authPassword).toString('base64');
+  const transport = typeof c.transport === 'function'
+    ? c.transport
+    : (opts) => httpTransport(opts, timeoutMs);
+
+  /** 底层请求：返回 {status, headers, body}；异常向上传到 classify。 */
+  async function rawRequest(method, pathname, opts) {
+    const o = opts || {};
+    const pathWithQuery = buildPath(pathname, o.query);
+    const headers = { Authorization: authorization };
+    if (o.contentType) headers['Content-Type'] = o.contentType;
+    return await transport({
+      method,
+      href: baseUrl + pathWithQuery,
+      path: pathWithQuery,
+      headers,
+      body: o.body === undefined ? null : o.body,
+    });
+  }
+
+  /** 统一收口：2xx → {ok:true,data}；其余 → {ok:false,error}。 */
+  async function requestJson(method, pathname, opts) {
+    let res;
+    try {
+      res = await rawRequest(method, pathname, opts);
+    } catch (err) {
+      return { ok: false, error: classifyError(err) };
+    }
+    if (!res || typeof res.status !== 'number') return { ok: false, error: ERR.BAD_RESPONSE };
+    if (res.status < 200 || res.status >= 300) return { ok: false, error: 'HTTP_' + res.status };
+    const data = parseJsonBody(res.body);
+    if (data === undefined) return { ok: false, error: ERR.BAD_JSON };
+    return { ok: true, data };
+  }
+
+  /** 探活：GET / 返回 API 清单（含 server/version）。 */
+  async function health() {
+    return await requestJson('GET', '/');
+  }
+
+  /** 任务列表（摘要，已 camelCase 化）。 */
+  async function list() {
+    const r = await requestJson('GET', '/torrents');
+    if (!r.ok) return r;
+    const arr = Array.isArray(r.data && r.data.torrents) ? r.data.torrents : [];
+    return { ok: true, data: arr.map(normalizeSummary) };
+  }
+
+  /** 任务详情（含文件列表）。 */
+  async function info(id) {
+    if (id === undefined || id === null || id === '') return { ok: false, error: ERR.ARG };
+    const r = await requestJson('GET', '/torrents/' + encodeURIComponent(id));
+    if (!r.ok) return r;
+    return { ok: true, data: normalizeDetails(r.data) };
+  }
+
+  /** 实时统计：进度、速率、连接数。 */
+  async function stats(id) {
+    if (id === undefined || id === null || id === '') return { ok: false, error: ERR.ARG };
+    const r = await requestJson('GET', '/torrents/' + encodeURIComponent(id) + '/stats/v1');
+    if (!r.ok) return r;
+    return { ok: true, data: normalizeStats(id, r.data) };
+  }
+
+  /**
+   * 添加磁力：body 为原始 magnet 文本；返回 torrent id。
+   * @param {string} magnet
+   * @param {{outputFolder?:string, overwrite?:boolean, initialPeers?:string[]}} [options]
+   */
+  async function addMagnet(magnet, options) {
+    if (typeof magnet !== 'string' || !magnet.trim()) return { ok: false, error: ERR.MAGNET };
+    const o = options || {};
+    const query = {};
+    if (o.outputFolder) query.output_folder = String(o.outputFolder);
+    if (o.overwrite === true) query.overwrite = 'true';
+    if (Array.isArray(o.initialPeers) && o.initialPeers.length) {
+      query.initial_peers = o.initialPeers.map(String).join(',');
+    }
+    const r = await requestJson('POST', '/torrents', {
+      body: magnet, contentType: 'text/plain', query,
+    });
+    if (!r.ok) return r;
+    const id = r.data && typeof r.data === 'object' && r.data.id !== undefined && r.data.id !== null
+      ? r.data.id : null;
+    if (id === null) return { ok: false, error: ERR.NO_ID };
+    return { ok: true, data: id };
+  }
+
+  /** 选择性下载：only_files 为文件下标数组。 */
+  async function updateOnlyFiles(id, indexes) {
+    if (id === undefined || id === null || id === '') return { ok: false, error: ERR.ARG };
+    if (!Array.isArray(indexes) || indexes.length === 0
+        || !indexes.every((n) => Number.isInteger(n) && n >= 0)) {
+      return { ok: false, error: ERR.ARG };
+    }
+    const r = await requestJson('POST', '/torrents/' + encodeURIComponent(id) + '/update_only_files', {
+      body: JSON.stringify({ only_files: indexes }), contentType: 'application/json',
+    });
+    if (!r.ok) return r;
+    return { ok: true, data: { id, onlyFiles: indexes.slice() } };
+  }
+
+  /** 暂停。 */
+  async function pause(id) {
+    if (id === undefined || id === null || id === '') return { ok: false, error: ERR.ARG };
+    const r = await requestJson('POST', '/torrents/' + encodeURIComponent(id) + '/pause');
+    if (!r.ok) return r;
+    return { ok: true, data: { id, paused: true } };
+  }
+
+  /** 续传（rqbit 端点名为 start）。 */
+  async function resume(id) {
+    if (id === undefined || id === null || id === '') return { ok: false, error: ERR.ARG };
+    const r = await requestJson('POST', '/torrents/' + encodeURIComponent(id) + '/start');
+    if (!r.ok) return r;
+    return { ok: true, data: { id, paused: false } };
+  }
+
+  /**
+   * 移除任务。
+   * @param {string|number} id
+   * @param {{deleteFiles?:boolean}} [options] 默认 false（等价 forget，保留文件）
+   */
+  async function remove(id, options) {
+    if (id === undefined || id === null || id === '') return { ok: false, error: ERR.ARG };
+    const del = !!(options && options.deleteFiles === true);
+    const ep = del ? 'delete' : 'forget';
+    const r = await requestJson('POST', '/torrents/' + encodeURIComponent(id) + '/' + ep);
+    if (!r.ok) return r;
+    return { ok: true, data: { id, deleted: del } };
+  }
+
+  /** 本地流 URL（含 Basic Auth 凭据，随 URL 下发；仅供播放器使用，禁止写日志）。 */
+  function streamUrl(id, idx) {
+    const u = new URL(baseUrl);
+    u.pathname = '/torrents/' + encodeURIComponent(id) + '/stream/' + encodeURIComponent(idx);
+    u.username = encodeURIComponent(authUser);
+    u.password = encodeURIComponent(authPassword);
+    return u.toString();
+  }
+
+  /** 脱敏流 URL：仅 scheme://host:port/path，无任何凭据。 */
+  function redactedStreamUrl(id, idx) {
+    const u = new URL(baseUrl);
+    u.pathname = '/torrents/' + encodeURIComponent(id) + '/stream/' + encodeURIComponent(idx);
+    return u.toString();
+  }
+
+  /** 脱敏基址（scheme://host:port），供日志/状态展示。 */
+  function redactedBaseUrl() {
+    return new URL(baseUrl).origin;
+  }
+
+  return {
+    health, list, info, stats, addMagnet, updateOnlyFiles,
+    pause, resume, remove, streamUrl, redactedStreamUrl, redactedBaseUrl,
+    __internals: { buildPath, classifyError, parseJsonBody, baseUrl, authorization },
+  };
+}
+
+// ---------------------------------------------------------------------------
+//  归一化（rqbit snake_case → 渲染层友好的 camelCase）
+// ---------------------------------------------------------------------------
+
+function normalizeSummary(t) {
+  if (!t || typeof t !== 'object') return t;
+  return {
+    id: t.id,
+    infoHash: t.info_hash,
+    name: t.name,
+    outputFolder: t.output_folder,
+    totalPieces: t.total_pieces,
+  };
+}
+
+function normalizeDetails(d) {
+  if (!d || typeof d !== 'object') return d;
+  const files = Array.isArray(d.files) ? d.files.map((f, i) => ({
+    index: i,
+    name: f.name,
+    size: f.length,
+    included: f.included !== false,
+    components: Array.isArray(f.components) ? f.components.slice() : [],
+  })) : [];
+  return {
+    id: d.id,
+    infoHash: d.info_hash,
+    name: d.name,
+    outputFolder: d.output_folder,
+    totalPieces: d.total_pieces,
+    files,
+  };
+}
+
+function normalizeStats(id, s) {
+  const live = s && s.live && typeof s.live === 'object' ? s.live : {};
+  const snap = live.snapshot && typeof live.snapshot === 'object' ? live.snapshot : {};
+  const peerStats = snap.peer_stats && typeof snap.peer_stats === 'object' ? snap.peer_stats : {};
+  const dl = live.download_speed && typeof live.download_speed === 'object' ? live.download_speed : {};
+  const ul = live.upload_speed && typeof live.upload_speed === 'object' ? live.upload_speed : {};
+  return {
+    id,
+    state: s && typeof s.state === 'string' ? s.state : null,
+    progressBytes: typeof s?.progress_bytes === 'number' ? s.progress_bytes : 0,
+    totalBytes: typeof s?.total_bytes === 'number' ? s.total_bytes : 0,
+    uploadedBytes: typeof s?.uploaded_bytes === 'number' ? s.uploaded_bytes : 0,
+    finished: !!(s && s.finished),
+    fileProgress: Array.isArray(s?.file_progress) ? s.file_progress.slice() : [],
+    dlRateMbps: typeof dl.mbps === 'number' ? dl.mbps : 0,
+    ulRateMbps: typeof ul.mbps === 'number' ? ul.mbps : 0,
+    peers: {
+      live: numOrZero(peerStats.live),
+      queued: numOrZero(peerStats.queued),
+      connecting: numOrZero(peerStats.connecting),
+      seen: numOrZero(peerStats.seen),
+      liveTcp: numOrZero(peerStats.live_tcp),
+      liveUtp: numOrZero(peerStats.live_utp),
+      liveSeeders: numOrZero(peerStats.live_seeders),
+    },
+    error: (s && s.error) ? String(s.error) : null,
+  };
+}
+
+function numOrZero(v) { return typeof v === 'number' && Number.isFinite(v) ? v : 0; }
+
+// ---------------------------------------------------------------------------
+//  默认传输层（node:http）
+// ---------------------------------------------------------------------------
+
+function httpTransport(opts, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const done = (fn, v) => { if (!settled) { settled = true; if (timer) clearTimeout(timer); fn(v); } };
+    let req;
+    try {
+      req = http.request(opts.href, { method: opts.method, headers: opts.headers }, (res) => {
+        let data = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => { data += chunk; });
+        res.on('end', () => done(resolve, { status: res.statusCode, headers: res.headers, body: data }));
+      });
+    } catch (err) {
+      done(reject, err);
+      return;
+    }
+    timer = setTimeout(() => {
+      try { req.destroy(new Error('timeout')); } catch (_) {}
+      done(reject, Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
+    }, timeoutMs);
+    req.on('error', (err) => done(reject, err));
+    if (opts.body !== undefined && opts.body !== null) req.write(opts.body);
+    req.end();
+  });
+}
+
+module.exports = { createRqbitClient, buildPath, classifyError, ERR };
