@@ -32,19 +32,30 @@ const VENDORED = (() => {
   return read('public/vendor/folia/' + src[1]);
 })();
 
-// 隐藏规则的唯一形态（按单一语言 aria-label 精确匹配）。
-const HIDE_RULE = 'button[aria-label="沉浸播放"]{display:none';
+// 隐藏规则的唯一形态：按 aria-label 匹配（容忍属性值/花括号内空白），中英文案都要覆盖。
+const hideRulePattern = (label) => new RegExp(
+  `button\\[aria-label=["']\\s*${label}\\s*["']\\]\\s*\\{\\s*display\\s*:\\s*none`,
+  'i',
+);
+const HIDING_LABELS = ['沉浸播放', 'Immersive player'];
+const HIDE_RULES = HIDING_LABELS.map(hideRulePattern);
+const hidingMatches = (text) => HIDE_RULES
+  .map((rule, index) => (rule.test(text) ? HIDING_LABELS[index] : null))
+  .filter(Boolean);
 
-test('宿主 CSS：不得按中文 aria-label 隐藏沉浸按钮', () => {
-  assert.ok(!CSS.includes(HIDE_RULE), '宿主 CSS 里不应再存在按中文标签匹配的隐藏规则');
+test('宿主 CSS：不得按任意一种语言的 aria-label 隐藏沉浸按钮', () => {
+  const hit = hidingMatches(CSS);
+  assert.deepEqual(hit, [], `宿主 CSS 里不应再存在按 aria-label 匹配的隐藏规则（命中：${hit.join(' / ') || '无'}）`);
 });
 
 test('桥接层注入样式：不得把隐藏规则注入 iframe 文档', () => {
-  assert.ok(!HOST.includes(HIDE_RULE), '01-folia-host.js 的 injectBarStyle 不应再注入该规则');
+  const hit = hidingMatches(HOST);
+  assert.deepEqual(hit, [], `01-folia-host.js 的 injectBarStyle 不应再注入该规则（命中：${hit.join(' / ') || '无'}）`);
 });
 
 test('真机 bundle：源码与打包产物一致，均无隐藏规则', () => {
-  assert.ok(!BUNDLE.includes(HIDE_RULE), '12-folia.bundle.js 里不应残留隐藏规则（改源码必须重打 bundle）');
+  const hit = hidingMatches(BUNDLE);
+  assert.deepEqual(hit, [], `12-folia.bundle.js 里不应残留隐藏规则（改源码必须重打 bundle；命中：${hit.join(' / ') || '无'}）`);
 });
 
 test('产物契约：i18n 双语 focus 文案仍在字典里（0.8.2 表面暂无沉浸按钮，隐藏规则不得回潮）', () => {

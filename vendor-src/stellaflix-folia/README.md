@@ -75,4 +75,4 @@ Folia **0.8.2**（上游仓库 [chthollyphile/folia-major](https://github.com/ch
 
 产物侧出处以 `public/vendor/folia/STELLAFLIX-UPSTREAM.json` 与 `public/vendor/folia/MINERADIO-UPSTREAM.json` 为准（由 `deploy-vendor.cjs` 写入，含 `version` / `license` / `referenceRevision`）。两份记录现在都写 0.8.2 出处；`MINERADIO-UPSTREAM.json` 只是文件名沿用旧品牌，内容同为 0.8.2（Mineradio 0.7.16 / 0.7.28 历史在 `_backup-0.7.16/` 与 git 历史中）。注意：本机这份上游快照没有 `.git`，出处记录里的 `referenceRevision` 默认写版本发布标签（如 `v0.8.2`）；若构建实际对应的提交已知，部署时用 `--reference <commit>` 显式钉住。
 
-产物侧 `THIRD-PARTY-LICENSES.txt` 仍是上一代清单：上游 0.8.2 源码未提供该文件，部署脚本在未提供上游文件时保留现存版本。后续拿到 0.8.2 对应清单时应替换。
+产物侧 `THIRD-PARTY-LICENSES.txt` **不是 0.8.2 的清单**，而是上一代（Mineradio 2.5.1 / 0.7.28 基线）产物随附的第三方清单：上游 0.8.2 源码树并未提供该文件，`deploy-vendor.cjs` 在未提供上游文件时缺省保留现存版本，所以它继续随包分发。B5.1 批次已从这份遗留清单里移除 0.8.2 不再依赖的 `i18next-browser-languagedetector@8.2.1` 条目（上游 `package.json` 只声明 `i18next` 与 `react-i18next`）；其余条目未逐项核对，可能仍含历史包或漏掉 0.8.2 新增依赖，因此只能当历史参考，不能当作 0.8.2 的完整合规清单。后续拿到 0.8.2 对应清单时应整体替换。

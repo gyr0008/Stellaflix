@@ -131,27 +131,57 @@ test('许可与出处记录随包且未被改名', () => {
 });
 
 // 黑屏/堆叠回归：嵌入面海报墙是 LocalPosterWall 的**有限网格**（不是上游无限 lattice），
-// 一旦产物 CSS 丢了网格容器/卡片的定位声明，卡片会退回 position:static 竖向堆叠，
+// 一旦产物 CSS 丢了网格容器/舞台的定位声明，卡片会退回 position:static 竖向堆叠，
 // 容器被撑高、可视区停空白。这里钉的是**实际渲染**的类名与关键声明：
-//   - 类名来源：vendor-src/stellaflix-folia/src/stellaflix/local/LocalPosterWall.tsx；
-//   - 声明来源：产物 CSS（assets/*.css）。
+//   - 类名来源：vendor-src/stellaflix-folia/src/stellaflix/local/LocalPosterWall.tsx（网格/卡片）
+//     与 LocalPlayer.tsx（.local-stage 舞台容器）；
+//   - 声明来源：产物 CSS（assets/*.css），且必须校验命中规则所在的 CSS 文件真的被 index.html 链接，
+//     否则规则写在未被引入的文件里也会「假绿」。
 // 只验选择器存在会被「留个空规则」骗过，所以逐个断言防堆叠的声明本身。
 test('产物 local-poster 网格基础样式齐全（黑屏/堆叠回归）', () => {
-  // 先钉住源码真的渲染这两个类名（避免守卫钉到无人使用的上游选择器）。
+  // 先钉住源码真的渲染这些类名（避免守卫钉到无人使用的上游选择器）。
   const wallSrc = read('vendor-src/stellaflix-folia/src/stellaflix/local/LocalPosterWall.tsx');
   assert.match(wallSrc, /local-poster-grid/, 'LocalPosterWall 应渲染 local-poster-grid 容器');
   assert.match(wallSrc, /'local-poster'/, 'LocalPosterWall 应渲染 local-poster 卡片');
+  const playerSrc = read('vendor-src/stellaflix-folia/src/stellaflix/local/LocalPlayer.tsx');
+  assert.match(playerSrc, /local-stage/, 'LocalPlayer 应渲染 local-stage 舞台容器');
 
   const assetsDir = path.join(ROOT, 'public', 'vendor', 'folia', 'assets');
   const cssFiles = fs.readdirSync(assetsDir).filter((name) => name.endsWith('.css'));
   assert.ok(cssFiles.length > 0, 'assets 下没有 CSS 产物');
-  const allCss = cssFiles.map((name) => fs.readFileSync(path.join(assetsDir, name), 'utf8')).join('\n');
+  const cssText = new Map(cssFiles.map((name) => [
+    name,
+    fs.readFileSync(path.join(assetsDir, name), 'utf8'),
+  ]));
 
+  // index.html 真正引入的样式表（modulepreload 只是预载，不算样式引入）。
+  const html = read('public/vendor/folia/index.html');
+  const linkedCss = [...html.matchAll(/<link\b[^>]*\brel=["']stylesheet["'][^>]*>/gi)]
+    .map((tag) => (tag[0].match(/\bhref=["']([^"']+)["']/i) || [])[1])
+    .filter(Boolean)
+    .map((href) => href.replace(/^\.\//, '').replace(/^assets\//, ''))
+    .filter((file) => cssText.has(file));
+  assert.ok(linkedCss.length > 0, 'index.html 未链接任何 assets/*.css');
+
+  // 返回命中的规则体，并确保它所在的 CSS 文件确实被 index.html 链接。
   const ruleBody = (selector) => {
-    const m = allCss.match(new RegExp('\\' + selector + '\\{([^}]*)\\}'));
-    assert.ok(m, `产物 CSS 缺 ${selector}{…} 基础规则（海报墙会堆叠成黑屏）`);
-    return m[1];
+    const pattern = new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{([^}]*)\\}');
+    for (const [name, text] of cssText) {
+      const m = text.match(pattern);
+      if (!m) continue;
+      assert.ok(
+        linkedCss.includes(name),
+        `${name} 含 ${selector} 规则但未被 index.html 链接（假绿：规则不在生效样式里）`,
+      );
+      return m[1];
+    }
+    assert.fail(`产物 CSS 缺 ${selector}{…} 基础规则（海报墙会堆叠成黑屏）`);
   };
+
+  // 舞台容器：网格的定位/滚动几何实际由 .local-stage 提供，必须绝对定位铺满。
+  const stage = ruleBody('.local-stage');
+  assert.match(stage, /position:\s*absolute\b/, '.local-stage 必须绝对定位');
+  assert.match(stage, /inset:\s*0\b/, '.local-stage 必须铺满（inset:0）');
 
   // 网格容器：必须仍是绝对定位铺满 + 可滚动 + grid 布局，否则卡片竖向堆叠出屏。
   const grid = ruleBody('.local-poster-grid');
@@ -159,10 +189,10 @@ test('产物 local-poster 网格基础样式齐全（黑屏/堆叠回归）', ()
     assert.ok(grid.includes(decl), `.local-poster-grid 缺关键声明 ${decl}（防竖向堆叠）`);
   }
 
-  // 卡片：必须是非 static 定位（相对即可），static 会让网格项退回文档流堆叠。
+  // 卡片：防堆叠不靠卡片自身定位（那靠上面容器的 grid + absolute + overflow-y）。
+  // 卡片的 position:relative 真正作用是给绝对定位的角标/标题层/展开控件当包含块。
   const poster = ruleBody('.local-poster');
-  assert.match(poster, /position:\s*(?!static)[a-z]+/, '.local-poster 的 position 不得为 static');
-  assert.ok(!/position:\s*static/.test(poster), '.local-poster 不得退回 position:static');
+  assert.match(poster, /position:\s*relative\b/, '.local-poster 应为 relative（给角标/标题层提供包含块）');
   assert.ok(/aspect-ratio:\s*1\b/.test(poster), '.local-poster 应有正方形 aspect-ratio');
 });
 
