@@ -13,7 +13,11 @@
  *   - key = sha256(输入) 前 16 位，完整 URL 不落盘、不入日志；
  *   - 位置 = ${mediaLibrary.rootDir}/quality-probe-cache.json（默认即
  *     ${appData}/StellaMedia/quality-probe-cache.json）；
- *   - 成功 TTL 7 天，失败负缓存 30 分钟；写盘走同目录临时文件 + rename（原子）。
+ *   - 成功 TTL 7 天，失败负缓存 30 分钟；写盘走同目录临时文件 + rename（原子）；
+ *     条数上限 500，超出按 probedAt 最旧淘汰。
+ *
+ * 探测方式：统一 ffprobe.probeFast(fast=true)，注入 -probesize 3M -analyzeduration 2M，
+ * 避免整文件读取；输入先 trim 并拒绝 '-' 开头（防选项注入）。
  *
  * 日志净化：
  *   - URL 一律经 urlSummary / safeUrlSummaryFallback（与 source-adapter-core、
@@ -35,6 +39,7 @@ const SUCCESS_TTL_MS = 7 * 24 * 60 * 60 * 1000;   // 成功结果 7 天
 const NEGATIVE_TTL_MS = 30 * 60 * 1000;           // 失败负缓存 30 分钟
 const KEY_LENGTH = 16;
 const DETAIL_MAX = 300;
+const MAX_CACHE_ENTRIES = 500;                    // 条数上限，超出按最旧淘汰
 
 let _config = null;
 let _cache = null;          // { version: 1, entries: { [key]: entry } }
@@ -167,6 +172,17 @@ function pruneExpired(entries, now) {
   }
 }
 
+/** 条数上限：按 probedAt 最旧优先淘汰，保留最近 MAX_CACHE_ENTRIES 条 */
+function enforceCacheLimit(entries) {
+  const keys = Object.keys(entries);
+  if (keys.length <= MAX_CACHE_ENTRIES) return;
+  const drop = keys
+    .map((k) => ({ k, at: entries[k] && typeof entries[k].probedAt === 'number' ? entries[k].probedAt : 0 }))
+    .sort((a, b) => a.at - b.at)
+    .slice(0, keys.length - MAX_CACHE_ENTRIES);
+  for (const d of drop) delete entries[d.k];
+}
+
 /** 原子写：同目录临时文件 + rename，失败清理残片（与 qbt-credential.saveCred 同手法） */
 function persistCache() {
   const file = cacheFilePath();
@@ -174,6 +190,7 @@ function persistCache() {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     pruneExpired(_cache.entries, Date.now());
+    enforceCacheLimit(_cache.entries);
     fs.writeFileSync(tmp, JSON.stringify(_cache));
     fs.renameSync(tmp, file);
     _cacheDirty = false;
@@ -283,10 +300,17 @@ async function probe(input) {
     return { ok: false, error: { code: 'PROBE_DISABLED', message: 'quality probe disabled' } };
   }
 
+  // 输入归一：trim 后同时用于 key / 缓存读写 / 实际探测，避免空白污染与缓存错位；
+  // 拒绝以 '-' 开头的输入，防止被 ffprobe 当作选项参数注入。
+  const normalized = String(input == null ? '' : input).trim();
+  if (!normalized || normalized.charAt(0) === '-') {
+    return { ok: false, error: { code: 'PROBE_INVALID_INPUT', message: 'invalid probe input' } };
+  }
+
   const resolved = resolveFfprobe();
   if (!resolved.ok) return { ok: false, error: resolved.error };
 
-  const key = cacheKey(input);
+  const key = cacheKey(normalized);
   const cacheEnabled = q.cacheEnabled !== false;
   const now = Date.now();
 
@@ -294,18 +318,19 @@ async function probe(input) {
     const hit = loadCache().entries[key];
     if (hit && entryFresh(hit, now)) {
       if (hit.ok) {
-        log('info', 'cache hit key=' + key + ' url=' + urlSummary(input));
+        log('info', 'cache hit key=' + key + ' url=' + urlSummary(normalized));
         return { ok: true, data: { evidence: hit.evidence, source: 'cache', probedAt: hit.probedAt } };
       }
-      log('info', 'negative cache hit key=' + key + ' code=' + hit.code + ' url=' + urlSummary(input));
+      log('info', 'negative cache hit key=' + key + ' code=' + hit.code + ' url=' + urlSummary(normalized));
       return { ok: false, error: { code: hit.code, message: hit.message }, source: 'cache' };
     }
   }
 
   const timeoutMs = q.timeoutMs || 8000;
   try {
-    // 复用 ffprobe 的全局限流与同 input inflight 去重，不另起并发闸门
-    const media = await ffprobe.probe(String(input), { timeoutMs, ffprobePath: resolved.path });
+    // 低成本直探：走 probeFast（-probesize 3M -analyzeduration 2M），并复用 ffprobe
+    // 的全局限流与同 input inflight 去重，不另起并发闸门
+    const media = await ffprobe.probeFast(normalized, { fast: true, timeoutMs, ffprobePath: resolved.path });
     const evidence = toEvidence(media);
     const probedAt = Date.now();
     if (cacheEnabled) {

@@ -16,6 +16,9 @@
 const path = require('path');
 const fs = require('fs');
 
+// 配置里的相对路径（_up_/...）以此目录为基准解析，避免受启动 cwd 影响
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+
 let _cache = null;
 
 /** 读取并缓存 stellaflixVideo 配置 */
@@ -137,15 +140,16 @@ function lookupOnPath(name) {
   return null;
 }
 
-/** 判定单个候选是否可用：绝对路径直接存在性；相对路径按 cwd；裸名走 PATH */
+/** 判定单个候选是否可用：绝对路径直接存在性；裸名走 PATH；其余按项目根解析 */
 function findExecutable(p) {
   try {
     if (path.isAbsolute(p)) return fs.existsSync(p) ? p : null;
-    if (p.indexOf('/') >= 0 || p.indexOf('\\') >= 0) {
-      const abs = path.resolve(p);
-      return fs.existsSync(abs) ? abs : null;
-    }
-    return lookupOnPath(p);
+    // 裸命令名（如 ffprobe）交给 PATH 查找，不落到项目根
+    if (p.indexOf('/') < 0 && p.indexOf('\\') < 0) return lookupOnPath(p);
+    // 配置里的相对路径（如 _up_/ffmpeg/ffprobe.exe）相对项目根解析，
+    // 避免以非项目根 cwd 启动时误判（与 mpv-controller.resolveMpvAssets 同口径）
+    const abs = path.resolve(PROJECT_ROOT, String(p));
+    return fs.existsSync(abs) ? abs : null;
   } catch (_) {
     return null;
   }

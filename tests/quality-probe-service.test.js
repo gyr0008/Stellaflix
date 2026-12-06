@@ -214,6 +214,56 @@ test('A2：quality.probe.enabled=false 直接返回 PROBE_DISABLED，零 spawn',
   }
 });
 
+test('A2：探测走 probeFast(fast=true)，实际下发 -probesize/-analyzeduration', async () => {
+  const dir = mkTmpDir();
+  try {
+    const spawn = makeSpawn(() => ({}));
+    const svc = loadService(spawn.fn, makeCfg(dir));
+    const r = await svc.probe('https://cdn.example.com/fast-consume.mp4');
+    assert.strictEqual(r.ok, true);
+    const args = spawn.state.calls[0].args;
+    assert.ok(args.includes('-probesize') && args.includes('3M'), '服务应注入 -probesize 3M');
+    assert.ok(args.includes('-analyzeduration') && args.includes('2M'), '服务应注入 -analyzeduration 2M');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('A2：输入 trim 归一——key 与实际下发的 input 一致', async () => {
+  const dir = mkTmpDir();
+  try {
+    const spawn = makeSpawn(() => ({}));
+    const svc = loadService(spawn.fn, makeCfg(dir));
+    const padded = '   https://cdn.example.com/trim.mp4   ';
+    const r = await svc.probe(padded);
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(spawn.state.calls[0].input, 'https://cdn.example.com/trim.mp4', '实际探测 input 应为 trim 后值');
+    // 再探一次无空白版本：应命中同一缓存（零新增 spawn）
+    const again = await svc.probe('https://cdn.example.com/trim.mp4');
+    assert.strictEqual(again.ok, true);
+    assert.strictEqual(again.data.source, 'cache');
+    assert.strictEqual(spawn.state.calls.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('A2：拒绝空输入与 '-' 开头输入（防 ffprobe 选项注入），零 spawn', async () => {
+  const dir = mkTmpDir();
+  try {
+    const spawn = makeSpawn(() => ({}));
+    const svc = loadService(spawn.fn, makeCfg(dir));
+    for (const bad of ['', '   ', '-probesize', '--hide-banner']) {
+      const r = await svc.probe(bad);
+      assert.strictEqual(r.ok, false, JSON.stringify(bad));
+      assert.strictEqual(r.error.code, 'PROBE_INVALID_INPUT', JSON.stringify(bad));
+    }
+    assert.strictEqual(spawn.state.calls.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 2) 缓存：命中 / TTL / 负缓存 / 重建
 // ---------------------------------------------------------------------------
@@ -327,6 +377,36 @@ test('A2：cacheKey 归一——trim 后 sha256 前 16 位，输入不同则 key
     assert.match(a, /^[0-9a-f]{16}$/, '应为 16 位十六进制');
     assert.notStrictEqual(a, svc.cacheKey('https://cdn.example.com/b.mp4'));
     assert.strictEqual(svc.cacheKey(null), svc.cacheKey(''), 'null 与空串归一相同');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('A2：缓存条数上限 500，超出按最旧淘汰', async () => {
+  const dir = mkTmpDir();
+  try {
+    const probe = makeCfg(dir);
+    const now = Date.now();
+    // 预置 501 条近期有效条目（含一个明确最旧键）
+    const entries = {};
+    for (let i = 0; i < 501; i++) {
+      entries['k' + String(i).padStart(3, '0')] = {
+        ok: true, evidence: { width: 640 }, probedAt: now - (501 - i),
+      };
+    }
+    const oldestKey = 'k000';
+    writeCache(dir, { version: 1, entries });
+
+    const spawn = makeSpawn(() => ({}));
+    const svc = loadService(spawn.fn, probe);
+    const r = await svc.probe('https://cdn.example.com/cap.mp4');
+    assert.strictEqual(r.ok, true);
+
+    const cache = JSON.parse(fs.readFileSync(cacheFileOf(dir), 'utf8'));
+    const keys = Object.keys(cache.entries);
+    assert.ok(keys.length <= 500, '条数应被限制在 500，实测 ' + keys.length);
+    assert.ok(!keys.includes(oldestKey), '最旧条目应被淘汰');
+    assert.ok(keys.includes(svc.cacheKey('https://cdn.example.com/cap.mp4')), '新探测结果应保留');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -461,6 +541,24 @@ test('A2：video-config 候选顺序与显式解析结论', () => {
     assert.ok(Array.isArray(bad.error.candidates));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('A2：相对候选按项目根解析（cwd≠项目根时不受影响）', () => {
+  const oldCwd = process.cwd();
+  const tmp = mkTmpDir();
+  try {
+    process.chdir(tmp);
+    const r = VIDEO_CONFIG.resolveFfprobePath({
+      quality: { probe: { ffprobePath: './package.json' } },
+      mpv: {},
+    });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.path, path.join(ROOT, 'package.json'), '应相对项目根而非 cwd');
+    assert.ok(!fs.existsSync(path.join(tmp, 'package.json')), 'cwd 下并不存在该文件');
+  } finally {
+    process.chdir(oldCwd);
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 

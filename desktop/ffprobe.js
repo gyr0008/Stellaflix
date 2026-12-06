@@ -230,7 +230,8 @@ function probe(input, opts) {
  * 快速探测：只拿头部几何/码率信息，不拉全片。
  * fast=true（显式开启）时注入 -probesize 3M -analyzeduration 2M 限制探测缓冲，
  * 并把超时压到 8s；fast 未开启时仅缩短超时（保持既有调用点行为）。
- * 用于协议适配器的"可用性校验"与质量探测服务的低成本直探。
+ * 消费方：协议适配器的"可用性校验"，以及质量探测服务（quality/probe-service）
+ * 的低成本直探——后者以 fast:true 调用本函数，避免整文件读取。
  */
 function probeFast(input, opts) {
   opts = opts || {};
