@@ -91,6 +91,8 @@
         }
       }, 0);
     })['catch'](function (e) {
+      // 与 .then 一致的在途守卫：迟到 reject 不得覆盖用户后来切的新档位/新选择
+      if (current !== id) return;
       // ==== Fix: 加载失败 → 回退到上一档（默认 off），
       // ==== 保证 UI/持久化状态/引擎三者一致，不再反复尝试失败档位
       current = prevId || 'off';

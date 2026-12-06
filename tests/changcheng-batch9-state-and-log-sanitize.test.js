@@ -245,6 +245,27 @@ test('SR preset 加载失败：死三元修复——真正恢复上一档', asyn
   assert.ok(env.toastLog.some((m) => m.indexOf('已回退到上一档位') >= 0));
 });
 
+test('SR：旧 load 迟到 reject 不得覆盖用户后来切的新档位', async () => {
+  const env = makeSrEnv({ compileMode: 'ok' });
+  let rejectHd;
+  const hdPending = new Promise((res, rej) => { rejectHd = rej; });
+  env.sfv.srPresets.load = (id) => (id === 'hd'
+    ? hdPending
+    : Promise.resolve(env.sfv.srPresets.byId(id)));
+
+  env.sfv.srUi.apply('hd');          // load('hd') 挂起
+  await env.flush();
+  env.sfv.srUi.apply('ultra');       // 用户改选 ultra，且成功
+  await env.flush();
+  assert.equal(env.sfv.srUi.getPreset(), 'ultra');
+  assert.equal(JSON.parse(env.storeData['stellaflix-video-sr']).preset, 'ultra');
+
+  rejectHd(new Error('late reject'));
+  await env.flush();
+  assert.equal(env.sfv.srUi.getPreset(), 'ultra', '迟到的 reject 不得把三者打回 hd/off');
+  assert.equal(JSON.parse(env.storeData['stellaflix-video-sr']).preset, 'ultra');
+});
+
 test('SR 起播恢复在途期间用户切档：过期结果不覆盖新选择', async () => {
   const env = makeSrEnv({ compileMode: 'ok' });
   let resolveLoad;
