@@ -18,6 +18,8 @@ Stellaflix 使用了以下第三方项目或服务。各项目版权归其原作
 - Deband.glsl (self-written, Stellaflix original) — vendored at `public/vendor/sr/glsl/Deband.glsl`. A custom luma-chain debanding pass (`//!HOOK LUMA` + `//!BIND HOOKED`) authored for Stellaflix SR tier 2; not derived from a third-party project.
 - Folia 0.7.16 (AGPL-3.0) — local playback player interface vendored at `public/vendor/folia/`, from [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major) commit `d824c0b854e54d5411cb072092999823e9bd7071`; upstream license texts ship in the same directory (`LICENSE`, `THIRD-PARTY-LICENSES.txt`).
 - rqbit 9.1.0 (Apache-2.0) — BT 流式内核 sidecar，官方 Windows x64 release 二进制随包分发于 `resources/rqbit/rqbit.exe`（开发期投放 `_up_/resources/rqbit/`），来源 [ikatson/rqbit](https://github.com/ikatson/rqbit) release `v9.1.0`；许可证全文见 `licenses/rqbit/LICENSE.Apache-2.0.txt`，校验清单见 `desktop/stream-kernel/rqbit-dist.json`。
+- FFmpeg 9.1 (GPL-3.0) — 影视态质量探测（ffprobe）与解码回落运行时，gyan.dev Windows essentials 构建（含 GPL 组件，按 GPLv3 授权，非 LGPL），随包分发于 `resources/media/ffmpeg.exe` 与 `resources/media/ffprobe.exe`（开发期投放 `_up_/media/`）；来源 [FFmpeg](https://ffmpeg.org/) 与 [GyanD/codexffmpeg](https://github.com/GyanD/codexffmpeg) release `9.1`；校验清单见 `desktop/quality/media-dist.json`。
+- mpv v0.42.0-5-g55d3feb45 (GPL-2.0-or-later) — 在线 mpv 播放内核，SourceForge `mpv-player-windows`（shinchiro CI）Windows x86_64 静态构建，随包分发于 `resources/media/mpv.exe`（开发期投放 `_up_/media/`）；来源项目 [mpv-player/mpv](https://github.com/mpv-player/mpv)；校验清单见 `desktop/quality/media-dist.json`。
 
 ## Community Contributions
 

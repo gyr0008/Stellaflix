@@ -19,6 +19,14 @@ win-unpacked/
 *.7z
 *.asar
 
+# B6 媒体资产投放目录（ffmpeg/ffprobe/mpv 二进制不入库；README.md 仍跟踪）
+_up_/media/*.exe
+_up_/media/*.dll
+_up_/media/*.com
+_up_/media/*.7z
+_up_/media/*.zip
+_up_/media/fonts.conf
+
 # User data and private state
 .cookie
 .qq-cookie

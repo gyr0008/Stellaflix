@@ -299,7 +299,7 @@ function createPlayer(opts) {
   opts = opts || {};
   if (!_config) return Promise.reject(new Error('mpv-controller 未初始化'));
   const mpvExe = _findMpvExe();
-  if (!mpvExe) return Promise.reject(new Error('mpv.exe 不存在，请检查 _up_/mpv/mpv.exe'));
+  if (!mpvExe) return Promise.reject(new Error('mpv.exe 不存在，请检查 _up_/media/mpv.exe（安装态 resources/media/mpv.exe）'));
 
   // Default exclusive: stop previous players before starting a new one so
   // track/video switches never leave two mpv processes fighting for GPU/CPU.
@@ -522,11 +522,28 @@ function listPlayers() {
 // -----------------------------------------------------------------------
 //  内部
 // -----------------------------------------------------------------------
+/** B6：安装态 media 目录 `<resourcesPath>/resources/media`（与 video-config 同口径）。 */
+function _packagedMediaDir() {
+  try {
+    const rp = typeof process !== 'undefined' ? process.resourcesPath : '';
+    return rp ? path.resolve(String(rp), 'resources', 'media') : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function _findMpvExe() {
-  const candidates = [
-    _config && _config.mpv && _config.mpv.dllPath ? path.join(path.dirname(_config.mpv.dllPath), 'mpv.exe') : '',
-    path.resolve(__dirname, '..', '_up_', 'mpv', 'mpv.exe'),
-  ];
+  const root = path.resolve(__dirname, '..');
+  const cfgDllDir = _config && _config.mpv && _config.mpv.dllPath
+    ? path.dirname(path.resolve(root, String(_config.mpv.dllPath)))
+    : '';
+  const candidates = [];
+  if (cfgDllDir) candidates.push(path.join(cfgDllDir, 'mpv.exe'));
+  // B6：默认投放目录 _up_/media；安装态追加 resources/media（打包后无 _up_）
+  candidates.push(path.resolve(root, '_up_', 'media', 'mpv.exe'));
+  candidates.push(path.resolve(root, '_up_', 'mpv', 'mpv.exe'));
+  const pkg = _packagedMediaDir();
+  if (pkg) candidates.push(path.join(pkg, 'mpv.exe'));
   for (const c of candidates) { if (c && fs.existsSync(c)) return c; }
   return null;
 }

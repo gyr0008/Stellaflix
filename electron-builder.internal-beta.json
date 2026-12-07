@@ -53,6 +53,11 @@
       "from": "licenses/rqbit",
       "to": "resources/licenses/rqbit",
       "filter": ["**/*"]
+    },
+    {
+      "from": "_up_/media",
+      "to": "resources/media",
+      "filter": ["**/*"]
     }
   ],
   "asar": true,

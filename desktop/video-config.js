@@ -43,6 +43,20 @@ function resolvePlaceholders(value, appPaths) {
   return v;
 }
 
+/**
+ * B6：安装态媒体资产目录 `<resourcesPath>/resources/media`。
+ * 与 desktop/quality/media-dist.js 的 PACKAGED_DIR 约定一致；非 Electron / 无
+ * resourcesPath 时返回 null（开发期由项目根相对候选兜底）。
+ */
+function packagedMediaDir() {
+  try {
+    const rp = typeof process !== 'undefined' ? process.resourcesPath : '';
+    return rp ? path.resolve(String(rp), 'resources', 'media') : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 /** 初始化：必须在 app.ready 之后调用，传入 app.getPath 结果 */
 function init(appPaths) {
   const raw = readRaw();
@@ -50,9 +64,12 @@ function init(appPaths) {
   return {
     mpv: {
       dllName: raw.mpv?.dllName || 'mpv-1.dll',
-      dllPath: resolvePlaceholders(raw.mpv?.dllPath || '_up_/ffmpeg/mpv-1.dll', R),
-      ffmpegPath: resolvePlaceholders(raw.mpv?.ffmpegPath || '_up_/ffmpeg/ffmpeg.exe', R),
-      ffprobePath: resolvePlaceholders(raw.mpv?.ffprobePath || '_up_/ffmpeg/ffprobe.exe', R),
+      // B6：现代上游 Windows mpv 构建为静态 mpv.exe，不再附带 mpv-1.dll。
+      // dllPath 仅在调用方显式配置（旧式 libmpv 布局）时生效，默认留空，
+      // 避免把「不存在的 DLL」误报成资产缺失；投放目录见 package.json stellaflixVideo。
+      dllPath: resolvePlaceholders(raw.mpv?.dllPath || '', R),
+      ffmpegPath: resolvePlaceholders(raw.mpv?.ffmpegPath || '_up_/media/ffmpeg.exe', R),
+      ffprobePath: resolvePlaceholders(raw.mpv?.ffprobePath || '_up_/media/ffprobe.exe', R),
       enableLogging: raw.mpv?.enableLogging !== false,
       logLevel: raw.mpv?.logLevel || 'info',
     },
@@ -112,10 +129,12 @@ function init(appPaths) {
     },
     // Batch A2：质量探测（ffprobe）配置。默认候选沿用 _up_/ffmpeg/ffprobe.exe，
     // 解析失败由 resolveFfprobePath 返回固定错误码，不静默降级。
+    // B6：默认投放目录改为 _up_/media（与 mpv/ffmpeg 同目录），旧 _up_/ffmpeg
+    // 仍由 mpv.ffprobePath 兼容命中；安装态追加 <resourcesPath>/resources/media。
     quality: {
       probe: {
         enabled: raw.quality?.probe?.enabled !== false,
-        ffprobePath: resolvePlaceholders(raw.quality?.probe?.ffprobePath || '_up_/ffmpeg/ffprobe.exe', R),
+        ffprobePath: resolvePlaceholders(raw.quality?.probe?.ffprobePath || '_up_/media/ffprobe.exe', R),
         timeoutMs: raw.quality?.probe?.timeoutMs || 8000,
         cacheEnabled: raw.quality?.probe?.cacheEnabled !== false,
       },
@@ -190,13 +209,15 @@ function findExecutable(p) {
   }
 }
 
-/** ffprobe 候选顺序：质量探测配置 → 旧 mpv.ffprobePath（向后兼容）→ PATH 裸名 */
+/** ffprobe 候选顺序：质量探测配置 → 旧 mpv.ffprobePath（向后兼容）→ 安装态 resources/media → PATH 裸名 */
 function ffprobeCandidates(cfg) {
   const out = [];
   const push = (p) => { if (typeof p === 'string' && p && out.indexOf(p) < 0) out.push(p); };
   const q = cfg && cfg.quality && cfg.quality.probe;
   if (q) push(q.ffprobePath);
   if (cfg && cfg.mpv) push(cfg.mpv.ffprobePath);
+  const pkgDir = packagedMediaDir();
+  if (pkgDir) push(path.join(pkgDir, 'ffprobe.exe'));
   push('ffprobe');
   return out;
 }
@@ -263,4 +284,5 @@ module.exports = {
   FFPROBE_NOT_FOUND,
   ffprobeCandidates,
   resolveFfprobePath,
+  packagedMediaDir,
 };

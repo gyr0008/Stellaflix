@@ -568,7 +568,7 @@ test('A2：video-config.init 暴露 quality.probe 默认字段', () => {
   assert.strictEqual(cfg.quality.probe.enabled, true);
   assert.strictEqual(cfg.quality.probe.cacheEnabled, true);
   assert.strictEqual(cfg.quality.probe.timeoutMs, 8000);
-  assert.strictEqual(cfg.quality.probe.ffprobePath, '_up_/ffmpeg/ffprobe.exe');
+  assert.strictEqual(cfg.quality.probe.ffprobePath, '_up_/media/ffprobe.exe');
 });
 
 // ---------------------------------------------------------------------------

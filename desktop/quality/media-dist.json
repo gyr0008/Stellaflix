@@ -1,0 +1,55 @@
+{
+  "name": "media-assets",
+  "platform": "win32-x64",
+  "stagingDir": "_up_/media",
+  "packagedDir": "resources/media",
+  "verifiedAt": "2026-12-07",
+  "assets": [
+    {
+      "name": "ffmpeg",
+      "fileName": "ffmpeg.exe",
+      "version": "9.1",
+      "license": "GPL-3.0",
+      "sourceUrl": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z",
+      "archiveSha256": "835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c",
+      "authenticode": "NotSigned",
+      "sizeBytes": 110590976,
+      "sha256": "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07"
+    },
+    {
+      "name": "ffprobe",
+      "fileName": "ffprobe.exe",
+      "version": "9.1",
+      "license": "GPL-3.0",
+      "sourceUrl": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z",
+      "archiveSha256": "835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c",
+      "authenticode": "NotSigned",
+      "sizeBytes": 110374912,
+      "sha256": "df0199f606faa88e9ad192732a7c3987acfb647663534c297772e17730611a08"
+    },
+    {
+      "name": "mpv",
+      "fileName": "mpv.exe",
+      "version": "v0.42.0-5-g55d3feb45",
+      "license": "GPL-2.0-or-later",
+      "sourceUrl": "https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/mpv-x86_64-v3-20261108-git-55d3feb45c.7z/download",
+      "archiveName": "mpv-x86_64-v3-20261108-git-55d3feb45c.7z",
+      "archiveSha256": "93c15ef696a4f208259c819a40e39a1c8219723063cee13c67e88bd7304d7d65",
+      "authenticode": "NotSigned",
+      "sizeBytes": 124523008,
+      "sha256": "26a3caad3a9c8426c846cf50106028bc1ba2f4f1dc1bd053323b015486f68202"
+    },
+    {
+      "name": "mpv-directx-runtime",
+      "fileName": "d3dcompiler_43.dll",
+      "version": "v0.42.0-5-g55d3feb45",
+      "license": "GPL-2.0-or-later",
+      "sourceUrl": "https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/mpv-x86_64-v3-20261108-git-55d3feb45c.7z/download",
+      "archiveName": "mpv-x86_64-v3-20261108-git-55d3feb45c.7z",
+      "archiveSha256": "93c15ef696a4f208259c819a40e39a1c8219723063cee13c67e88bd7304d7d65",
+      "authenticode": "Valid (Microsoft Corporation)",
+      "sizeBytes": 4481992,
+      "sha256": "4b074a3976399dc735484f5d43d04b519b7bdee8ac719d9ab8ed6bd4e6be0345"
+    }
+  ]
+}

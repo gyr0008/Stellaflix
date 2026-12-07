@@ -33,6 +33,11 @@
         "from": "licenses/rqbit",
         "to": "resources/licenses/rqbit",
         "filter": ["**/*"]
+      },
+      {
+        "from": "_up_/media",
+        "to": "resources/media",
+        "filter": ["**/*"]
       }
     ],
     "afterPack": "build/after-pack.js",
@@ -131,9 +136,9 @@
   "stellaflixVideo": {
     "mpv": {
       "dllName": "mpv-1.dll",
-      "dllPath": "_up_/ffmpeg/mpv-1.dll",
-      "ffmpegPath": "_up_/ffmpeg/ffmpeg.exe",
-      "ffprobePath": "_up_/ffmpeg/ffprobe.exe",
+      "dllPath": "",
+      "ffmpegPath": "_up_/media/ffmpeg.exe",
+      "ffprobePath": "_up_/media/ffprobe.exe",
       "enableLogging": true,
       "logLevel": "info"
     },
