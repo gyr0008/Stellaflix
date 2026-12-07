@@ -48,7 +48,7 @@ body {
 
 .local-error {
   position: absolute;
-  top: 12px;
+  top: 96px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 80;
@@ -111,34 +111,115 @@ body {
   cursor: pointer;
 }
 
-/* 「视觉效果」设置入口：海报墙右上角悬浮按钮。 */
-.local-settings-button {
+/*
+ * 顶部工具行（旧表面命名：LocalLatticeTools）：拖拽条（宿主 #desktop-titlebar 高 44px）下方，
+ * 承载视图切换 / 特效图标格 / 设置入口，是设置面板的唯一可达入口。
+ * top 必须 ≥52px：body.folia-interface-active 下 .desktop-drag-region 仍接收指针，
+ * 早先放在 12px 的歌单切换与设置按钮会被它命中（点不开）。
+ *
+ * 窄窗（≤1100px）改为纵向堆叠：留在左上角歌单切换器下方（top:96px），
+ * 不再居中——居中的胶囊在 ~1160px 以下会盖住「全部音乐」切换器（z-index 78 > 75）。
+ */
+.local-lattice-tools {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 75;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
+  top: 54px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 78;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(88vw, 920px);
+  padding: 4px 6px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-primary);
-  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(18, 18, 21, 0.82);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
-.local-settings-button:hover {
+@media (max-width: 1100px) {
+  .local-lattice-tools {
+    top: 96px;
+    right: auto;
+    left: 12px;
+    transform: none;
+    max-width: calc(100vw - 24px);
+  }
+}
+
+.local-tools-group,
+.local-tools-effects {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.local-tools-effects {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.local-tools-effects::-webkit-scrollbar {
+  display: none;
+}
+
+.local-tools-sep {
+  flex: none;
+  width: 1px;
+  height: 20px;
   background: rgba(255, 255, 255, 0.14);
 }
 
-/* 歌单切换：海报墙左上角（设置按钮在右上角），菜单向下展开。 */
+.local-tool-view,
+.local-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.local-tool-view {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.local-tool-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+
+.local-tool-view:hover,
+.local-tool-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+}
+
+.local-tool-view.is-active,
+.local-tool-btn.is-active {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--text-primary);
+}
+
+/* 歌单切换：墙面左上角，与工具行同排（避让拖拽条），菜单向下展开。 */
 .local-playlist-switcher {
   position: absolute;
-  top: 12px;
+  top: 54px;
   left: 12px;
-  z-index: 75;
+  /* 必须是独立于工具行（78）的上层：本容器形成层叠上下文，菜单（81）/遮罩（80）
+     的 z-index 只在容器内部生效，容器自身低于工具行时整棵子树都会被工具行压住。
+     与设置抽屉（79）同层，DOM 序在抽屉之前，抽屉打开时仍然压得住本菜单。 */
+  z-index: 79;
 }
 
 .local-playlist-button {
@@ -155,6 +236,17 @@ body {
   font-size: 13px;
 }
 
+/*
+ * 居中形态（>1100px）下工具行左缘 = 50vw - 423px（实测胶囊宽 846px）。
+ * 把切换器再夹到该左缘之前，保证任何长度的歌单名（上限 300px）都不会伸到工具行底下；
+ * 短名字（如「全部音乐」，约 101px）不受影响。
+ */
+@media (min-width: 1101px) {
+  .local-playlist-button {
+    max-width: min(300px, 52vw, calc(50vw - 435px));
+  }
+}
+
 .local-playlist-button:hover {
   background: rgba(255, 255, 255, 0.14);
 }
@@ -168,14 +260,15 @@ body {
 .local-playlist-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 76;
+  /* 高于工具行（78）：窄窗堆叠后菜单在工具行下方展开，遮罩要能先接住点击。 */
+  z-index: 80;
 }
 
 .local-playlist-menu {
   position: absolute;
   top: 46px;
   left: 0;
-  z-index: 77;
+  z-index: 81;
   min-width: 230px;
   max-width: min(320px, 80vw);
   max-height: min(56vh, 420px);
@@ -236,7 +329,8 @@ body {
   position: absolute;
   top: 46px;
   left: 0;
-  z-index: 78;
+  /* 高于菜单（81）：失败提示与菜单同位，必须盖在菜单之上。 */
+  z-index: 82;
   max-width: min(320px, 80vw);
   margin-bottom: 6px;
   padding: 8px 10px;
@@ -253,8 +347,12 @@ body {
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 76;
+  /* 高于工具行（78）：<1640px 时工具行右缘会越过抽屉左缘，标题与「关闭」必须可达不被遮。 */
+  z-index: 79;
   width: min(360px, 92vw);
+  /* 标题与「关闭」按钮也要避开顶部拖拽条（44px）。 */
+  padding-top: 54px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   border-left: 1px solid rgba(255, 255, 255, 0.12);
@@ -436,6 +534,168 @@ body {
   align-items: flex-end;
   padding: 10px;
   background: rgba(9, 9, 11, 0.58);
+}
+
+/*
+ * 蜂窝网格视图（旧表面命名：LocalRecordWall）。
+ * 六边形螺旋坐标来自上游 @/library/suites/grid/shared/hexViewport（buildHexGridCoords），
+ * 卡片为自绘（PolaroidCard 依赖过重，取舍见 b1-notes B8）；主题变量与海报墙一致
+ * （vignette / lights-out / poster-tint 都由外层 .lattice-root 的同款 class 驱动）。
+ */
+.local-record-wall {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: auto;
+  /* 画布比视口窄时水平居中；更宽时左对齐并可滚动（auto 外边距在溢出时归零）。 */
+  padding: 24px 0 40px;
+  /* 卡片边长：与 LocalRecordWall.tsx 的 CARD_SIZE 常量同源（改一处必须同步另一处），
+     不再依赖未定义的 fallback。 */
+  --local-hex-card-size: 150px;
+}
+
+.local-record-canvas {
+  position: relative;
+  margin: 0 auto;
+}
+
+.local-record-card {
+  position: absolute;
+  width: var(--local-hex-card-size);
+  height: var(--local-hex-card-size);
+  border-radius: 12px;
+  overflow: hidden;
+  /* 主题跟随：日间模式下海报墙用的 --lattice-poster-ink / --lattice-poster-background 同样适用，
+     否则浅底上固定深色卡与白字会不可读。 */
+  color: var(--lattice-poster-ink);
+  background-color: var(--lattice-poster-background);
+  background-size: cover;
+  background-position: center;
+  cursor: pointer;
+  outline: none;
+  transform: translateZ(0);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.26s ease;
+}
+
+.local-record-card:hover,
+.local-record-card:focus-visible {
+  transform: translateY(-3px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  z-index: 4;
+}
+
+.local-record-card.is-current {
+  box-shadow: 0 0 0 2px #f4f4f5, 0 10px 28px rgba(0, 0, 0, 0.5);
+  z-index: 4;
+}
+
+.local-record-tint,
+.local-record-lights {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.local-record-tint {
+  z-index: 2;
+  background: var(--lattice-poster-tint-color, #161419);
+  opacity: 0;
+}
+
+.lattice-root.has-poster-tint .local-record-card .local-record-tint {
+  opacity: var(--lattice-poster-tint-effective-opacity, var(--lattice-poster-tint-intensity, 0.5));
+}
+
+.local-record-lights {
+  z-index: 3;
+  background: #000;
+  opacity: 0;
+  transition: opacity 260ms ease;
+}
+
+/* 熄灯：非当前卡压暗到与海报墙一致的 82%，同时撤掉 tint。 */
+.lattice-root.is-lights-out .local-record-card:not(.is-current) .local-record-lights {
+  opacity: 0.82;
+}
+
+.lattice-root.is-lights-out .local-record-card:not(.is-current) .local-record-tint {
+  opacity: 0;
+}
+
+/* 「只给正在播的那张编号」：与上游 wall.css 的
+   `.lattice-root.has-badge-current-only .lattice-poster-badge.is-index:not(.is-current)`
+   同口径（蜂窝卡没有种类标签，非当前卡的角标就是序号）。 */
+.lattice-root.has-badge-current-only .local-record-card:not(.is-current) .local-record-badge {
+  display: none;
+}
+
+.local-record-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1;
+  padding: 2px 8px;
+  border-radius: 999px;
+  /* 与上游 wall.css 的 .lattice-poster-badge 同口径：底色走 --lattice-shade-rgb
+     （日间反白），文字继承卡片 ink。 */
+  background: rgb(var(--lattice-shade-rgb) / 62%);
+  color: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  pointer-events: none;
+}
+
+/* 「正在播放」角标借强调色，底色更浓（对齐 .lattice-poster-badge.is-current）。 */
+.local-record-badge.is-current {
+  color: var(--text-accent, var(--text-primary, #fff));
+  background: rgb(var(--lattice-shade-rgb) / 78%);
+}
+
+.local-record-copy {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  padding: 22px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* 底部渐变跟随主题 shade（日间白渐、夜间黑渐），文字用 ink 才在两种底色上都可读。 */
+  background: linear-gradient(to top, rgb(var(--lattice-shade-rgb) / 86%), rgb(var(--lattice-shade-rgb) / 0%));
+  pointer-events: none;
+}
+
+.local-record-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-record-copy small {
+  font-size: 11px;
+  opacity: 0.78;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-record-note {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(18, 18, 21, 0.86);
+  color: var(--text-secondary);
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
 }
 
 

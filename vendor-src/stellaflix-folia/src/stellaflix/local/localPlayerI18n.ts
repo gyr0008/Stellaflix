@@ -98,6 +98,9 @@ export const LOCAL_PLAYER_I18N_RESOURCES: Record<string, Record<string, string>>
     "connected": "Folia · 本地播放",
     "connecting": "正在连接本地播放器…",
     "retry": "重新连接",
+    "posterWall": "海报墙",
+    "hexGrid": "蜂窝网格",
+    "tooManyCards": "曲目过多，蜂窝视图仅显示前 {{count}} 首",
   },
   "en": {
     "effectFailed": "This effect could not be displayed",
@@ -185,6 +188,9 @@ export const LOCAL_PLAYER_I18N_RESOURCES: Record<string, Record<string, string>>
     "connected": "Folia · Local player",
     "connecting": "Connecting to the local player…",
     "retry": "Reconnect",
+    "posterWall": "Poster wall",
+    "hexGrid": "Hex grid",
+    "tooManyCards": "Too many tracks — the hex view shows the first {{count}}",
   },
 };
 

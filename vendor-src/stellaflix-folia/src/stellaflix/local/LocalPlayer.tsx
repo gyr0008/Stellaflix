@@ -10,7 +10,6 @@
 // FloatingPlayerControls 不依赖 React Context，直接读 zustand store（底栏偏移/槽位）。
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SlidersHorizontal } from 'lucide-react';
 import LatticePlaybackProvider, { type LatticePlaybackActions } from '@/components/app/lattice/LatticePlaybackProvider';
 import { LatticeTransportContext, type LatticeTransport } from '@/components/app/lattice/LatticeTransportContext';
 import LatticeLyricsProvider from '@/components/app/lattice/lyrics/LatticeLyricsProvider';
@@ -26,10 +25,12 @@ import { useLatticeSettingsStore } from '@/stores/useLatticeSettingsStore';
 import { usePlayerChromeSettingsStore } from '@/stores/usePlayerChromeSettingsStore';
 import { resolvePlaybackNeighbors } from '@/utils/playbackNeighbors';
 import { getPlaybackSongKey } from '@/utils/appPlaybackGuards';
-import { loopModeToPlayMode, nextLoopMode, toPlayerState } from './localPlayerData';
+import { loopModeToPlayMode, nextLoopMode, toPlayerState, type BridgeTrackProjection } from './localPlayerData';
 import { LOCAL_PLAYER_I18N_NAMESPACE } from './localPlayerI18n';
 import { readLocalLatticePreferences, readLocalVisualPreferences } from './localSettings';
 import { LocalVisualSettings } from './LocalVisualSettings';
+import { LocalLatticeTools, type LatticeWallView } from './LocalLatticeTools';
+import { LocalRecordWall } from './LocalRecordWall';
 import { PlaylistSwitcher } from './PlaylistSwitcher';
 import { useLocalPlayer } from './useLocalPlayer';
 
@@ -42,13 +43,15 @@ export default function LocalPlayer() {
     const { t } = useTranslation();
     // vendor 嵌入面自己的文案命名空间（空态 / 未连接 / 无歌词 / 恢复页等）。
     const { t: lt } = useTranslation(LOCAL_PLAYER_I18N_NAMESPACE);
-    // 「视觉效果」设置面板：入口是海报墙右上角的按钮；面板本身是上游 renderSettingsPanel。
+    // 「视觉效果」设置面板：入口已并入顶部工具行（LocalLatticeTools）的齿轮。
     const [showVisualSettings, setShowVisualSettings] = useState(false);
+    // 墙面视图：posters=上游 PosterWall（原形态）；records=自绘蜂窝网格。
+    const [wallView, setWallView] = useState<LatticeWallView>('posters');
     const player = useLocalPlayer();
     const {
         state, queue, currentSong, currentTime, lyricCurrentTime, loopMode,
         command, pause, resume, error, clearError,
-        lyrics, lyricsUnavailable, tracksSource, tracksPlaylistId, tracksTotal,
+        lyrics, lyricsUnavailable, tracksSource, tracksPlaylistId, tracksTotal, tracks,
         currentIndex, playlists, switchToPlaylist, refreshPlaylists,
     } = player;
 
@@ -88,6 +91,11 @@ export default function LocalPlayer() {
         }
         handlePlayTile(tile);
     }, [handlePlayTile, resume, state]);
+
+    // 蜂窝网格（LocalRecordWall）：点卡片即播放该 id，与海报墙同一条宿主命令。
+    const handlePlayRecord = useCallback((track: BridgeTrackProjection) => {
+        void command('play', { id: track.id });
+    }, [command]);
 
     // 宿主同时支持 pause / resume / togglePlay；这里按当前状态选对应的 case，避免 togglePlay 的歧义。
     // 还没有任何曲目时回落 togglePlay（与 vendor 一致），避免 resume 在空队列上抛错。
@@ -287,6 +295,7 @@ export default function LocalPlayer() {
             data-testid="local-player"
             data-active={String(state?.interface === 'folia')}
             data-view="home"
+            data-wall-view={wallView}
             data-tracks-source={tracksSource}
             data-tracks-playlist-id={tracksPlaylistId}
             data-tracks-total={String(tracksTotal)}
@@ -311,7 +320,7 @@ export default function LocalPlayer() {
                     keywordColoringEnabled={false}
                 >
                 <section
-                    className={`lattice-root lattice-queue-root ${effectiveVignette ? 'has-vignette' : ''} ${effectiveLightsOn ? '' : 'is-lights-out'} ${effectivePosterTintEnabled ? 'has-poster-tint' : ''} ${posterTintUseCustomColor ? 'uses-custom-poster-tint' : ''} ${effectiveBadgeCurrentOnly ? 'has-badge-current-only' : ''}`}
+                    className={`lattice-root lattice-queue-root ${isDaylight ? 'is-daylight' : ''} ${effectiveVignette ? 'has-vignette' : ''} ${effectiveLightsOn ? '' : 'is-lights-out'} ${effectivePosterTintEnabled ? 'has-poster-tint' : ''} ${posterTintUseCustomColor ? 'uses-custom-poster-tint' : ''} ${effectiveBadgeCurrentOnly ? 'has-badge-current-only' : ''}`}
                     data-testid="local-poster-wall"
                     style={{
                         '--lattice-poster-tint-color': posterTintColor,
@@ -319,16 +328,24 @@ export default function LocalPlayer() {
                     } as React.CSSProperties}
                     aria-label={t('home.latticeLabel')}
                 >
-                    <PosterWall
-                        tiles={tiles}
-                        currentSong={currentSong}
-                        onPlay={handlePlayTile}
-                        onPlayFromWall={handlePlayFromWall}
-                        onTogglePlayback={handleTogglePlayback}
-                        onSeek={handleSeek}
-                        onOpenPlayer={handleOpenPlayer}
-                        onBack={handleBack}
-                    />
+                    {wallView === 'posters' ? (
+                        <PosterWall
+                            tiles={tiles}
+                            currentSong={currentSong}
+                            onPlay={handlePlayTile}
+                            onPlayFromWall={handlePlayFromWall}
+                            onTogglePlayback={handleTogglePlayback}
+                            onSeek={handleSeek}
+                            onOpenPlayer={handleOpenPlayer}
+                            onBack={handleBack}
+                        />
+                    ) : (
+                        <LocalRecordWall
+                            tracks={tracks}
+                            currentTrackId={state?.currentTrack?.id ?? null}
+                            onPlay={handlePlayRecord}
+                        />
+                    )}
                     {/* 歌词拿不到时的本地降级文案：只声明「无歌词」，不伪造空源行。 */}
                     {lyricsUnavailable && (
                         <div className="local-no-lyrics" role="status" data-testid="local-no-lyrics">
@@ -347,23 +364,18 @@ export default function LocalPlayer() {
                 </LatticeTransportContext.Provider>
             </div>
 
+            <LocalLatticeTools
+                view={wallView}
+                onViewChange={setWallView}
+                onOpenSettings={() => setShowVisualSettings(true)}
+            />
+
             <PlaylistSwitcher
                 playlists={playlists}
                 activeId={tracksPlaylistId}
                 onSwitch={switchToPlaylist}
                 onRefresh={refreshPlaylists}
             />
-
-            <button
-                type="button"
-                className="local-settings-button"
-                data-testid="local-open-visual-settings"
-                aria-label={lt('visuals')}
-                title={lt('visuals')}
-                onClick={() => setShowVisualSettings(true)}
-            >
-                <SlidersHorizontal size={16} />
-            </button>
 
             {showVisualSettings && <LocalVisualSettings onClose={() => setShowVisualSettings(false)} />}
 
