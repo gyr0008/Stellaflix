@@ -188,6 +188,11 @@ function createStreamStore(opts) {
         if (r) res[k] = r;
       }
     }
+    // C1 返修：同一 btih 不得同时挂两本账——索引与残留重复时丢弃 residual，
+    // 防双计总量与无谓 evict（旧索引/异常写入的兜底）。
+    for (const k of Object.keys(res)) {
+      if (out[k]) delete res[k];
+    }
     return { entries: out, residuals: res };
   }
 

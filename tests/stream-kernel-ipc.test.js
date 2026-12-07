@@ -206,10 +206,23 @@ test('B2-ipc：非法 magnet / v2 magnet 分别给出固定码且不触达内核
 test('B2-ipc：metadata 超时 → STREAM_METADATA_TIMEOUT，并 forget 清理内核任务', async () => {
   const s = setup({
     client: { info: () => Promise.resolve({ ok: true, data: { name: '', files: [] } }) },
+    // C1 返修：预算带 30s 下限，5ms 配置不再生效；用注入时钟推进到下限之后确定性超时
     metadataTimeoutMs: 5,
   });
-  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: false, error: 'STREAM_METADATA_TIMEOUT' });
+  let t = 1000000000000;
+  s.mod._setTimeSourceForTest(() => t);
+  try {
+    let settled = false;
+    const p = s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+    p.then(() => { settled = true; });
+    await new Promise((r) => setTimeout(r, 20)); // 真实等待几轮 poll：时钟未推进前不得超时
+    assert.strictEqual(settled, false, '预算下限 30s 生效：metadataTimeoutMs=5 也不得提前误报超时');
+    t += 40000; // 越过 30s 下限
+    const r = await p;
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: false, error: 'STREAM_METADATA_TIMEOUT' });
+  } finally {
+    s.mod._setTimeSourceForTest();
+  }
   assert.deepStrictEqual(norm(s.rt.calls.remove), [['task-1', { deleteFiles: false }]], '认领失败应 forget（保留文件）');
 });
 

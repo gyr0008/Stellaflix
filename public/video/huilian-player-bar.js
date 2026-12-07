@@ -229,6 +229,7 @@
      * B3「不做种」落实：播毕即经内核移除任务（deleteFiles=false 保留本地数据），
      * 停止做种/续传并清掉 store 索引与在用锁（主进程 stream-delete 内完成）。
      * 语义对齐 B1 index.js 留档：「任务播后 / 删除时经 client.remove(id,{deleteFiles})」。
+     * C1 口径：保留仅表示「删除动作不当场清盘」，文件仍计入缓存总量，超上限时按最旧优先被自动清理。
      * 已知取舍（登记）：索引条目随 remove 一并清除，磁盘残留目录由后续清理批对账回收。
      */
     function stopStreamSeeding() {
@@ -247,7 +248,7 @@
       if (completed) stopStreamSeeding(); // B3：不做种——仅正常播毕才停流式任务
       showPanel('huilian-done-panel', '已播完', [
         { id: 'huilian-done-del', label: '删任务+删文件', on: deleteTaskAndFiles },
-        { id: 'huilian-done-keep', label: '保留文件', on: function () { keepOnly(); } },
+        { id: 'huilian-done-keep', label: '保留文件（超限可被自动清理）', on: function () { keepOnly(); } },
       ]);
     }
     function mountDom() {

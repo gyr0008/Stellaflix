@@ -25,7 +25,7 @@ const ROOT = path.join(__dirname, '..');
 const IPC_SRC = fs.readFileSync(path.join(ROOT, 'desktop', 'ipc-video.js'), 'utf8');
 const realBtih = require('../desktop/stream-kernel/btih');
 const route = require('../desktop/stream-kernel/route');
-const { createStreamStore } = require('../desktop/stream-kernel/stream-store');
+const { createStreamStore, INDEX_VERSION } = require('../desktop/stream-kernel/stream-store');
 const { KERNEL_DEFAULTS } = require('../desktop/stream-kernel');
 const rqbitClient = require('../desktop/stream-kernel/rqbit-client');
 
@@ -125,6 +125,7 @@ function fakeRt(overrides) {
     mode: 'on', maxCacheBytes: 10737418240,
     metadataTimeoutMs: 60000, stallTimeoutMs: 90000, metadataPollMs: 1, stallPollMs: 1,
   }, overrides || {});
+  if (overrides && overrides.client) Object.assign(client, overrides.client);
   return rt;
 }
 
@@ -265,5 +266,60 @@ test('C1-store：同 btih 重新入索引即清除残留，不重复计数；目
     assert.strictEqual(fresh.stats().totalBytes, 0);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('C1-store：索引交叉去重——同一 btih 同时挂 entries/residuals 时丢弃残留', () => {
+  const tmp = mkTmp('residual-dedupe');
+  try {
+    const cacheDir = path.join(tmp, 'cache');
+    const A = 'e'.repeat(40);
+    const store = createStreamStore({ cacheDir, maxCacheBytes: 100000 });
+    seedDir(store, A, 1000);
+    // 构造「旧索引/异常写入」：同一 btih 两本账都在
+    fs.writeFileSync(store.indexPath, JSON.stringify({
+      version: INDEX_VERSION,
+      updatedAt: Date.now(),
+      entries: { [A]: { btih: A, magnet: 'magnet:?xt=urn:btih:' + A, name: 'A', taskId: '1', selected: [0], sizeBytes: 1000, addedAt: 5, lastPlayedAt: 5 } },
+      residuals: { [A]: { btih: A, releasedAt: 999 } },
+    }), 'utf8');
+
+    const fresh = createStreamStore({ cacheDir, maxCacheBytes: 100000 });
+    assert.strictEqual(fresh.stats().residualCount, 0, 'entries 与 residuals 冲突时应丢弃 residual');
+    assert.strictEqual(fresh.stats().totalBytes, 1000, '总量只按条目计一次，不得双计');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('C1-ui：保留文件风险在播控条与设置页均有文案告知', () => {
+  const barSrc = fs.readFileSync(path.join(ROOT, 'public', 'video', 'huilian-player-bar.js'), 'utf8');
+  const settingsSrc = fs.readFileSync(path.join(ROOT, 'public', 'video', 'stream-kernel-settings.js'), 'utf8');
+  assert.ok(/保留文件（[^）]*自动清理/.test(barSrc), '播完面板「保留文件」按钮应标注超限可被自动清理');
+  assert.ok(settingsSrc.includes('计入缓存总量'), '设置页说明应告知保留文件计入缓存');
+  assert.ok(settingsSrc.includes('自动清理'), '设置页说明应告知超限自动清理口径');
+});
+
+test('C1-ipc：元数据等待预算同样带 30s 下限（虚拟时钟；配置 5ms 不得提前超时）', async () => {
+  const { mod, handlers } = loadIpc({ cfg: { mediaLibrary: {}, streamKernel: { mode: 'on' } } });
+  const rt = fakeRt({
+    metadataTimeoutMs: 5,
+    client: { info: () => Promise.resolve({ ok: true, data: { name: '', files: [] } }) },
+  });
+  mod._setStreamRuntimeForTest(rt);
+  let t = 1000000000000;
+  mod._setTimeSourceForTest(() => t);
+  try {
+    let settled = false;
+    const p = handlers['stellaflix-video:stream-add']({}, { magnet: MAGNET });
+    p.then(() => { settled = true; });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(settled, false, '下限生效：metadataTimeoutMs=5 也不得提前误报超时');
+    t += 40000;
+    const r = await p;
+    assert.deepStrictEqual(norm(r), { ok: false, error: 'STREAM_METADATA_TIMEOUT' });
+    assert.strictEqual(rt.calls.remove[0][0], 'task-1', '超时后应 forget 清理内核任务');
+  } finally {
+    mod._setTimeSourceForTest();
   }
 });

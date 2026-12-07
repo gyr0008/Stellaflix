@@ -184,6 +184,24 @@ function streamNum(v, d) {
   return Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d;
 }
 
+// 时钟源可注入：仅测试用（默认 Date.now），让超时用例可在虚拟时间下确定性推进，
+// 不必真实等待 30s+ 的预算。生产路径恒为系统时钟。
+let _clockFn = () => Date.now();
+function now() { return _clockFn(); }
+
+/**
+ * C1 返修：add/元数据阶段统一预算解析——addMagnet 请求超时与元数据等待共用同一口径，
+ * 且都不低于 STREAM_ADD_METADATA_TIMEOUT_MS（30s）下限。避免一侧可被配小导致
+ * 「客户端先超时」或「IPC 空等却误报 METADATA_TIMEOUT」的不对称。
+ */
+function resolveMetadataBudgetMs(rt) {
+  return Math.max(
+    streamNum(rt && rt.addMetadataTimeoutMs,
+      streamNum(rt && rt.metadataTimeoutMs, STREAM_ADD_METADATA_TIMEOUT_MS)),
+    STREAM_ADD_METADATA_TIMEOUT_MS,
+  );
+}
+
 function streamSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 /** 选目标文件下标：显式请求优先；否则第一个 included 的视频文件；再否则第一个 included；最后 0。 */
@@ -239,9 +257,10 @@ function streamTotalBytes(files) {
 
 /** 等待 metadata：轮询 info 直到有文件列表；内核不可用 → NOT_AVAILABLE；超时 → METADATA_TIMEOUT。 */
 async function waitForStreamMetadata(client, taskId, rt) {
-  const timeoutMs = streamNum(rt.metadataTimeoutMs, STREAM_METADATA_TIMEOUT_MS);
+  // C1 返修：与 addMagnet 同一预算口径，且带 30s 下限（避免配置过小造成空等误报）
+  const timeoutMs = resolveMetadataBudgetMs(rt);
   const pollMs = streamNum(rt.metadataPollMs, STREAM_METADATA_POLL_MS);
-  const deadline = Date.now() + timeoutMs;
+  const deadline = now() + timeoutMs;
   for (;;) {
     const r = await client.info(taskId);
     if (r && r.ok) {
@@ -255,7 +274,7 @@ async function waitForStreamMetadata(client, taskId, rt) {
     if (rt.kernel && rt.kernel.state && rt.kernel.state.available === false) {
       return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
     }
-    if (Date.now() >= deadline) return { ok: false, error: STREAM_ERR.METADATA_TIMEOUT };
+    if (now() >= deadline) return { ok: false, error: STREAM_ERR.METADATA_TIMEOUT };
     await streamSleep(pollMs);
   }
 }
@@ -636,11 +655,7 @@ function initIpc(options) {
       if (!client) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
       // rqbit 输出目录即 store 的任务目录：<cacheDir>/stream/<btih>/
       // C1：add/元数据阶段预算显式下发（≥30s 下限，配置可上浮；测试注入的 rt 可只给 metadataTimeoutMs）
-      const addBudgetMs = Math.max(
-        streamNum(rt.addMetadataTimeoutMs,
-          streamNum(rt.metadataTimeoutMs, STREAM_ADD_METADATA_TIMEOUT_MS)),
-        STREAM_ADD_METADATA_TIMEOUT_MS,
-      );
+      const addBudgetMs = resolveMetadataBudgetMs(rt);
       const added = await client.addMagnet(String(magnet), {
         outputFolder: rt.store.storePath(btih),
         timeoutMs: addBudgetMs,
@@ -973,6 +988,9 @@ module.exports = {
   normalizeStreamError,
   _setStreamRuntimeForTest,
   _clearStreamRuntimeForTest,
+  _setTimeSourceForTest(fn) {
+    _clockFn = (typeof fn === 'function') ? fn : () => Date.now();
+  },
   // B3 设置持久化测试缝
   _setStreamUserDataPathForTest(p) { _streamUserDataPath = p; },
   _getStreamRtForTest() { return _streamRt; },
