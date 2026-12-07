@@ -12,18 +12,30 @@
 | `ffmpeg.exe` | 9.1 essentials | [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) / [GyanD/codexffmpeg](https://github.com/GyanD/codexffmpeg) | GPL-3.0（含 GPL 组件，非 LGPL） | NotSigned |
 | `ffprobe.exe` | 9.1 essentials | 同上 | GPL-3.0 | NotSigned |
 | `mpv.exe` | v0.42.0-5-g55d3feb45 | [SourceForge mpv-player-windows](https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/)（shinchiro CI 构建，mpv.io 官方 Windows 分发） | GPL-2.0-or-later | NotSigned |
-| `d3dcompiler_43.dll` | 随 mpv 构建 | 同上（微软运行时组件） | 见微软最终用户许可 | Valid (Microsoft Corporation) |
+| `d3dcompiler_43.dll` | 10.0.18362.1（Windows SDK） | 随 mpv 构建再分发的微软运行时组件 | Microsoft Software License Terms（专有，非 GPL） | Valid (Microsoft Corporation) |
 
 随包支持文件（不单独列入清单，随目录整体复制）：`mpv.com`、`fonts.conf`。
 现行上游 Windows mpv 为**静态构建**（mpv.exe 自带 FFmpeg / libplacebo 等），
-不再附带 `mpv-1.dll`；`mpv-controller.resolveMpvAssets` 已按此口径适配
-（DLL 仅在调用方显式配置旧式 `dllPath` 时才计入缺失）。
+不再附带 `mpv-1.dll`；`video-config` 的 `dllPath` 默认已置空（旧式 libmpv 布局
+需显式配置才校验 DLL）。
+
+## GPL 许可证与源码获取途径
+
+随包二进制对应许可证全文随包投放于 `resources/licenses/media/`（源出
+`licenses/media/`）：FFmpeg → `LICENSE.GPL-3.0.txt`；mpv → `LICENSE.GPL-2.0.txt`
+（GPL-2.0-or-later）；版本锁定锚点见 `licenses/media/SOURCE.md`。发版包应按
+GPL 第 6 条要求，随附许可证文本并提供对应版本源码获取途径（下表 URL）。
+
+| 组件 | 版本锁定二进制归档 | 对应源码获取 |
+|---|---|---|
+| FFmpeg 9.1 | [GyanD/codexffmpeg 9.1](https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z)（归档 SHA256 `835b9a73…b1b922c`） | [FFmpeg 9.1 commit 74e4393595](https://github.com/FFmpeg/FFmpeg/commit/74e4393595) |
+| mpv v0.42.0-5-g55d3feb45 | [SourceForge mpv-x86_64-v3-20261108-git-55d3feb45c.7z](https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/mpv-x86_64-v3-20261108-git-55d3feb45c.7z/download) | [mpv commit 55d3feb45c3dda1afd02b3087d3463c57d6514f7](https://github.com/mpv-player/mpv/archive/55d3feb45c3dda1afd02b3087d3463c57d6514f7.tar.gz) |
 
 ## 操作步骤（发版前）
 
 1. 下载官方发布归档：
-   - FFmpeg 9.1 essentials：<https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z>
-     （归档 SHA256 `835b9a73…b1b922c`，发布页提供 `.sha256` 供独立核对）
+   - FFmpeg 9.1 essentials（版本锁定）：<https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z>
+     （归档 SHA256 `835b9a73…b1b922c`，发布页 <https://www.gyan.dev/ffmpeg/builds/> 提供 `.sha256` 供独立核对）
    - mpv：<https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/mpv-x86_64-v3-20261108-git-55d3feb45c.7z/download>
 2. 解包后把 `bin/ffmpeg.exe`、`bin/ffprobe.exe` 与 `mpv.exe`、
    `d3dcompiler_43.dll`（可选 `mpv.com`、`fonts.conf`）放入本目录；
@@ -43,14 +55,20 @@
 
 运行期解析顺序：开发暂存 `_up_/media/<file>`（项目根相对）→ 安装态
 `<resourcesPath>/resources/media/<file>`；`video-config` 的 ffprobe 候选与
-`mpv-controller.resolveMpvAssets` / `_findMpvExe` 已覆盖该约定。
+`mpv-controller._findMpvExe` 已覆盖该约定（起播路径）。更完整的资产自检
+（`resolveMpvAssets`，含 ffmpeg/ffprobe/依赖 DLL 清单）属并发会话未提交 WIP，
+由后续批次承接并与本目录搜索口径对齐。
 
 ## 注意
 
 - 二进制**不入库**：`.gitignore` 已忽略本目录 `*.exe / *.dll / *.com / *.7z /
-  *.zip / fonts.conf`；入库的只有本 README 与 `desktop/quality/media-dist.json`。
+  *.zip / fonts.conf`；入库的只有本 README、`desktop/quality/media-dist.json`
+  与 `licenses/media/`（GPL 全文与 SOURCE 锚点）。
+- extraResources 复制 `_up_/media` 时以 filter 排除 `*.7z / *.zip / *.tar.gz`，
+  避免把下载残留打进安装包。
 - 缺文件时在线 mpv 内核不可切换、质量探测报 `FFPROBE_NOT_FOUND`，均不静默降级。
 - 随包体积增量约 334 MiB（ffmpeg/ffprobe 各约 105 MiB，mpv 约 119 MiB），
   发版前需确认分发与安装包体积预算。
-- GPL 归属：FFmpeg 9.1（gyan.dev essentials）与 mpv 均为 GPL 授权，随包二进制
-  对应条款见 `NOTICE.md`；发版包应按 GPL 要求随附许可证文本与获取源码途径。
+- GPL 归属：FFmpeg 9.1（essentials）与 mpv 为 GPL 授权（d3dcompiler_43.dll 为
+  微软专有许可），对应条款见 `NOTICE.md`；许可证全文与版本锁定源码要约随包投放
+  于 `resources/licenses/media/`。

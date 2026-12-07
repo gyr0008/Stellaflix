@@ -28,7 +28,7 @@
 
 | Batch | 内容 | 状态 |
 |---|---|---|
-| B6 | 资产投放配置：mpv.exe/mpv-1.dll/ffmpeg/ffprobe 的 extraResources 与校验清单（复用 B4 build-rqbit-dist 模式，产出 `media-assets-dist.json` 生成脚本 + `_up_` 投放说明 + NOTICE/README 最小更新）；真实二进制不入库，由发版流程按官方来源投放；缺文件时固定码失败关闭 | ⬜ |
+| B6 | 资产投放配置：mpv.exe/d3dcompiler_43.dll/ffmpeg/ffprobe 的 extraResources 与校验清单（复用 B4 build-rqbit-dist 模式，产出 `media-dist.json` 生成脚本 + `_up_` 投放说明 + NOTICE/README 最小更新）；真实二进制不入库，由发版流程按官方来源投放；缺文件时固定码失败关闭 | ✅ 已完成（f42d973 + 评审返修） |
 | B7 | 真机/安装态起播验收：资产就位后执行首帧/连播/seek/overlay 销毁时序签字；环境缺资产或 P2P 出口受限则逐项 BLOCKED 登记（附证据与承接建议）；发现小缺陷可直接修并补测 | ⬜ |
 
 ## 全局红线（同一期）
@@ -44,5 +44,12 @@
 |---|---|---|---|
 | C1 | 待执行 | | |
 | A7 | 待执行 | | |
-| B6 | 待执行 | | |
+| B6 | 已完成（含评审返修） | f42d973 + 返修提交 | 媒体资产投放配置/清单/文档/测试；全量 396/396 |
 | B7 | 待执行 | | |
+
+## 已知 defer / 遗留（B6 登记）
+
+- **运行期哈希校验 defer**：`desktop/quality/media-dist.js` 的 `verify=true`（SHA256 轻校验）本批不接入生产路径——ffprobe/ffmpeg/mpv 单文件 100MB+，每次探测/起播都哈希会显著拖慢。分发完整性由 `scripts/build-media-dist.js` 的官方来源 + 独立基准 + fail-close 保证；运行期默认仅存在性解析，缺失沿用既有固定码。是否启用运行期校验留待后续批次评估（已在模块头注释登记）。
+- **`resolveMpvAssets` 搜索口径**：并发会话未提交的 mpv 资产自检 WIP（工作区保留，未纳入本批提交）；其落地时需切到 `_up_/media` / `<resourcesPath>/resources/media` 搜索目录，并与 DLL 仅显式配置时校验的口径对齐。
+- **随包体积**：约 334 MiB 增量（ffmpeg/ffprobe 各 ~105 MiB、mpv ~119 MiB），B7 验收前需确认安装包预算。
+- **P3**：`_up_/media` 的 `fonts.conf`/`mpv.com` 为支持文件，未逐文件纳入 `media-dist.json`（随目录复制，README 已注明）。

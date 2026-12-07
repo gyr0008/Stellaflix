@@ -57,6 +57,11 @@
     {
       "from": "_up_/media",
       "to": "resources/media",
+      "filter": ["**/*", "!*.7z", "!*.zip", "!*.tar.gz"]
+    },
+    {
+      "from": "licenses/media",
+      "to": "resources/licenses/media",
       "filter": ["**/*"]
     }
   ],

@@ -52,6 +52,14 @@ test('B6-media：media-dist.json 可读、字段齐全且覆盖四类运行时�
   const byName = Object.fromEntries(m.assets.map((a) => [a.fileName, a]));
   assert.match(byName['ffmpeg.exe'].license, /GPL-3\.0/, 'gyan essentials 为 GPLv3 构建');
   assert.match(byName['mpv.exe'].license, /GPL-2\.0-or-later/, 'mpv 为 GPL-2.0-or-later');
+  // 版本锁定与源码要约可审计
+  assert.match(byName['ffmpeg.exe'].sourceUrl, /\/9\.1\//, 'FFmpeg 来源应为 9.1 版本锁定归档');
+  assert.strictEqual(byName['ffmpeg.exe'].archiveSha256, '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c');
+  assert.ok(/^https:\/\/github\.com\/FFmpeg\/FFmpeg\/commit\//.test(byName['ffmpeg.exe'].upstreamSourceUrl), '应给出版本对应源码获取途径');
+  assert.match(byName['mpv.exe'].upstreamSourceUrl, /55d3feb45c3dda1afd02b3087d3463c57d6514f7/);
+  // d3dcompiler_43.dll 为微软专有组件，不得挂在 mpv 版本/GPL 下
+  assert.match(byName['d3dcompiler_43.dll'].license, /Microsoft/, 'dll 许可应为微软条款');
+  assert.strictEqual(byName['d3dcompiler_43.dll'].version, '10.0.18362.1');
 });
 
 test('B6-media：readManifest 对损坏/缺字段清单返回 null（不静默）', () => {
@@ -342,17 +350,41 @@ test('B6-media：mpv-controller _findMpvExe 命中假 resourcesPath 安装态', 
 //  5. 打包配置与 gitignore
 // ---------------------------------------------------------------------------
 
-test('B6-media：extraResources 覆盖 _up_/media → resources/media（主包与 internal-beta）', () => {
+test('B6-media：extraResources 覆盖 _up_/media → resources/media 且排除归档（主包与 internal-beta）', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const entry = (pkg.build.extraResources || []).find((e) => e.from === '_up_/media');
   assert.ok(entry, 'package.json 应配置 _up_/media');
   assert.strictEqual(entry.to, 'resources/media');
-  assert.deepStrictEqual(entry.filter, ['**/*']);
+  assert.deepStrictEqual(entry.filter, ['**/*', '!*.7z', '!*.zip', '!*.tar.gz'], '复制时应排除下载归档残留');
 
   const beta = JSON.parse(fs.readFileSync(path.join(ROOT, 'electron-builder.internal-beta.json'), 'utf8'));
   const betaEntry = (beta.extraResources || []).find((e) => e.from === '_up_/media');
   assert.ok(betaEntry, 'internal-beta 需同步投放配置');
   assert.strictEqual(betaEntry.to, 'resources/media');
+  assert.deepStrictEqual(betaEntry.filter, ['**/*', '!*.7z', '!*.zip', '!*.tar.gz']);
+});
+
+test('B6-media：licenses/media 随包投放且 GPL 全文齐备', () => {
+  const expected = ['LICENSE.GPL-3.0.txt', 'LICENSE.GPL-2.0.txt', 'SOURCE.md'];
+  for (const name of expected) {
+    const p = path.join(ROOT, 'licenses', 'media', name);
+    assert.ok(fs.existsSync(p), '缺少许可证文件 ' + name);
+    assert.ok(fs.statSync(p).size > 0, name + ' 不应为空');
+  }
+  const gpl3 = fs.readFileSync(path.join(ROOT, 'licenses', 'media', 'LICENSE.GPL-3.0.txt'), 'utf8');
+  const gpl2 = fs.readFileSync(path.join(ROOT, 'licenses', 'media', 'LICENSE.GPL-2.0.txt'), 'utf8');
+  assert.match(gpl3, /GNU GENERAL PUBLIC LICENSE\s+Version 3, 29 June 2007/);
+  assert.match(gpl3, /END OF TERMS AND CONDITIONS/);
+  assert.match(gpl2, /GNU GENERAL PUBLIC LICENSE\s+Version 2, June 1991/);
+  assert.match(gpl2, /END OF TERMS AND CONDITIONS/);
+
+  for (const [file, key] of [[path.join(ROOT, 'package.json'), 'build'], [path.join(ROOT, 'electron-builder.internal-beta.json'), null]]) {
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const list = key ? cfg[key].extraResources : cfg.extraResources;
+    const lic = (list || []).find((e) => e.from === 'licenses/media');
+    assert.ok(lic, file + ' 应配置 licenses/media 投放');
+    assert.strictEqual(lic.to, 'resources/licenses/media');
+  }
 });
 
 test('B6-media：package.json stellaflixVideo 指向新投放目录', () => {

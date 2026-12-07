@@ -13,6 +13,14 @@
  * 校验定位与 rqbit-dist 一致：构建期生成清单 + 运行期按需轻校验，不是安全边界；
  * 真正的锚点是发版流程只取官方来源 + 脚本内置独立基准（防循环锚点）。
  *
+ * B6 收口说明（评审登记）：
+ *   - 分发完整性由发版脚本 scripts/build-media-dist.js 的「官方来源 + 独立基准 +
+ *     fail-close」保证，随包清单只是其产物；
+ *   - 运行期默认 verify=false 仅做存在性解析，缺失沿用 FFPROBE_NOT_FOUND /
+ *     mpv-assets missing 等既有固定码，不额外报「资产未校验」；
+ *   - 是否启用运行期哈希校验（verify=true）留待后续批次评估——ffprobe/ffmpeg/mpv
+ *     单文件 100MB+，每次探测都哈希会显著拖慢起播，不宜在本批接入。
+ *
  * 固定错误码（沿用 FFPROBE_NOT_FOUND / RQBIT_* 风格）：
  *   MEDIA_ASSET_NOT_FOUND / MEDIA_CHECKSUM_MISMATCH / MEDIA_ASSET_UNREADABLE /
  *   MEDIA_DIST_MANIFEST_INVALID。

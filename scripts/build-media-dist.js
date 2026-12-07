@@ -39,15 +39,21 @@ const META = Object.freeze({
   verifiedAt: '2026-12-07',
 });
 
-// 资产元数据（升级版本时改这里，并同步 _up_/media/README.md 与 NOTICE.md）
+// 资产元数据（升级版本时改这里，并同步 _up_/media/README.md、licenses/media/SOURCE.md 与 NOTICE.md）。
+// sourceUrl 为版本锁定的官方二进制归档；upstreamSourceUrl 为 GPL 对应源码获取途径。
 const ASSETS = Object.freeze([
   {
     name: 'ffmpeg',
     fileName: 'ffmpeg.exe',
     version: '9.1',
     license: 'GPL-3.0',
-    sourceUrl: 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z',
+    sourceUrl: 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z',
+    sourcePage: 'https://www.gyan.dev/ffmpeg/builds/#libraries',
+    archiveName: 'ffmpeg-9.1-essentials_build.7z',
+    archiveVersion: '9.1',
     archiveSha256: '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c',
+    upstreamSourceUrl: 'https://github.com/FFmpeg/FFmpeg/commit/74e4393595',
+    upstreamSourceRef: 'FFmpeg 9.1 release（tag n9.1 / commit 74e4393595）',
     authenticode: 'NotSigned',
   },
   {
@@ -55,8 +61,13 @@ const ASSETS = Object.freeze([
     fileName: 'ffprobe.exe',
     version: '9.1',
     license: 'GPL-3.0',
-    sourceUrl: 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z',
+    sourceUrl: 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z',
+    sourcePage: 'https://www.gyan.dev/ffmpeg/builds/#libraries',
+    archiveName: 'ffmpeg-9.1-essentials_build.7z',
+    archiveVersion: '9.1',
     archiveSha256: '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c',
+    upstreamSourceUrl: 'https://github.com/FFmpeg/FFmpeg/commit/74e4393595',
+    upstreamSourceRef: 'FFmpeg 9.1 release（tag n9.1 / commit 74e4393595）',
     authenticode: 'NotSigned',
   },
   {
@@ -65,18 +76,26 @@ const ASSETS = Object.freeze([
     version: 'v0.42.0-5-g55d3feb45',
     license: 'GPL-2.0-or-later',
     sourceUrl: 'https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/mpv-x86_64-v3-20261108-git-55d3feb45c.7z/download',
+    sourcePage: 'https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/',
     archiveName: 'mpv-x86_64-v3-20261108-git-55d3feb45c.7z',
+    archiveVersion: 'v0.42.0-5-g55d3feb45',
     archiveSha256: '93c15ef696a4f208259c819a40e39a1c8219723063cee13c67e88bd7304d7d65',
+    upstreamSourceUrl: 'https://github.com/mpv-player/mpv/archive/55d3feb45c3dda1afd02b3087d3463c57d6514f7.tar.gz',
+    upstreamSourceRef: 'mpv master commit 55d3feb45c3dda1afd02b3087d3463c57d6514f7（2026-11-05）',
     authenticode: 'NotSigned',
   },
   {
     name: 'mpv-directx-runtime',
     fileName: 'd3dcompiler_43.dll',
-    version: 'v0.42.0-5-g55d3feb45',
-    license: 'GPL-2.0-or-later',
+    version: '10.0.18362.1',
+    license: 'Microsoft Software License Terms (proprietary)',
     sourceUrl: 'https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/mpv-x86_64-v3-20261108-git-55d3feb45c.7z/download',
+    sourcePage: 'https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/',
     archiveName: 'mpv-x86_64-v3-20261108-git-55d3feb45c.7z',
+    archiveVersion: 'v0.42.0-5-g55d3feb45',
     archiveSha256: '93c15ef696a4f208259c819a40e39a1c8219723063cee13c67e88bd7304d7d65',
+    upstreamSourceUrl: '',
+    upstreamSourceRef: 'Microsoft Windows SDK / DirectX 运行时组件（随 mpv 构建再分发）',
     authenticode: 'Valid (Microsoft Corporation)',
   },
 ]);
