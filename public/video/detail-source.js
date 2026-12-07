@@ -603,6 +603,9 @@
   /**
    * 枚举参与搜索的源单元（CMS 启用源 + Kazumi 启用规则）。
    * 每个单元带稳定隔离键 sourceKey（cms:<id> / kazumi:<ruleName>）。
+   *
+   * A7：产出后叠加注册表投影——按 registry.list() 的 priority 降序排列，
+   * 并跳过 registry.enabled===false 的源。注册表缺席/未加载时原样返回（见 projectUnitsByRegistry）。
    */
   function collectSourceUnits() {
     var units = [];
@@ -614,7 +617,84 @@
     kzRules.forEach(function (r) {
       units.push({ kind: 'kazumi', key: 'kazumi:' + r.name, sourceName: r.name, ref: r });
     });
-    return units;
+    return projectUnitsByRegistry(units);
+  }
+
+  /**
+   * A7：某单元在注册表里的候选 id 列表。
+   * CMS/drpy 单元沿用 'cms:<id>' 作为隔离键，而注册表对 drpy 源按 'drpy:<module>' 建索引，
+   * 因此 drpy 单元需同时尝试两种键（顺序命中即用）。
+   */
+  function registryIdsOfUnit(u) {
+    var ids = [u.key];
+    var ref = u.ref || {};
+    if (u.kind === 'cms' && ref.type === 'drpy') {
+      var alt = 'drpy:' + (ref.drpyModule || String(ref.id || '').slice(4));
+      if (ids.indexOf(alt) < 0) ids.push(alt);
+    }
+    return ids;
+  }
+
+  /**
+   * A7：读取某源单元的注册表投影条目（只读）。
+   * registry 未加载 / id 未登记 / 读取抛错一律返回 null（视为「无覆盖」，排序与过滤都退化）。
+   */
+  function registryEntryOf(key, ref) {
+    var R = SFV.sourceRegistry;
+    if (!R || typeof R.get !== 'function') return null;
+    var ids = [key];
+    if (ref && ref.type === 'drpy') {
+      var alt = 'drpy:' + (ref.drpyModule || String(ref.id || '').slice(4));
+      if (ids.indexOf(alt) < 0) ids.push(alt);
+    }
+    for (var i = 0; i < ids.length; i++) {
+      try {
+        var e = R.get(ids[i]);
+        if (e) return e;
+      } catch (err) { /* 注册表读取异常按缺席处理，绝不打断搜索 */ }
+    }
+    return null;
+  }
+
+  /**
+   * A7：注册表投影接线（priority 降序 + enabled 过滤）。
+   *
+   * 退化红线：registry 未加载、list() 抛错或返回空数组时，**原样返回入参数组**
+   * （同一引用、同一顺序），保证旧行为逐字节等价；此时也不过滤任何源。
+   * 注册表非空时：按 list() 投影出的 priority 做**稳定**降序（同分保持单元原顺序，
+   * 未登记单元按默认值参与），并跳过投影 enabled===false 的单元。
+   */
+  function projectUnitsByRegistry(units) {
+    var R = SFV.sourceRegistry;
+    if (!R || typeof R.list !== 'function') return units;
+    var entries;
+    try { entries = R.list(); } catch (e) { return units; }
+    if (!Array.isArray(entries) || !entries.length) return units;
+    var def = (R.DEFAULT_PRIORITY != null) ? R.DEFAULT_PRIORITY : 50;
+    var unitByEntryId = {};
+    units.forEach(function (u) {
+      registryIdsOfUnit(u).forEach(function (id) { unitByEntryId[id] = u; });
+    });
+    var prioByKey = {};
+    var disabledKeys = {};
+    entries.forEach(function (e) {
+      if (!e || !e.id) return;
+      var u = unitByEntryId[e.id];
+      if (!u) return;
+      if (e.enabled === false) disabledKeys[u.key] = true; // A7：投影禁用 → 不参与搜索
+      if (typeof e.priority === 'number') prioByKey[u.key] = e.priority;
+    });
+    var kept = [];
+    units.forEach(function (u) {
+      if (disabledKeys[u.key]) return;
+      kept.push(u);
+    });
+    // 稳定排序：priority 降序；同分（含未登记，按默认值）保持原顺序
+    return kept.map(function (u, i) {
+      return { u: u, i: i, p: (prioByKey[u.key] != null) ? prioByKey[u.key] : def };
+    }).sort(function (x, y) {
+      return (y.p - x.p) || (x.i - y.i);
+    }).map(function (x) { return x.u; });
   }
 
   /**
@@ -812,11 +892,46 @@
     }
     return label ? 50 : 50; // Core 缺席时保持中性分语义（排序不受影响）
   }
+  /**
+   * A7：解析某条 play 的「显式来源优先级」。
+   * 返回 null 表示无显式覆盖（注册表缺席 / id 未登记 / priority 等于默认值 50），
+   * 此时排序必须与现状逐字节一致。
+   * 取值优先级：play.sourcePriority（跨源合并调用时逐条携带）> opts.priority（调用方显式给出）
+   *            > 注册表按 play.sourceKey / opts.sourceKey 查表。
+   */
+  function explicitSourcePriority(p, opts) {
+    var def = (SFV.sourceRegistry && SFV.sourceRegistry.DEFAULT_PRIORITY != null)
+      ? SFV.sourceRegistry.DEFAULT_PRIORITY : 50;
+    var v = (p && typeof p === 'object' && typeof p.sourcePriority === 'number') ? p.sourcePriority
+      : (opts && typeof opts.priority === 'number' ? opts.priority : null);
+    if (v != null) return v === def ? null : v;
+    var key = (p && p.sourceKey) || (opts && opts.sourceKey) || null;
+    if (!key) return null;
+    var e = registryEntryOf(key, (p && p.sourceRef) || null);
+    if (!e || typeof e.priority !== 'number') return null;
+    return e.priority === def ? null : e.priority;
+  }
+
   // 对 plays 列表（多线路）按画质评分降序排列，返回排序后的副本。
-  function sortPlaysByQuality(plays) {
+  // A7：可选第二维「来源优先级」（仅显式覆盖时生效）——见 explicitSourcePriority。
+  // 无显式覆盖时比较器与既有实现完全一致（score desc + 稳定次序），输出逐字节相同。
+  function sortPlaysByQuality(plays, opts) {
     if (!plays || plays.length <= 1) return plays || [];
-    var indexed = plays.map(function (p, i) { return { play: p, fromIndex: i, score: scoreFromLabel(p.from) }; });
-    indexed.sort(function (a, b) { return b.score - a.score; });
+    var indexed = plays.map(function (p, i) {
+      return { play: p, fromIndex: i, score: scoreFromLabel(p.from), priority: explicitSourcePriority(p, opts) };
+    });
+    var usePriority = indexed.some(function (x) { return x.priority != null; });
+    var def = (SFV.sourceRegistry && SFV.sourceRegistry.DEFAULT_PRIORITY != null)
+      ? SFV.sourceRegistry.DEFAULT_PRIORITY : 50;
+    indexed.sort(function (a, b) {
+      if (b.score !== a.score) return b.score - a.score; // 维度一：画质分降序（既有）
+      if (usePriority) {                                  // 维度二：来源优先级降序（A7，仅显式覆盖）
+        var pa = a.priority == null ? def : a.priority;
+        var pb = b.priority == null ? def : b.priority;
+        if (pb !== pa) return pb - pa;
+      }
+      return 0; // 同分保持原顺序（依赖稳定排序）
+    });
     return indexed.map(function (x) { return { play: x.play, fromIndex: x.fromIndex, score: x.score }; });
   }
 
@@ -1053,7 +1168,7 @@
       SFV.sources.detail(src, rec.lastVodId).then(function (res) {
         if (myIntent !== playIntentSeq) return; // 已被更新的续播意图取代
         if (!res || !res.ok || !res.plays || !res.plays.length) { cb(false); return; }
-        var sorted = sortPlaysByQuality(res.plays);
+        var sorted = sortPlaysByQuality(res.plays, { sourceKey: 'cms:' + (src.id || '') });
         var target = sorted[0];
         var fromIndex = target.fromIndex;
         var v2 = {
@@ -1112,7 +1227,7 @@
           SFV.sources.detail(variant.sourceId, variant.vodId).then(function (dres) {
             if (myIntent !== playIntentSeq) return;
             if (!dres || !dres.ok || !dres.plays || !dres.plays.length) { next(); return; }
-            var sorted = sortPlaysByQuality(dres.plays);
+            var sorted = sortPlaysByQuality(dres.plays, { sourceKey: 'cms:' + (variant.sourceId || '') });
             var target = sorted[0];
             var fromIndex = target.fromIndex;
             var v2 = {
