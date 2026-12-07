@@ -72,9 +72,19 @@ function normalizeEntry(btih, raw) {
 }
 
 /**
+ * 残留条目归一（C1）：forget/deleteFiles=false 保留的文件不再跟索引条目走，
+ * 单独记一笔「保留占用」——仍计入缓存总量、可被 LRU 回收，但删除动作本身不立刻删。
+ */
+function normalizeResidual(btih, raw) {
+  if (!HEX40_RE.test(btih) || !isObj(raw)) return null;
+  const releasedAt = typeof raw.releasedAt === 'number' && Number.isFinite(raw.releasedAt) && raw.releasedAt >= 0
+    ? raw.releasedAt : 0;
+  return { btih, releasedAt };
+}
+
+/**
  * @param {object} opts
  *   - cacheDir: 缓存基目录，实际每任务目录为 <cacheDir>/stream/<btih>/
- *   - indexPath: 索引文件绝对路径（默认 <cacheDir>/../stream-index.json）
  *   - maxCacheBytes: LRU 上限（默认 10GiB，对齐 mediaLibrary.maxCacheSize）
  *   - now: 可注入时钟（测试用）
  *   - logger: 可选日志函数（不得回传 magnet/凭据）
@@ -91,6 +101,9 @@ function createStreamStore(opts) {
   const fsx = Object.assign({}, fs, o.fsImpl || {});
 
   let entries = Object.create(null);
+  // C1：forget(deleteFiles=false) 保留文件的「残留占用」账本（btih → releasedAt）。
+  // 单独于 entries 记账：计入总量、淘汰时优先回收，但不随删除动作立刻删用户保留的文件。
+  let residuals = Object.create(null);
   let loaded = false;
 
   const streamRoot = () => path.join(cacheDir, 'stream');
@@ -117,6 +130,16 @@ function createStreamStore(opts) {
     return out;
   }
 
+  /** 残留账本快照（只保留 btih + releasedAt，体积按目录实量）。 */
+  function residualSnapshot() {
+    const out = Object.create(null);
+    for (const k of Object.keys(residuals)) {
+      const r = residuals[k];
+      out[k] = { btih: r.btih, releasedAt: r.releasedAt };
+    }
+    return out;
+  }
+
   /**
    * 原子写：tmp + rename（同卷，Windows 用 MoveFileEx 替换语义）。
    * 失败抛出带 code='STREAM_STORE_IO' 的 Error，绝不留下半截索引。
@@ -128,7 +151,13 @@ function createStreamStore(opts) {
     const tmp = indexPath + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2);
     try {
       if (dirOk) {
-        fsx.writeFileSync(tmp, JSON.stringify({ version: INDEX_VERSION, updatedAt: clock(), entries: snapshot() }), 'utf8');
+        fsx.writeFileSync(tmp, JSON.stringify({
+          version: INDEX_VERSION,
+          updatedAt: clock(),
+          entries: snapshot(),
+          // C1：残留账本随索引一起持久化，重启后保留文件仍纳入缓存口径
+          residuals: residualSnapshot(),
+        }), 'utf8');
         fsx.renameSync(tmp, indexPath);
       } else {
         throw new Error('index dir unavailable');
@@ -142,6 +171,7 @@ function createStreamStore(opts) {
     }
   }
 
+  /** @returns {{entries:object, residuals:object}}；损坏返回 null。 */
   function parseIndex(text) {
     const data = JSON.parse(text);
     if (!isObj(data) || data.version !== INDEX_VERSION || !isObj(data.entries)) return null;
@@ -150,7 +180,15 @@ function createStreamStore(opts) {
       const e = normalizeEntry(k, data.entries[k]);
       if (e) out[k] = e;
     }
-    return out;
+    // C1：旧索引无 residuals 键时按空账本处理（向后兼容）
+    const res = Object.create(null);
+    if (isObj(data.residuals)) {
+      for (const k of Object.keys(data.residuals)) {
+        const r = normalizeResidual(k, data.residuals[k]);
+        if (r) res[k] = r;
+      }
+    }
+    return { entries: out, residuals: res };
   }
 
   /**
@@ -186,9 +224,12 @@ function createStreamStore(opts) {
     let parsed = null;
     if (raw) { try { parsed = parseIndex(raw); } catch (_) { parsed = null; } }
     if (parsed) {
-      entries = parsed;
+      entries = parsed.entries;
+      residuals = parsed.residuals;
     } else {
+      // 索引缺失/损坏：按盘重建只认领为普通条目，残留账本无从恢复，置空避免重复计数
       entries = rebuildFromDisk();
+      residuals = Object.create(null);
       try { persist(); } catch (e) { logger('index persist failed: ' + e.message); }
     }
     loaded = true;
@@ -237,6 +278,8 @@ function createStreamStore(opts) {
       // addedAt 首次写入时落时间戳；lastPlayedAt 默认沿用旧值
       if (!merged.addedAt) merged.addedAt = clock();
       entries[entry.btih] = merged;
+      // C1：同 btih 重新入索引后，旧残留记录作废，避免「残留 + 条目」重复计数
+      delete residuals[entry.btih];
       persist();
       api.evict();
       return merged;
@@ -286,6 +329,14 @@ function createStreamStore(opts) {
       const existed = !!entries[btih];
       if (delFiles && !api._rmTaskDir(btih)) return existed; // 保留条目，下轮 evict/delete 可重试
       delete entries[btih];
+      if (delFiles) {
+        delete residuals[btih]; // 连文件一起删，残留账也作废
+      } else if (existed) {
+        // C1：forget(deleteFiles=false) 保留的文件转入「残留占用」记账：
+        // 仍计入缓存总量、可由 evict 优先回收；但删除动作本身不立刻删用户想留的文件。
+        // 重复 forget（已无条目）保持既有残留记录，不刷新 releasedAt。
+        residuals[btih] = { btih, releasedAt: clock() };
+      }
       persist();
       return existed;
     },
@@ -299,6 +350,7 @@ function createStreamStore(opts) {
 
     /**
      * LRU 淘汰：按 (lastPlayedAt || addedAt) 升序删到总量 ≤ maxCacheBytes。
+     * C1：先回收「残留占用」（forget 保留文件，按 releasedAt 最旧优先），再淘汰普通条目；
      * locked 条目（在用）跳过；淘汰即删数据目录，**删目录失败保留条目与计数**。
      * @returns {string[]} 被淘汰的 btih 列表
      */
@@ -306,13 +358,28 @@ function createStreamStore(opts) {
       load();
       const total = api.stats().totalBytes;
       if (total <= api.maxCacheBytes) return [];
+      const evicted = [];
+      let current = total;
+      // 判定与 setMaxCacheBytes/stats 同源：一律读 api.maxCacheBytes（B3 review P2-1）
+
+      // C1：残留优先——无索引孤儿曾长期绕过 maxCacheBytes；仅在因新内容触发淘汰时回收，
+      // forget 当场不删，避免「刚保留就被删」。
+      const residualKeys = Object.keys(residuals)
+        .sort((a, b) => ((residuals[a].releasedAt || 0) - (residuals[b].releasedAt || 0))
+          || a.localeCompare(b));
+      for (const btih of residualKeys) {
+        if (current <= api.maxCacheBytes) break;
+        const size = sizeOfDir(storePathOf(btih));
+        if (!api._rmTaskDir(btih)) continue; // 删不掉就保留，不能虚减计数
+        delete residuals[btih];
+        evicted.push(btih);
+        current -= size;
+      }
+
       const victims = api.list()
         .filter((e) => !e.locked)
         .sort((a, b) => ((a.lastPlayedAt || a.addedAt || 0) - (b.lastPlayedAt || b.addedAt || 0))
           || a.btih.localeCompare(b.btih));
-      const evicted = [];
-      let current = total;
-      // 判定与 setMaxCacheBytes/stats 同源：一律读 api.maxCacheBytes（B3 review P2-1）
       for (const e of victims) {
         if (current <= api.maxCacheBytes) break;
         const size = sizeOfDir(storePathOf(e.btih));
@@ -329,7 +396,19 @@ function createStreamStore(opts) {
       load();
       let totalBytes = 0;
       for (const k of Object.keys(entries)) totalBytes += sizeOfDir(storePathOf(k));
-      return { count: Object.keys(entries).length, totalBytes, maxCacheBytes: api.maxCacheBytes };
+      // C1：残留目录同样计入总量；磁盘上已被外部清理的残留直接销账，不再虚占
+      let residualCount = 0;
+      for (const k of Object.keys(residuals)) {
+        if (!fsx.existsSync(storePathOf(k))) { delete residuals[k]; continue; }
+        residualCount += 1;
+        totalBytes += sizeOfDir(storePathOf(k));
+      }
+      return {
+        count: Object.keys(entries).length,
+        residualCount,
+        totalBytes,
+        maxCacheBytes: api.maxCacheBytes,
+      };
     },
 
     /**

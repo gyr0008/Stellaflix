@@ -142,6 +142,10 @@ const STREAM_ERR = Object.freeze({
 //     在慢速链路上的到达时间；超过即 STALLED，UI 提示改用完整下载。
 const STREAM_METADATA_TIMEOUT_MS = 60000;
 const STREAM_STALL_TIMEOUT_MS = 90000;
+// C1：add/元数据阶段预算下限 30s（对齐 B5 真机登记建议）。rqbit 的 POST /torrents
+// 会同步等待元数据解析，公网实测约 14~15s 已贴近旧客户端默认 15s 超时；把下限抬到
+// 30s 并随 addMagnet 显式下发，避免弱网下客户端先超时、IPC 空等或「差一点就成功」误判。
+const STREAM_ADD_METADATA_TIMEOUT_MS = 30000;
 const STREAM_METADATA_POLL_MS = 500;
 const STREAM_STALL_POLL_MS = 1000;
 
@@ -305,13 +309,17 @@ function getStreamRuntime(cfg) {
     // 内核会话/落盘同样收敛到 appData（B1 的 tmpdir 仅为无配置兜底）
     dataDir: sk.dataDir || path.join(rootDir, 'stream-kernel'),
   }));
+  const metadataTimeoutMs = streamNum(sk.metadataTimeoutMs, STREAM_METADATA_TIMEOUT_MS);
   _streamRt = {
     cfg: c,
     store,
     kernel,
     mode: streamRoute.normalizeMode(sk.mode),
     maxCacheBytes,
-    metadataTimeoutMs: streamNum(sk.metadataTimeoutMs, STREAM_METADATA_TIMEOUT_MS),
+    metadataTimeoutMs,
+    // C1：addMagnet 自身请求超时不低于「元数据等待预算」，且不低于 30s 下限，
+    // 避免客户端默认超时先于桥接层预算触发（见 STREAM_ADD_METADATA_TIMEOUT_MS）。
+    addMetadataTimeoutMs: Math.max(metadataTimeoutMs, STREAM_ADD_METADATA_TIMEOUT_MS),
     stallTimeoutMs: streamNum(sk.stallTimeoutMs, STREAM_STALL_TIMEOUT_MS),
     metadataPollMs: streamNum(sk.metadataPollMs, STREAM_METADATA_POLL_MS),
     stallPollMs: streamNum(sk.stallPollMs, STREAM_STALL_POLL_MS),
@@ -528,12 +536,12 @@ function initIpc(options) {
   });
   handle('stellaflix-video:mpv-overlay-destroy', async (playerId) => {
     try { const r = await mpvCtrl.destroyOverlay(playerId); return { ok: true, data: r }; }
-    catch (err) { return { ok: false, error: err.message }; }
+    catch (err) { return { ok: false, error: normalizeStreamError(err) }; }
   });
   // D1：overlay 窗口 bounds 跟随渲染层视频容器 rect（CSS px，主进程做 zoom/偏移换算）
   handle('stellaflix-video:mpv-overlay-set-bounds', async ({ id, rect }) => {
     try { return { ok: true, data: mpvCtrl.setOverlayRect(id, rect) }; }
-    catch (err) { return { ok: false, error: err.message }; }
+    catch (err) { return { ok: false, error: normalizeStreamError(err) }; }
   });
   // 事件派发：主进程 mpv event → 推送到渲染进程
   mpvCtrl.setEventBroadcast((playerId, event, payload) => {
@@ -627,7 +635,16 @@ function initIpc(options) {
       const client = rt.kernel.client;
       if (!client) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
       // rqbit 输出目录即 store 的任务目录：<cacheDir>/stream/<btih>/
-      const added = await client.addMagnet(String(magnet), { outputFolder: rt.store.storePath(btih) });
+      // C1：add/元数据阶段预算显式下发（≥30s 下限，配置可上浮；测试注入的 rt 可只给 metadataTimeoutMs）
+      const addBudgetMs = Math.max(
+        streamNum(rt.addMetadataTimeoutMs,
+          streamNum(rt.metadataTimeoutMs, STREAM_ADD_METADATA_TIMEOUT_MS)),
+        STREAM_ADD_METADATA_TIMEOUT_MS,
+      );
+      const added = await client.addMagnet(String(magnet), {
+        outputFolder: rt.store.storePath(btih),
+        timeoutMs: addBudgetMs,
+      });
       if (!added || !added.ok) return { ok: false, error: normalizeStreamError(added && added.error) };
       const taskId = String(added.data);
       const meta = await waitForStreamMetadata(client, taskId, rt);
@@ -952,6 +969,7 @@ module.exports = {
   STREAM_ERR,
   STREAM_METADATA_TIMEOUT_MS,
   STREAM_STALL_TIMEOUT_MS,
+  STREAM_ADD_METADATA_TIMEOUT_MS,
   normalizeStreamError,
   _setStreamRuntimeForTest,
   _clearStreamRuntimeForTest,

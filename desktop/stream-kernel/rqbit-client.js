@@ -36,7 +36,9 @@
 
 const http = require('http');
 
-const DEFAULT_TIMEOUT_MS = 15000;
+// C1：默认单请求超时抬到 30s，对齐 add/元数据阶段预算下限（B5 真机登记建议）。
+// 旧默认 15s 已贴近公网 magnet 元数据解析实测 14~15s，弱网下会先于桥接层预算超时。
+const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_BASE_URL = 'http://127.0.0.1:3030';
 
 /** 固定错误串（不含任何 URL / 凭据信息）。 */
@@ -87,7 +89,7 @@ function parseJsonBody(text) {
  * @param {string} cfg.baseUrl        rqbit HTTP API 基址，如 http://127.0.0.1:34521
  * @param {string} cfg.authUser       Basic Auth 用户名
  * @param {string} cfg.authPassword   Basic Auth 口令
- * @param {number} [cfg.timeoutMs]    单请求超时（默认 15000）
+ * @param {number} [cfg.timeoutMs]    单请求超时（默认 30000，可用单次 opts.timeoutMs 覆盖）
  * @param {Function} [cfg.transport]  测试注入的传输层
  */
 function createRqbitClient(cfg) {
@@ -106,9 +108,12 @@ function createRqbitClient(cfg) {
   const timeoutMs = Number.isFinite(Number(c.timeoutMs)) && Number(c.timeoutMs) > 0
     ? Number(c.timeoutMs) : DEFAULT_TIMEOUT_MS;
   const authorization = 'Basic ' + Buffer.from(authUser + ':' + authPassword).toString('base64');
-  const transport = typeof c.transport === 'function'
-    ? c.transport
-    : (opts) => httpTransport(opts, timeoutMs);
+  // 默认传输层：允许单次请求用 opts.timeoutMs 覆盖（addMagnet 弱网元数据解析用），
+  // 未显式给出时回落客户端级 timeoutMs。注入的 transport 自行处理该字段。
+  const defaultTransport = (opts) => httpTransport(opts,
+    Number.isFinite(Number(opts && opts.timeoutMs)) && Number(opts.timeoutMs) > 0
+      ? Number(opts.timeoutMs) : timeoutMs);
+  const transport = typeof c.transport === 'function' ? c.transport : defaultTransport;
 
   /** 底层请求：返回 {status, headers, body}；异常向上传到 classify。 */
   async function rawRequest(method, pathname, opts) {
@@ -122,6 +127,7 @@ function createRqbitClient(cfg) {
       path: pathWithQuery,
       headers,
       body: o.body === undefined ? null : o.body,
+      timeoutMs: o.timeoutMs,
     });
   }
 
@@ -171,8 +177,10 @@ function createRqbitClient(cfg) {
 
   /**
    * 添加磁力：body 为原始 magnet 文本；返回 torrent id。
+   * rqbit 会同步等待元数据解析，弱网下耗时可长达十余秒，故支持单次请求超时覆盖。
    * @param {string} magnet
-   * @param {{outputFolder?:string, overwrite?:boolean, initialPeers?:string[]}} [options]
+   * @param {{outputFolder?:string, overwrite?:boolean, initialPeers?:string[], timeoutMs?:number}} [options]
+   *   timeoutMs：本次 add 请求专用超时（缺省用客户端默认，应 ≥30s 的元数据预算下限）
    */
   async function addMagnet(magnet, options) {
     if (typeof magnet !== 'string' || !magnet.trim()) return { ok: false, error: ERR.MAGNET };
@@ -183,9 +191,11 @@ function createRqbitClient(cfg) {
     if (Array.isArray(o.initialPeers) && o.initialPeers.length) {
       query.initial_peers = o.initialPeers.map(String).join(',');
     }
-    const r = await requestJson('POST', '/torrents', {
-      body: magnet, contentType: 'text/plain', query,
-    });
+    const reqOpts = { body: magnet, contentType: 'text/plain', query };
+    if (Number.isFinite(Number(o.timeoutMs)) && Number(o.timeoutMs) > 0) {
+      reqOpts.timeoutMs = Number(o.timeoutMs);
+    }
+    const r = await requestJson('POST', '/torrents', reqOpts);
     if (!r.ok) return r;
     const id = r.data && typeof r.data === 'object' && r.data.id !== undefined && r.data.id !== null
       ? r.data.id : null;
@@ -372,4 +382,4 @@ function httpTransport(opts, timeoutMs) {
   });
 }
 
-module.exports = { createRqbitClient, buildPath, classifyError, ERR };
+module.exports = { createRqbitClient, buildPath, classifyError, ERR, DEFAULT_TIMEOUT_MS };

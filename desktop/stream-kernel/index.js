@@ -77,7 +77,9 @@ if (!verifyRqbitCandidate && process && process.type === 'browser') {
 
 const KERNEL_DEFAULTS = Object.freeze({
   authUser: 'stellaflix-stream',
-  timeoutMs: 15000,
+  // C1：客户端默认超时抬到 30s，与 rqbit-client DEFAULT_TIMEOUT_MS 及 add/元数据预算
+  // 下限对齐（B5 真机登记建议）；弱网元数据解析实测 14~15s 不再贴近默认值。
+  timeoutMs: 30000,
   readyTimeoutMs: 15000,
   watchdog: true,
   watchdogIntervalMs: 30000,

@@ -174,7 +174,8 @@ test('ipc-video：setOverlayRect 抛错 → {ok:false,error}', () => {
   });
   return handlers['stellaflix-video:mpv-overlay-set-bounds']({}, { id: 'x', rect: null }).then((r) => {
     assert.strictEqual(r.ok, false);
-    assert.strictEqual(r.error, 'rect 必须为有限数');
+    // C1：catch 分支统一走 normalizeStreamError——控制器原始中文/路径文本不外泄，只回固定码
+    assert.strictEqual(r.error, 'STREAM_INTERNAL');
   });
 });
 

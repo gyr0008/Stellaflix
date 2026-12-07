@@ -173,7 +173,11 @@ test('B2-ipc：add 成功——output_folder 指向 store 任务目录，索引�
   assert.strictEqual(r.data.taskId, 'task-1');
   assert.strictEqual(r.data.fileIndex, 0);
   assert.strictEqual(r.data.cached, false);
-  assert.deepStrictEqual(norm(s.rt.calls.addMagnet[0][1]), { outputFolder: '/fake/StellaMedia/cache/stream/' + BTIH });
+  // C1：add 请求显式携带 add/元数据阶段预算（夹具 metadataTimeoutMs=60s → 60s）
+  assert.deepStrictEqual(norm(s.rt.calls.addMagnet[0][1]), {
+    outputFolder: '/fake/StellaMedia/cache/stream/' + BTIH,
+    timeoutMs: 60000,
+  });
   const entry = s.rt.store.get(BTIH);
   assert.ok(entry, '索引应写入');
   assert.strictEqual(entry.name, '演示电影', '名称以 metadata 为准');
