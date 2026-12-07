@@ -240,6 +240,10 @@ function probeFast(input, opts) {
     o.probesize = opts.probesize || DEFAULT_FAST_PROBESIZE;
     o.analyzeduration = opts.analyzeduration || DEFAULT_FAST_ANALYZEDURATION;
   }
+  // B7：显式 ffprobePath 必须透传给 probe/probeRaw，否则调用方（probe-service）
+  // 解析出的安装态 / 暂存路径被丢弃，退回 _config.mpv.ffprobePath 或裸名
+  // 'ffprobe'——PATH 无该命令时 spawn ENOENT，被误报成 FFPROBE_NOT_FOUND。
+  if (opts.ffprobePath) o.ffprobePath = opts.ffprobePath;
   return probe(input, o);
 }
 

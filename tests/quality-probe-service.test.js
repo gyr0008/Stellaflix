@@ -614,3 +614,26 @@ test('A2：probeRaw 显式 ffprobePath 覆盖配置路径', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// B7 回归：probeFast 曾把 opts.ffprobePath 丢弃，导致 probe-service 解析出的
+// 安装态 / 暂存 ffprobe 路径不生效，PATH 无裸名 ffprobe 时 ENOENT 误报为
+// FFPROBE_NOT_FOUND。本例锁死「probeFast 透传显式路径」契约。
+test('B7：probeFast 透传 ffprobePath（服务解析路径不得被丢弃）', async () => {
+  const dir = mkTmpDir();
+  try {
+    const exe = mkFakeFfprobeExe(dir);
+    const spawn = makeSpawn(() => ({}));
+    const fp = loadFfprobeWithSpawn(spawn.fn);
+    // 配置指向另一个不存在的路径；显式注入必须优先，不得回落配置或裸名
+    fp.setConfig({ mpv: { ffprobePath: path.join(dir, 'missing', 'ffprobe.exe') } });
+    await fp.probeFast('https://cdn.example.com/fast-explicit.mp4', {
+      fast: true,
+      ffprobePath: exe,
+    });
+    assert.strictEqual(spawn.state.calls[0].exe, exe,
+      'probeFast 应把 opts.ffprobePath 透传给底层 spawn');
+    assert.ok(spawn.state.calls[0].args.includes('-probesize'), 'fast 参数仍应保留');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
