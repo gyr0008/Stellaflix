@@ -79,7 +79,11 @@ function inflightKey(input, opts) {
   // 探测参数不同则结果口径不同，必须分开去重，避免 fast/普通探测互相顶替
   const probesize = o.probesize || '-';
   const analyzeduration = o.analyzeduration || '-';
-  return String(input || '') + '|' + timeoutMs + '|' + probesize + '|' + analyzeduration;
+  // B7 返修：显式 ffprobePath 也必须进 key——暂存/安装态二进制探测的是同一 URL，
+  // 但结果可能来自不同可执行文件；probe-service 是唯一注入方（直调通常不传）。
+  const ffprobePath = o.ffprobePath || '-';
+  return String(input || '') + '|' + timeoutMs + '|' + probesize + '|'
+    + analyzeduration + '|' + ffprobePath;
 }
 
 function setConfig(cfg) {

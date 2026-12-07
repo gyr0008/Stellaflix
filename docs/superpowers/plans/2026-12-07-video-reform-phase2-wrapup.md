@@ -34,7 +34,7 @@
 ## 全局红线（同一期）
 
 - Git：只显式路径暂存本批文件；禁止 `-A/-u/.`、stash、reset、push；保留并发会话 WIP。
-- 测试：每批提交前跑 `node tests/run-all.js` 全量；新用例随批提交；基线随批次递增（当前 393/393，共享工作区口径）。
+- 测试：每批提交前跑 `node tests/run-all.js` 全量；新用例随批提交；基线随批次递增（当前 **396/396**，共享工作区口径，B7 验收时点 2026-12-07）。
 - 合规：不新增导航/搜索/站点入口；探测仅展示；BT 仅本机播放消费；凭据/URL/绝对路径不外泄。
 - Review：每批一次双子代理，P1/P2 必须返修闭环后才算完成。
 
@@ -42,10 +42,10 @@
 
 | Batch | 状态 | 提交 | 备注 |
 |---|---|---|---|
-| C1 | 待执行 | | |
-| A7 | 待执行 | | |
-| B6 | 已完成（含评审返修） | f42d973 + 返修提交 | 媒体资产投放配置/清单/文档/测试；全量 396/396 |
-| B7 | 已完成 | `a06c500` | 项 1 资产解析 PASS；项 2 主进程级最小起播 PASS（完整 Electron QA 通道环境 BLOCKED）；项 3 公网 swarm 数据面 BLOCKED；项 4 overlay 时序待真机；顺手修复 probeFast 路径透传 |
+| C1 | 已完成 | `edbb088` + `c6da88a` | 遗留小修：mpv-overlay-destroy catch 归一；stream-kernel add/元数据预算 ≥30s；forget 保留文件 |
+| A7 | 已完成 | `e093b60` | 源注册表优先级注入 detail-source 候选排序 |
+| B6 | 已完成（含评审返修） | `f42d973` + `10962d7` | 媒体资产投放配置/清单/文档/测试；全量 396/396 |
+| B7 | 已完成（含评审返修） | `a06c500` + `0bc329e` + 返修提交（见下） | 项 1 资产解析 PASS；项 2 主进程级最小起播 PASS（完整 Electron QA 通道环境 BLOCKED）；项 3 公网 swarm 数据面 BLOCKED；项 4 overlay 时序待真机；顺手修复 probeFast 路径透传与 inflight key |
 
 ## B7 验收记录（2026-12-07，资产就位起播验收）
 
@@ -60,7 +60,7 @@
 | 1 | 资产解析：`_up_/media` 与新 resourcesPath 候选命中真实 ffprobe/mpv；实跑探测；缺失固定码 | **PASS** | 暂存与「仅安装态」两种场景下 `video-config.resolveFfprobePath` / `mpv-controller.resolveMpvAssets` / `media-dist` 三处均命中真实二进制且 `missing=[]`；`ffprobe -version` 9.1 实测；本地样本与 http(s) 直链探测成功；缺失/篡改分别回 `FFPROBE_NOT_FOUND` / `MEDIA_ASSET_NOT_FOUND` / `MEDIA_CHECKSUM_MISMATCH` |
 | 2 | 起播链路：kernel start→add→streamUrl→首帧 | **PASS**（退化为「主进程级最小起播」；完整 Electron QA 通道环境 BLOCKED） | `createStreamKernel` 真实拉起 rqbit（本地 swarm），`addMagnet` 9~15ms 拿到 metadata，Range `bytes=0-4095` 返回 206/4096B，`mpv.exe` 经 IPC 实测首帧 320×180、时长 12.008s，seek 6s 落到 6.407s |
 | 3 | 公网 swarm 复测 | **BLOCKED**（数据面；metadata 面部分恢复） | UDP DHT `dht.transmissionbt.com:6881` timeout；公网 magnet `addMagnet` 17.308s 取得 metadata（files=1），但 `seen/liveTcp=0`，Range 请求超时未返回 |
-| 4 | overlay 销毁时序 / seek / 连播 | **待真机清单**（本环境无法完整签字） | 真机 Electron QA 通道未跑通（见项 2）；mpv 层 seek 已抽测通过，±60s 与连播依赖完整 Electron 会话与渲染层代次 |
+| 4 | overlay 销毁时序 / seek / 连播 | **BLOCKED（环境）→待真机清单**（本环境无法完整签字） | 真机 Electron QA 通道未跑通（见项 2）；mpv 层 seek 已抽测通过，±60s 与连播依赖完整 Electron 会话与渲染层代次 |
 
 ### 项 1 资产解析（PASS）
 
@@ -84,10 +84,11 @@
 
 - 对象：Ubuntu 24.04.5.1 官方 magnet（btih `43519d14…49fa`，单文件 6.25GB，https tracker）。
 - `addMagnet` 放宽至 45s 后 **ok=true，17.308s**（C1 把 add/元数据预算抬到 ≥30s 后不再贴近默认超时），metadata `files=1`——tracker HTTPS 元数据面可用。
-- 但随后 `stats` 为 `initializing`、`peers.seen=0/liveTcp=0`；对 stream 端点发 `Range: bytes=0-4095` 25s 超时未返回。UDP DHT `dht.transmissionbt.com:6881` 发送后 8s timeout。
+- 但随后 `stats` 为 `initializing`、`progressBytes=2889875456`（约 2.69 GiB / 总量 ~46%，`finished=false`）、`peers.seen=0/liveTcp=0`；对 stream 端点发 `Range: bytes=0-4095` 25s 超时未返回。UDP DHT `dht.transmissionbt.com:6881` 发送后 8s timeout。
+- 口径说明：`progressBytes≈46%` 与 `seen=0/liveTcp=0` 并存，系 rqbit 统计/预分配口径（该 torrent 在环境里可能命中过历史下载目录或稀疏预分配），**不能作为数据面可取流的证据**；判定依据以「实际能否取到字节」为准——Range 请求超时、无活跃 peer，故仍判 BLOCKED。后续复测若出现真实 peer 与 Range 206 再升级结论。
 - 结论：与 B5 一致——**元数据面部分恢复、数据面仍受环境出口限制**，判据 1–3 无法稳定签字，维持 BLOCKED；未伪造数据。
 
-### 项 4 overlay 销毁时序 / seek / 连播（待真机清单）
+### 项 4 overlay 销毁时序 / seek / 连播（BLOCKED（环境）→待真机清单）
 
 - overlay 销毁时序依赖 Electron `BrowserWindow` + `--wid` 嵌入与 `mpv-controller._teardownOverlay/destroyPlayer/destroyOverlay` 的真实窗口生命周期；真机 QA 通道本环境未跑通，无法抽样 → 登记待真机。
 - seek：mpv 层已对本地流抽测（6s 定位到 6.407s，PASS）；§5.2 的 ±60s 判据需要长内容（如 6.25GB 公网样本），数据面 blocked，一并待真机/固定网络复测。
@@ -95,8 +96,9 @@
 
 ### 验证与后续
 
-- 定向验证：`node --test tests/quality-probe-service.test.js` **21/21 通过**（含本批新增 1 例）。
+- 定向验证：`node --test tests/quality-probe-service.test.js` **22/22 通过**（含 B7 新增 2 例：probeFast 路径透传、inflight key 纳入 ffprobePath）。
 - 全量 `node tests/run-all.js`：**通过 396 / 总 396，全部通过**（共享工作区口径；本批新增用例已计入，较开工基线净变化来自并发会话用例）。
+- 评审返修（无 P1）：项 3 补记 `progressBytes` 与统计口径说明；进度表补登 C1/A7/B6/B7 提交号并把红线基线更新为 396/396；项 4 用词统一为「BLOCKED（环境）→待真机清单」；代码侧把 `ffprobePath` 纳入 inflight 去重 key 并补 1 例回归（22/22）。
 - 待真机清单：① 完整 Electron QA 通道（overlay 嵌入/销毁时序、连播代次）；② 固定网络下的公网 swarm Range 矩阵与 ±60s seek；③ 安装态真机确认 `resources/media` 解析（本批以伪装 + 隔离副本等价验证）。
 
 ## 已知 defer / 遗留（B6 登记）

@@ -637,3 +637,28 @@ test('B7：probeFast 透传 ffprobePath（服务解析路径不得被丢弃）',
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// B7 返修：inflight 去重 key 未含 ffprobePath，同一 URL 的两次探测若使用不同
+// 可执行文件（暂存/安装态）会被错误合并。锁死「路径不同不去重」契约。
+test('B7：inflight key 纳入 ffprobePath（不同二进制不共享去重）', async () => {
+  const dir = mkTmpDir();
+  try {
+    const sub = path.join(dir, 'b');
+    fs.mkdirSync(sub, { recursive: true });
+    const exeA = mkFakeFfprobeExe(dir);      // <dir>/ffprobe.exe
+    const exeB = mkFakeFfprobeExe(sub);      // <dir>/b/ffprobe.exe
+    const spawn = makeSpawn(() => ({}));
+    const fp = loadFfprobeWithSpawn(spawn.fn);
+    const input = 'https://cdn.example.com/same.mp4';
+    const [r1, r2] = await Promise.all([
+      fp.probe(input, { ffprobePath: exeA }),
+      fp.probe(input, { ffprobePath: exeB }),
+    ]);
+    assert.ok(r1 && r1.format && r2 && r2.format, '两次探测均应成功');
+    const calls = spawn.state.calls.filter((c) => c.input === input);
+    assert.strictEqual(calls.length, 2, '不同 ffprobePath 不应共享 inflight 去重');
+    assert.deepStrictEqual(calls.map((c) => c.exe).sort(), [exeA, exeB].sort());
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
