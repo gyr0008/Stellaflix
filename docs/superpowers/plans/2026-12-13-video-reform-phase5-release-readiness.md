@@ -21,7 +21,7 @@
 |---|---|---|
 | R0 | 推送本地 main → origin/main（调度侧执行；须主人明确授权后运行；完成后核对 `git rev-list --count origin/main..HEAD` = 0） | ✅ 完成 |
 | R1 | 安装包重建与资产核验：`npx electron-builder --win`（直接调用以跳过 `bundle:check`，事后补跑门禁）→ 包内 `resources/resources/{rqbit,media,licenses}` 存在性与哈希逐一核对 → 隔离目录实跑包内二进制 `--version`（ffprobe/mpv/ffmpeg）→ 实测体积（Setup.exe / win-unpacked / 较 0.1.2 增量）→ **保留 Setup.exe 并登记 SHA256** 供主人真机验证使用，其余中间产物核对后清理；结果写入本文档 | ✅ |
-| R2 | 真机验证清单（纯文档批，不写实现）：逐条覆盖 ① 完整 Electron QA（overlay 嵌入/销毁时序、连播代次）② 固定网络公网 swarm Range 矩阵与 ±60s seek ③ GUI 安装向导 + SmartScreen + 杀软实扫 ④ `/D=` 静默定制目录；每条给出命令/操作、判据、取证方式、结论升级条件 | ✅ |
+| R2 | 真机验证清单（纯文档批，不写实现）：逐条覆盖 ① 完整 Electron QA（overlay 嵌入/销毁时序、连播代次）② 固定网络公网 swarm Range 矩阵与 ±60s seek ③ GUI 安装向导 + SmartScreen + 杀软实扫 ④ `/D=` 静默定制目录 ⑤ 安装态 resources/media 解析核对 ⑥ 随包许可/NOTICE 查看入口；每条给出命令/操作、判据、取证方式、结论升级条件 | ✅ |
 
 （如 R1 实测体积超出发版预算，另立 R3 登记裁剪候选方案；本计划不实施裁剪。）
 
@@ -39,7 +39,7 @@
 |---|---|---|---|
 | R0 | ✅ 完成 | 无文件改动（仅推送） | `git push origin main`：`3e8ab3d..261e6b9`，exit=0；fetch 复核 `origin/main..HEAD` = 0、`origin/main` = `261e6b9`。131 个提交已备份到远端 |
 | R1 | ✅ 完成 | `75c15fa` + `fe8da6a` | Setup.exe 232,486,183 B，SHA256 `8224B8AA…79246`；包内资产哈希全 PASS；隔离实跑三 exe 版本正确；测试 397/397（执行时刻口径）；双子 reviewer 无 P1/P2 |
-| R2 | ✅ 完成 | `07b9f0a`（本行登记提交另计） | 「R2 真机验证清单」6 条（R2-1～R2-6）；测试 398/398（执行时刻口径）；双子 reviewer 待做 |
+| R2 | ✅ 文档完成（真机验证待执行） | `07b9f0a` + `78255f4`（返修见下） | 「R2 真机验证清单」6 条（R2-1～R2-6）；测试 398/398（执行时刻口径）；双子 reviewer P1×2/P2×2 已返修闭环 |
 
 ## R1 交付记录（2026-12-13）
 
@@ -78,8 +78,8 @@
 
 - 目的：补齐 B7 项 4 的完整 Electron 会话缺口——overlay 真实嵌入/销毁时序（退出、切源、异常路径）与连播代次守卫。
 - 前置：
-  - 隔离 userData 通道（与 `scripts/electron-real-app-forensics-v4.js` 同款）：复制真实曲库 `C:\Users\Administrator\AppData\Roaming\Stellaflix\library.db` 到独立目录；设置 `STELLAFLIX_STARTUP_QA_USER_DATA=<绝对路径>`（main.js:177 要求绝对路径且 `STELLAFLIX_STARTUP_QA_HIDDEN=1` 才生效）、`STELLAFLIX_USER_DATA=<同一目录>`。
-  - **可见性修正**：v4 脚本固定 `STELLAFLIX_STARTUP_QA_HIDDEN=1`（主窗口 opacity=0）。overlay 视觉核查必须用可见实例——复制脚本后改 `HIDDEN=0`（或不设）并保留隔离 userData；仅在仍撞单实例锁时追加 `STELLAFLIX_NO_SINGLE_INSTANCE=1`（main.js:7172 的崩溃诊断旁路，只绕锁不改行为）。
+  - 隔离 userData 通道（与 `scripts/electron-real-app-forensics-v4.js` 同款）：复制真实曲库 `C:\Users\Administrator\AppData\Roaming\Stellaflix\library.db` 到独立目录；设置 `STELLAFLIX_STARTUP_QA_USER_DATA=<绝对路径>`，并**保留** `STELLAFLIX_STARTUP_QA_HIDDEN=1`（main.js:175-179：仅当 HIDDEN==='1' 且该值为绝对路径时才采用隔离目录——隐藏与隔离在此耦合，缺一则回落真实 `%APPDATA%\Stellaflix`，隔离失效）。**不设** `STELLAFLIX_USER_DATA`：main.js:183-188 在未注入时会自动把隔离后的 STABLE_USER_DATA_PATH 写入该变量，手动设置只会制造数据根口径混乱。
+  - **可见性修正**：v4 脚本固定 HIDDEN=1 使主窗口创建即 opacity=0（main.js:6790）。overlay 视觉核查需可见实例——**保持 HIDDEN=1 不变**，改在 QA 脚本中 `BrowserWindow.getAllWindows().forEach(w => w.setOpacity(1))` 强制不透明；仅在仍撞单实例锁时追加 `STELLAFLIX_NO_SINGLE_INSTANCE=1`（以该 env 变量为准的崩溃诊断旁路，只绕锁不改行为；行号随并发 WIP 漂移——HEAD 为 7155、当前脏工作区为 7172，故此处按符号引用）。
   - BT 内核已开启：见 R2-2 前置（mode=on/gray）。样本：一个可播 magnet（或安装态已有缓存任务）、一个多集连播样本、一个异常样本（无效 magnet / 断网）。
 - 步骤与人工 GUI 交互（下列动作不可由脚本替代，必须人工点击/观察）：
   1. 进入顶部导航「汇联」（`public/video/nav.js:21`）→ 粘贴 magnet →「加入下载」→ 等元数据 → 点播放。
@@ -90,7 +90,7 @@
   6. 连播：player-controller 模式置「连播」（`player.js:72-118`，MODE_ORDER/MODE_LABEL/自动下一集），seek 至片尾触发下一集。
 - 观测命令（DevTools 可用时，经 preload 白名单）：`await window.stellaflixVideo.player.list()`（preload-video.js `CHANNELS.mpvList`）、`await window.stellaflixVideo.player.assetInfo()`；任务行 pct/state（`huilian-page.js:190`）。
 - 判据（逐条可判）：
-  - 起播：出现恰好 1 个 overlay 原生窗覆盖舞台矩形；`player.list()` 长度 1 且 `overlayId` 非空。
+  - 起播：出现恰好 1 个 overlay 原生窗覆盖舞台矩形；`player.list()` 恰好 1 项且含 `id`/`pid`/`url`（`mpv-controller.js:567-571 listPlayers()` 只返回 `{id,pid,url,title,startedAt}`，**无 overlayId**；overlay 存在性以建窗响应 `desktop/ipc-video.js:529` 返回的 overlayId/hwnd 与实际画面为准）。
   - 退出/切源/异常：动作完成后 `player.list()` 为空、无残留 always-on-top 窗；切源时旧 overlay 先回收再建新；异常时错误条可见且无幽灵 overlay。
   - 连播：当前集播完自动起下一集，旧 overlay 回收、新 overlay 建立，无双重画面；切换路由后再回调不画进新页（`mountGen`/`gen` 守卫）。
 - 取证方式：每步截图（overlay 出现/消失时刻）、DevTools console 输出、`<QA userData>\startup-error.log` 与 `startup-state.json`（main.js:2350）、任务行 pct 录屏。
@@ -103,16 +103,16 @@
   - 记录出口 IP、运营商、VPN/代理开关。
   - UDP/DHT 连通性探测（示例，需管理员 PowerShell）：
     ```powershell
-    $u=New-Object System.Sockets.UdpClient; $u.Client.ReceiveTimeout=3000
+    $u=New-Object System.Net.Sockets.UdpClient; $u.Client.ReceiveTimeout=3000
     $msg=[Text.Encoding]::ASCII.GetBytes('d1:ad2:id20:abcdefghij0123456789e1:q9:find_node1:t2:aa1:y1:qe')
     $u.Send($msg,$msg.Length,'dht.transmissionbt.com',6881) | Out-Null
     $ep=New-Object Net.IPEndPoint([Net.IPAddress]::Any,0); $r=$u.Receive([ref]$ep); 'DHT_OK'
     ```
     收到响应＝DHT 可用；超时≠阻断（可能无响应），**最终判据以 rqbit stats 的 `peers.liveTcp/liveUtp > 0` 为准**（B7 口径）。
-  - BT peer TCP 出口：对样本 magnet 的 tracker 做 `Test-NetConnection`（TCP）；同样以实际 peer 连接数为准。
+  - BT peer TCP 出口：用 rqbit `GET /torrents/{id}/stats/v1`（或 tracker/scrape）取到实际 peer 的 `IP:port` 后，`Test-NetConnection -ComputerName <peer-ip> -Port <peer-port> -InformationLevel Detailed`（IPv4，替换为实测值）；同样以实际 peer 连接数为准。
 - 前置（应用内开启 BT，源码实证二选一）：
   - 界面路径：顶部导航「汇联」（`public/video/nav.js:21`）→ 输入行右侧「流式设置」按钮（`public/video/huilian-page.js:451`，id `huilian-stream-settings`）→ 弹窗（`public/video/stream-kernel-settings.js:85` 标题「流式内核设置（rqbit）」）内核模式下拉（同文件 :24-28）选「开启（默认流式，失败回落 qBt）」→「保存」。
-  - 离线兜底：编辑 `%APPDATA%\Stellaflix\stream-kernel-settings.json` 为 `{"version":1,"overrides":{"mode":"on"}}` 后重启（`desktop/stream-kernel/settings-store.js:26/93`）。缺省 `off`，未改则内核不生效。
+  - 离线兜底：编辑 `%APPDATA%\Stellaflix\stream-kernel-settings.json` 为 `{"version":1,"overrides":{"mode":"on"}}` 后重启（`desktop/stream-kernel/settings-store.js:26` 文件名、`:40` MODES 枚举、`:52` mode 白名单校验、`:70` 落盘路径、`:93` 原子写）。缺省 `off`，未改则内核不生效。
 - 步骤 A（应用内行为）：加入 magnet → 等元数据（≤60s）→ 播放 → 轮询 `window.stellaflixVideo.stream.list()`（preload-video.js:129，返回 progress/peers/dlRate/state）→ 播放中做 **+60s 与 −60s seek 各一次** → 继续至结束或删除任务。
 - 步骤 B（协议级 Range 矩阵，独立 rqbit，使用随包二进制 `<install>\resources\resources\rqbit\rqbit.exe` 或 `_up_\resources\rqbit\rqbit.exe`）：
   - 以已知 Basic Auth 启动（env `RQBIT_HTTP_BASIC_AUTH_USERPASS=user:pass`，与 `desktop/stream-kernel/index.js:512` 同口径；**需在真机上确认入口/鉴权方式**），`POST /torrents`（body=magnet）取得 id。
@@ -137,7 +137,7 @@
   4. 欢迎页（显示默认位置）→ 目录页（安装器自定义目录页 `installer.nsh:875`，是否出现以真机为准）→ 可修改安装位置 → 安装进度 → 完成页。
   5. 完成页分别以勾选/取消「运行 Stellaflix」各跑一次；用开始菜单/桌面快捷方式（package.json `createDesktopShortcut/createStartMenuShortcut:true`）启动。
 - 判据：五步均可完成、无安装报错；安装根含主程序、`resources\`、`Uninstall Stellaflix.exe`；「应用和功能」出现 Stellaflix 0.1.4；完成页启动后主窗口正常显示。
-- 杀软实扫：Windows Security → 病毒和威胁防护 → 自定义扫描 → 分别选 `dist\Stellaflix-0.1.4-Setup.exe` 与安装目录；或 `MpCmdRun.exe -Scan -ScanType 3 -File <path>`；读取结果（无威胁/检出列表）；第三方杀软同理手动扫描并导出报告。
+- 杀软实扫：Windows Security → 病毒和威胁防护 → 自定义扫描 → 分别选 `dist\Stellaflix-0.1.4-Setup.exe` 与安装目录；或 `"${env:ProgramFiles}\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File <path>`；读取结果（无威胁/检出列表）；第三方杀软同理手动扫描并导出报告。
 - 取证方式：每步截图（SmartScreen 弹框与「仍要运行」两帧必录）、安装目录文件清单、杀软报告 / `Get-MpThreatDetection` 输出、卸载注册表项截图。
 - 结论升级条件：SmartScreen 无法绕过或安装被拦截 → 发版阻塞项，评估代码签名；杀软检出 → 隔离样本并复核 SHA256 是否等于 R1 登记值（防误报/篡改），确认篡改则回到 R1 核验链重新打包。
 
@@ -146,16 +146,13 @@
 - 目的：验证静默安装可被指定到任意目标目录（E2/a442357 遗留）。
 - 前置：目标盘存在且非 C 盘（本机存在 D–Z 时安装器拦截 C 盘非专属目标，installer.nsh:760-770）；目标目录为空或不存在；关闭占用。
 - 命令：`dist\Stellaflix-0.1.4-Setup.exe /S /D=D:\test-install\Stellaflix`（或 `/D=D:\test-install`；归一化规则 installer.nsh:389-419 会在未以 `\Stellaflix` 结尾时补名，期望落点 `D:\test-install\Stellaflix`）。
-- 判据：ExitCode=0；内容完整落入目标目录——`Stellaflix.exe`、`resources\app\`、`resources\resources\{rqbit,media,licenses}\`、标记文件 `.stellaflix-install-root`（installer.nsh:46/83）；默认盘根无新增 Stellaflix 目录；注册表两项 InstallLocation 均指向目标：
-  - `HKCU\Software\3fe50050-aec3-5550-91dd-252c296ae3aa`
-  - `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\3fe50050-aec3-5550-91dd-252c296ae3aa`
-  （GUID 由 appId `com.stellaflix.desktop` 经 app-builder `UUID.v5` 推出，E2 实测同名键。）
+- 判据：ExitCode=0；内容完整落入目标目录——`Stellaflix.exe`、`resources\app\`、`resources\resources\{rqbit,media,licenses}\`、标记文件 `.stellaflix-install-root`（installer.nsh:46/83）；默认盘根无新增 Stellaflix 目录；注册表 `HKCU\Software\3fe50050-aec3-5550-91dd-252c296ae3aa\InstallLocation` 恰为目标目录。全仓唯一写入点是 app-builder-lib 模板 include `node_modules/app-builder-lib/templates/nsis/include/installer.nsh:104` 的 `WriteRegStr ... "${INSTALL_REGISTRY_KEY}" InstallLocation "$INSTDIR"`；`build/installer.nsh` 对两处键只有 ReadRegStr，**Uninstall 键从不写 InstallLocation**（四期 E2 实测为空），故不作判据。GUID 由 appId `com.stellaflix.desktop` 经 app-builder `UUID.v5` 推出，E2 实测同名键。
 - 取证方式：安装前后目录 diff、注册表查询截图、marker 文件内容、`/S` 退出码。
 - 结论升级条件：若内容未落入目标而落默认盘 → 按 a442357 承接建议，在 installer.nsh `StellaflixUsePreferredInstallDir` 增加「解析失败且 `$INSTDIR` 非模板默认落点即保留」守卫（当前解析失败分支无条件走注册地/首选盘，installer.nsh:247-253）；**该改动必须在真机复验通过后**才可合入，禁止凭沙箱结论改动（a442357 判定本沙箱剥离 `/D=` 参数）。
 
 ### R2-5 附加 A：安装态 resources/media 解析确认
 
-- 目的：确认安装后 ffprobe/mpv 命中 `<resourcesPath>\resources\media`（`desktop/video-config.js:51-55 packagedMediaDir` 与 ffprobeCandidates 安装态候选；`desktop/mpv-controller.js:510 resolveMpvAssets`）。
+- 目的：确认安装后 ffprobe/mpv 命中 `<resourcesPath>\resources\media`（`desktop/video-config.js:51-55 packagedMediaDir` 与 `:213-223 ffprobeCandidates` 安装态候选；`desktop/mpv-controller.js:510 resolveMpvAssets`）。
 - 前置：R2-3 或 R2-4 任一成功安装；备好 R1 登记的哈希口径（media-dist 基准）。
 - 步骤：
   1. 文件判据：`<install>\resources\resources\media\{ffmpeg.exe,ffprobe.exe,mpv.exe,d3dcompiler_43.dll}` 存在，大小/SHA256 与 R1 交付记录一致。
@@ -177,5 +174,17 @@
 ### R2 执行记录
 
 - 本批为纯文档批：仅修改本计划文档；未新增用例、未改实现。
-- 测试口径：提交前 `node tests/run-all.js` = **398/398 全部通过**（共享脏工作区、执行时刻口径；较 R1 的 397 多 1，系并发会话新增用例，非本批改动）。
+- 测试口径：提交前 `node tests/run-all.js` = **398/398 全部通过**（共享脏工作区、执行时刻口径；较 R1 的 397 多 1，系并发会话新增用例，非本批改动）；返修复跑同口径 **398/398**。
 - 未执行（转入真机）：R2-1～R2-6 全部条目。本环境不可得项均未伪造结论。
+- 返修（双子 reviewer）：本轮 P1×2 / P2×2 与 P3×6 已逐条修正，详见「R2 评审登记」。
+
+### R2 评审登记（双子代理，2026-12-13）
+
+- 正确性与回归 reviewer：提出 **P1×2 + P2×2**，已全部返修闭环；范围与安全 reviewer 无 P1/P2（见下）。
+  1. **P1-1（R2-1 隔离语义相反）**：隔离 userData 仅在 `STELLAFLIX_STARTUP_QA_HIDDEN=1` 时生效（main.js:175-179），原先「改 HIDDEN=0」会回落真实数据根。已改为保留 HIDDEN=1、在 QA 脚本内 `BrowserWindow.getAllWindows().forEach(w => w.setOpacity(1))` 恢复可见，删除设 `STELLAFLIX_USER_DATA` 的要求并写明 main.js:183-188 的自动注入语义。
+  2. **P1-2（R2-4 注册表判据不可满足）**：全仓唯一 InstallLocation 写入点为 app-builder-lib 模板 include `installer.nsh:104`；Uninstall 键从不写该值（四期 E2 实测为空）。已改为只判 `HKCU\Software\3fe50050-aec3-5550-91dd-252c296ae3aa\InstallLocation`，marker 与内容落盘判据保留。
+  3. **P2-1（R2-1 字段不存在）**：`listPlayers()` 仅返回 `{id,pid,url,title,startedAt}`（mpv-controller.js:567-571），无 overlayId。已删除该断言，改以建窗响应（ipc-video.js:529 的 overlayId/hwnd）与实际画面判 overlay 存在性。
+  4. **P2-2（R2-2 类型名错误）**：`New-Object System.Sockets.UdpClient` → `System.Net.Sockets.UdpClient`。
+- 范围与安全 reviewer：**无 P1/P2**；两条 P3 登记——① 区间 `a624633..HEAD` 含并发 Folia 提交 `24e34d4`，自动门禁须**逐提交**核对，勿把整段当作本批改动；② 测试计数为执行时刻口径，共享脏工作区继续漂移，不作永久基线。
+- P3 处置清单：① R2-3 MpCmdRun 改全路径 `"${env:ProgramFiles}\Windows Defender\MpCmdRun.exe"`；② Batch 序列表 R2 行补齐 ⑤安装态 media 核对、⑥随包许可查看；③ R2-1 的单实例旁路引用改符号化（`STELLAFLIX_NO_SINGLE_INSTANCE`，HEAD 7155 / 脏工作区 7172）；④ settings-store.js 引用收紧到 `:26/:40/:52/:70/:93`、video-config.js ffprobeCandidates 标注 `:213-223`；⑤ R2-2 给出针对实际 peer `IP:port` 的 `Test-NetConnection` 命令模板；⑥ 进度表 R2 行状态改「✅ 文档完成（真机验证待执行）」。
+- 验证对象不变：仍为 R1 保留的 Setup.exe（SHA256 `8224B8AA…79246`）；R2-1～R2-6 真机条目仍待执行，本批不涉及真机结论。
