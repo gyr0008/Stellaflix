@@ -25,6 +25,7 @@ import FloatingPlayerControls, { type SlotContextFromApp, type TrackNavigation }
 import { DEFAULT_THEME } from '@/services/baseThemes';
 import { findLatestActiveLineIndex } from '@/utils/appPlaybackHelpers';
 import { useLatticeSettingsStore } from '@/stores/useLatticeSettingsStore';
+import { useThemeSettingsStore } from '@/stores/useThemeSettingsStore';
 import { usePlayerChromeSettingsStore } from '@/stores/usePlayerChromeSettingsStore';
 import { usePlaybackStore } from '@/stores/usePlaybackStore';
 import { resolvePlaybackNeighbors } from '@/utils/playbackNeighbors';
@@ -54,7 +55,7 @@ export default function LocalPlayer() {
     const { t } = useTranslation();
     // vendor 嵌入面自己的文案命名空间（空态 / 未连接 / 无歌词 / 恢复页等）。
     const { t: lt } = useTranslation(LOCAL_PLAYER_I18N_NAMESPACE);
-    // 「视觉效果」设置抽屉：入口是官方工具盘的「视觉效果」行 / 槽位「歌词样式」（B11 起自研工具行已删）。
+    // 「视觉效果」设置抽屉：入口是官方快捷排的「设置」齿轮与浮动条槽位「歌词样式」（B12 起自研工具行已删）。
     const [showVisualSettings, setShowVisualSettings] = useState(false);
     /*
      * 墙面两态视图（B11：官方海报墙 + 官方歌词/可视化主视觉）：
@@ -132,6 +133,9 @@ export default function LocalPlayer() {
     const visualPrefs = useMemo(readLocalVisualPreferences, []);
     const latticePrefs = useMemo(readLocalLatticePreferences, []);
     const isDaylight = visualPrefs.daylight === true;
+    // B12：staticMode 接官方主题设置（设置 → 图形 → 静态模式），与上游 App 把
+    // visualizerRendererModel（内含 theme.staticMode）同时喂给渲染器与歌词源的做法一致。
+    const staticMode = useThemeSettingsStore(state => state.staticMode);
     const effectiveVignette = latticePrefs.vignette ?? vignette;
     const effectiveLightsOn = latticePrefs.lightsOn ?? lightsOn;
     const effectivePosterTintEnabled = latticePrefs.posterTintEnabled ?? posterTintEnabled;
@@ -331,8 +335,8 @@ export default function LocalPlayer() {
         showHarmonySubtitle: false,
         harmonySubtitleBackground: false,
         paused: !(state?.playing ?? false),
-        staticMode: true,
-    }), [currentTime, lyricLineIndex, lyrics, state]);
+        staticMode,
+    }), [currentTime, lyricLineIndex, lyrics, state, staticMode]);
 
     const neighbors = useMemo(() => resolvePlaybackNeighbors({
         playQueue: queue,
@@ -403,6 +407,9 @@ export default function LocalPlayer() {
                 <section
                     className={`lattice-root lattice-queue-root ${isDaylight ? 'is-daylight' : ''} ${effectiveVignette ? 'has-vignette' : ''} ${effectiveLightsOn ? '' : 'is-lights-out'} ${effectivePosterTintEnabled ? 'has-poster-tint' : ''} ${posterTintUseCustomColor ? 'uses-custom-poster-tint' : ''} ${effectiveBadgeCurrentOnly ? 'has-badge-current-only' : ''} ${wallView === 'lyrics' ? 'is-lyrics-view' : ''}`}
                     data-testid="local-poster-wall"
+                    /* B12.1：lyricSource.staticMode 的 QA 镜像（与 LocalVisualStage 的
+                       data-static-mode 对照，核对 store 值同时喂到渲染器与歌词源）。 */
+                    data-lyric-static-mode={staticMode ? 'on' : 'off'}
                     style={{
                         '--lattice-poster-tint-color': posterTintColor,
                         '--lattice-poster-tint-intensity': posterTintIntensity,
@@ -443,6 +450,14 @@ export default function LocalPlayer() {
                             <WallBackButton label={t('home.latticeBack')} onBack={() => setWallView('poster')} />
                         </div>
                     )}
+                    {/*
+                      B12 可达性：歌词态的舞台是 aria-hidden=true（画布里的歌词读屏器拿不到），
+                      对齐上游 LatticeLyrics 的做法，补一层官方 sr-only 文本给出当前行全文。
+                      海报墙态不补——展开海报卡时官方 LatticePoster 自己就有这层。
+                    */}
+                    {wallView === 'lyrics' && (
+                        <span className="sr-only" data-testid="local-lyric-line">{lyrics?.lines[lyricLineIndex]?.fullText ?? ''}</span>
+                    )}
                     {/* 歌词拿不到时的本地降级文案：只声明「无歌词」，不伪造空源行。 */}
                     {lyricsUnavailable && wallView === 'poster' && (
                         <div className="local-no-lyrics" role="status" data-testid="local-no-lyrics">
@@ -462,15 +477,12 @@ export default function LocalPlayer() {
             </div>
 
             {/*
-              官方墙面工具面板（右下角）：音量/叠色/灯光/帮助是官方行；
-              「视觉效果 / 歌词播放」两行由官方 WallToolsRow 渲染，动作来自宿主桥。
+              官方墙面工具面板（右下角）：快捷排 / 音量 / 叠色 / 灯光 / 帮助都是官方行。
+              B12 起不再有自研的「视觉效果 / 歌词播放」两行——官方等价入口见 LocalWallTools 注释。
             */}
             <LocalWallTools
                 host={wallToolsHost}
                 isDaylight={isDaylight}
-                view={wallView}
-                onToggleLyricsView={toggleWallView}
-                onOpenSettings={() => setShowVisualSettings(true)}
             />
 
             <PlaylistSwitcher

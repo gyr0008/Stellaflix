@@ -61,13 +61,30 @@ body {
 }
 
 /*
- * 歌词主视觉态的官方返回钮（WallBackButton）：官方默认 top/left 落在窗口左上角，
- * 嵌入面那里是宿主拖拽条（44px）与歌单切换器（top:54），下移到切换器之下并抬到舞台之上。
+ * 歌词主视觉态的官方返回钮（WallBackButton）：官方默认落在窗口左上角，嵌入面那里是宿主
+ * 拖拽条（44px）与歌单切换器（top:54）。这里不改组件本体、也不覆盖官方 .lattice-back 规则，
+ * 而是由包裹容器整体平移补差：官方按钮自身 top:calc(20px + --window-buttons-drop)/left:24px，
+ * 要落到 top:96 / left:12，平移量 = (-12px, 76px - var(--window-buttons-drop))。
+ * 容器铺满根节点但 pointer-events:none（按钮自身是 auto），不会挡住墙卡点击。
  */
-.local-lyrics-back .lattice-back {
-  top: 96px;
-  left: 12px;
+.local-lyrics-back {
+  position: absolute;
+  inset: 0;
   z-index: 70;
+  pointer-events: none;
+  transform: translate(-12px, calc(76px - var(--window-buttons-drop, 0px)));
+}
+
+/*
+ * 窄窗校正：官方 WallBackButton.css 在 max-width:640px 把按钮改成 top:calc(14px + drop)/left:16px，
+ * 而上面的平移量是按宽屏（top:20/left:24）配的；两者叠加会落到 left:4/top:90——贴边且与歌单切换器
+ * （top:54/left:12）错位。这里按官方窄窗落点重配平移量，让最终仍是 left:12 / top:96：
+ * 始终在拖拽条与切换器之下、不贴边，两档窗口表现一致。
+ */
+@media (max-width: 640px) {
+  .local-lyrics-back {
+    transform: translate(-4px, calc(82px - var(--window-buttons-drop, 0px)));
+  }
 }
 
 .local-welcome {

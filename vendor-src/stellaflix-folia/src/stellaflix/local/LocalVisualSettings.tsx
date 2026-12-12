@@ -16,22 +16,41 @@ import { selectVisualizerSettingsSnapshot, useVisualizerSettingsStore } from '@/
 import { getVisualizerModeLabel, getVisualizerRegistryEntry, VISUALIZER_REGISTRY } from '@/components/visualizer/registry';
 import { useTuningDrafts } from '@/components/visualizer/window/useTuningDrafts';
 import type { VisualizerTuningSettings } from '@/components/visualizer/tuningDefinition';
-import { DEFAULT_THEME } from '@/services/baseThemes';
-import type { VisualizerMode } from '@/types';
+import { DAYLIGHT_THEME, DEFAULT_THEME } from '@/services/baseThemes';
+import { PlayerState, type VisualizerMode } from '@/types';
 // 官方「设置 → 外观 → 歌词样式」行：步进箭头 + 可展开的模式选择格（B11 起用它取代自研 select）。
 import ModeStepperRow from '@/components/panelTab/controls/ModeStepperRow';
 import { useVisualizerModeStepper } from '@/hooks/useVisualizerModeStepper';
 import {
+    drawLyricStyleChoice,
     drawLyricStyleChoiceGlyph,
     RANDOM_VISUALIZER_CHOICE,
     selectLyricStyleChoice,
 } from '@/components/visualizer/random/lyricStyleChoices';
-import { VisualizerModeGlyph } from '@/components/visualizer/modeGlyphs';
+// B12：小图改为官方实时预览——与设置页同一套 LyricPreviewProvider 时钟/主题链。
+import { LyricPreviewProvider, type LyricPreviewLook } from '@/components/visualizer/preview/LyricPreviewContext';
+import { usePreviewClock } from '@/components/visualizer/preview/usePreviewClock';
+import { panelMakesImages } from '@/components/panelTab/controls/panelPictures';
+import { useVisualizerTunings } from '@/components/visualizer/useVisualizerTunings';
+import { useVisualizerBackgroundConfig } from '@/components/visualizer/useVisualizerBackgroundConfig';
+import { useTypographySettingsStore } from '@/stores/useTypographySettingsStore';
+import { selectDisplayPlayerState, usePlaybackStore } from '@/stores/usePlaybackStore';
 import { settingsTokens } from '@/components/modal/settings/kit/kitTheme';
+import type { PictureState } from '@/components/modal/settings/kit';
 import { LOCAL_PLAYER_I18N_NAMESPACE } from './localPlayerI18n';
 import { readLocalVisualPreferences } from './localSettings';
 
 type Fields = Record<string, unknown>;
+
+/*
+ * 上游 AppearanceSection 直接把官方 drawLyricStyleChoice* 当稳定引用交给 ModeStepperRow：
+ * PictureGrid 的每个 Tile 是 memo，picture/glyph 引用一变就会让 19 个 tile 全部重渲染。
+ * 本面的 Value 是 string，故用模块级包装（每次渲染都是同一函数身份），不要写成内联箭头。
+ */
+const renderLocalModeGlyph = (mode: string) => drawLyricStyleChoiceGlyph(mode as VisualizerMode);
+const renderLocalModePicture = (mode: string, state: PictureState) => (
+    drawLyricStyleChoice(mode as VisualizerMode, state)
+);
 
 interface LocalVisualSettingsProps {
     onClose: () => void;
@@ -100,6 +119,23 @@ export const LocalVisualSettings: React.FC<LocalVisualSettingsProps> = ({ onClos
     const stepVisualizerMode = useVisualizerModeStepper(visualizerOptions.map(option => option.value as VisualizerMode));
     const [isModePickerOpen, setIsModePickerOpen] = useState(false);
 
+    /*
+     * 官方实时预览链（B12）：与设置页 AppearanceSection 同一条链——
+     * usePreviewClock 的样例时钟只在选择器开着时走；主题/调校/字号/背景都取官方 store，
+     * 小图由官方 drawLyricStyleChoice → LyricStylePicture 真画样式（不再用字形降级）。
+     * 嵌入面没有「切歌换主题」的歌级主题，主题仅由本面的日光偏好决定，故直接取当前主题。
+     */
+    const previewClock = usePreviewClock({ mode: visualizerMode, paused: !isModePickerOpen });
+    const previewTunings = useVisualizerTunings();
+    const lyricsFontScale = useTypographySettingsStore(state => state.lyricsFontScale);
+    const pictureLook = useMemo<LyricPreviewLook>(
+        () => ({ visualizerTunings: previewTunings, lyricsFontScale }),
+        [previewTunings, lyricsFontScale],
+    );
+    const pictureBackground = useVisualizerBackgroundConfig();
+    const isPlaying = usePlaybackStore(state => selectDisplayPlayerState(state) === PlayerState.PLAYING);
+    const pictureTheme = useMemo(() => (isDaylight ? DAYLIGHT_THEME : DEFAULT_THEME), [isDaylight]);
+
     return (
         <aside
             className="local-settings local-glass st-window"
@@ -124,28 +160,34 @@ export const LocalVisualSettings: React.FC<LocalVisualSettingsProps> = ({ onClos
             </div>
             <div className="local-settings-body">
                 {/*
-                  官方模式选择行（步进箭头 + 展开小图格）。小图用官方字形而不是设置页的实时预览：
-                  嵌入面没有 LyricPreviewProvider 的时钟/主题链，字形已足够辨认，代价见 b1-notes B11。
+                  官方模式选择行（步进箭头 + 展开小图格）。B12 起小图走官方实时预览：
+                  外层 LyricPreviewProvider 提供样例时钟/主题/调校，renderPicture 直接用官方
+                  drawLyricStyleChoice（内部是 LyricStylePicture，真画样式而不是字形）。
                   PickerMoreButton 在上游是「去完整设置」；本抽屉本身就是完整设置面，没有更深一层，
                   所以标签用「关闭」、动作就是关抽屉（先收小图格再关抽屉），避免留下名为 visuals 却只是关闭的误导。
                 */}
-                <ModeStepperRow<string>
-                    value={randomEnabled ? RANDOM_VISUALIZER_CHOICE : visualizerMode}
-                    options={visualizerOptions}
-                    onSelect={mode => selectLyricStyleChoice(mode as VisualizerMode, handleSetVisualizerMode)}
-                    onStep={stepVisualizerMode}
-                    renderGlyph={mode => drawLyricStyleChoiceGlyph(mode as VisualizerMode)}
-                    renderPicture={mode => (
-                        <span className="grid h-full w-full place-items-center text-[color:var(--st-t2)]">
-                            <VisualizerModeGlyph mode={mode as VisualizerMode} size={30} />
-                        </span>
-                    )}
-                    caption={t('ui.animationMode')}
-                    moreLabel={lt('close')}
-                    onOpenMore={onClose}
-                    open={isModePickerOpen}
-                    onOpenChange={setIsModePickerOpen}
-                />
+                <LyricPreviewProvider
+                    clock={previewClock}
+                    theme={pictureTheme}
+                    isDaylight={isDaylight}
+                    look={pictureLook}
+                    background={pictureBackground}
+                    making={panelMakesImages({ playing: isPlaying, pickerOpen: isModePickerOpen })}
+                >
+                    <ModeStepperRow<string>
+                        value={randomEnabled ? RANDOM_VISUALIZER_CHOICE : visualizerMode}
+                        options={visualizerOptions}
+                        onSelect={mode => selectLyricStyleChoice(mode as VisualizerMode, handleSetVisualizerMode)}
+                        onStep={stepVisualizerMode}
+                        renderGlyph={renderLocalModeGlyph}
+                        renderPicture={renderLocalModePicture}
+                        caption={t('ui.animationMode')}
+                        moreLabel={lt('close')}
+                        onOpenMore={onClose}
+                        open={isModePickerOpen}
+                        onOpenChange={setIsModePickerOpen}
+                    />
+                </LyricPreviewProvider>
                 {panel ?? <p className="local-settings-empty">{t('options.lyricStyleNoOptions')}</p>}
             </div>
         </aside>

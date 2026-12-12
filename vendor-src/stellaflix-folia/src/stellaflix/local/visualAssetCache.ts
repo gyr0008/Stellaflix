@@ -8,7 +8,11 @@
 // 只认识白名单里的资产键（外加 tempera_layer_image_ 前缀），其余键直接抛错，
 // 避免把任意 key 落进这个库。
 
-const DB_NAME = 'stellaflix-folia-visual-assets-v1';
+/**
+ * 本地视觉资产库名（全仓唯一真源）。入口产物守卫锚点等需要字面面的调用方一律引用本常量，
+ * 不要再各写一份键名字面量；改动这里即可全局生效。
+ */
+export const LOCAL_VISUAL_ASSET_DB_NAME = 'stellaflix-folia-visual-assets-v1';
 const STORE_NAME = 'assets';
 
 const SUPPORTED_KEYS = new Set([
@@ -46,7 +50,7 @@ const runTransaction = <T>(mode: TransactionMode, run: (store: IDBObjectStore) =
       reject(error);
     };
 
-    const request = indexedDB.open(DB_NAME, 1);
+    const request = indexedDB.open(LOCAL_VISUAL_ASSET_DB_NAME, 1);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE_NAME)) {
         request.result.createObjectStore(STORE_NAME);

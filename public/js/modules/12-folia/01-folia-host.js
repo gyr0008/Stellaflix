@@ -817,7 +817,7 @@
   window.addEventListener('message', onMessage);
   // Same-origin child preferences use the host's desktop backup, including across port changes.
   window.addEventListener('storage', function (change) {
-    if (!['stellaflix-folia-local-visuals-v1', 'stellaflix-folia-local-lattice-v1'].includes(change.key)
+    if (!['stellaflix-folia-local-visuals-v1', 'stellaflix-folia-local-lattice-v1', 'stellaflix-folia-local-wall-view-v1'].includes(change.key)
       || change.storageArea !== window.localStorage) return;
     var patch = {}; patch[change.key] = change.newValue;
     call('backupPersistentUiState', patch);

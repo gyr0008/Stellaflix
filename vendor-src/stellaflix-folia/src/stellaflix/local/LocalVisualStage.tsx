@@ -27,6 +27,7 @@ import type { SongResult } from '@/types';
 import type { Line } from '@/types';
 import { getVisualizerTuning } from '@/components/visualizer/tuningRegistry';
 import { useVisualizerSettingsStore } from '@/stores/useVisualizerSettingsStore';
+import { useThemeSettingsStore } from '@/stores/useThemeSettingsStore';
 import { useVisualizerTunings } from '@/components/visualizer/useVisualizerTunings';
 import { useVisualizerStyleAssets } from '@/components/visualizer/useVisualizerStyleAssets';
 import { useVisualizerBackgroundConfig } from '@/components/visualizer/useVisualizerBackgroundConfig';
@@ -162,6 +163,8 @@ export const LocalVisualStage: React.FC<LocalVisualStageProps> = ({
     const assets = useVisualizerStyleAssets();
     const background = useVisualizerBackgroundConfig();
     const visualizerOpacity = useVisualizerSettingsStore(state => state.visualizerOpacity);
+    // B12：静态模式接官方主题设置（上游 useVisualizerRendererModel 也是读它），不再硬编码 false。
+    const staticMode = useThemeSettingsStore(state => state.staticMode);
 
     const { audioPower, audioBands } = useLocalVisualizerAudio();
 
@@ -201,6 +204,9 @@ export const LocalVisualStage: React.FC<LocalVisualStageProps> = ({
             className="local-visual-stage"
             data-testid="local-visual-stage"
             data-mode={visualizerMode}
+            /* B12.1：把官方 store 的 staticMode 暴露给 QA 探针（zustand store 未挂全局），
+               用于核对「store 值 = 传入渲染器 prop」一致。 */
+            data-static-mode={staticMode ? 'on' : 'off'}
             aria-hidden="true"
         >
             {/*
@@ -226,7 +232,7 @@ export const LocalVisualStage: React.FC<LocalVisualStageProps> = ({
                     coverUrl={coverUrl}
                     seed={seed}
                     paused={paused}
-                    staticMode={false}
+                    staticMode={staticMode}
                     visualizerOpacity={visualizerOpacity}
                     background={background}
                     visualizerTunings={visualizerTunings}

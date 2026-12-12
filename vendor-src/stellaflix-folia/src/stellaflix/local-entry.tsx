@@ -8,18 +8,25 @@ import './local/localPlayerI18n';
 // 视觉资产读档：把 visualAssetCache 里的四组资产读回本地 store，并把 isLoading* 收口为 false。
 // 不 await——首屏不该等 IndexedDB；读档完成后 store 订阅会派生对象 URL 并刷新面板。
 import { restoreLocalVisualizerAssets } from './local/localVisualizerAssetStore';
+// 键名的运行期真源；入口另有一份仅用于产物守卫的镜像（原因见下方锚点注释）。
+import { LOCAL_VISUAL_ASSET_DB_NAME } from './local/visualAssetCache';
 import '@/stores/useMotionSettingsStore';
 import './local/local.css';
 import LocalErrorBoundary from './local/LocalErrorBoundary';
 import LocalPlayer from './local/LocalPlayer';
 
 /*
- * 产物守卫锚点（tests/folia-brand-rename）：本地视觉资产库等模块会被构建器拆进
- * 异步共享块（各可视化样式的懒加载块也引用它），入口块里未必还留键名。
- * 这里用tagged template 做一次无副作用引用，保证入口块仍带真实键名；
- * 键的真源在 local/visualAssetCache.ts（改动键名时两处同步）。
+ * 产物守卫锚点（tests/folia-brand-rename）：入口块必须出现 `` `stellaflix-folia-visual-assets-v1` ``。
+ * 这里同时是「常量 ↔ 守卫镜像」的运行期一致性断言——键名真源是
+ * local/visualAssetCache.ts 的 LOCAL_VISUAL_ASSET_DB_NAME，右侧镜像只为产物守卫而留。
+ *
+ * 为什么不能写成 String.raw`${LOCAL_VISUAL_ASSET_DB_NAME}`：该常量所在模块被
+ * cacheUsage.worker 与多个动态样式块共享，Rolldown 会把它提升成独立共享块，跨块常量引用
+ * 不会内联回入口（B12 实测入口只剩 `${ee}`），守卫会失败。改键名时两处同步。
  */
-void String.raw`stellaflix-folia-visual-assets-v1`;
+if (LOCAL_VISUAL_ASSET_DB_NAME !== String.raw`stellaflix-folia-visual-assets-v1`) {
+  throw new Error('stellaflix-folia 本地视觉资产库键名漂移');
+}
 
 const rootElement = document.getElementById('root');
 if (rootElement) {
