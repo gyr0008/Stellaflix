@@ -1,1 +1,0 @@
-import{F as e}from"../lucide-icons-n54tRxqo.js";var t={name:`speaker`,size:24,node:[[`rect`,{width:`16`,height:`20`,x:`4`,y:`2`,rx:`2`,key:`1nb95v`}],[`path`,{d:`M12 6h.01`,key:`1vi96p`}],[`circle`,{cx:`12`,cy:`14`,r:`4`,key:`1jruaj`}],[`path`,{d:`M12 14h.01`,key:`1etili`}]]};t.node;var n=e(t);export{t as __iconData,n as default};

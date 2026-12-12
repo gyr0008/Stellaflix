@@ -8,7 +8,7 @@
 //       → LatticeLyricsProvider
 //         → PosterWall（挂在 .lattice-root 舞台内）
 // FloatingPlayerControls 不依赖 React Context，直接读 zustand store（底栏偏移/槽位）。
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import LatticePlaybackProvider, { type LatticePlaybackActions } from '@/components/app/lattice/LatticePlaybackProvider';
 import { LatticeTransportContext, type LatticeTransport } from '@/components/app/lattice/LatticeTransportContext';
@@ -18,20 +18,30 @@ import { buildLatticeTiles, type LatticeTile } from '@/components/app/lattice/la
 import PosterWall from '@/components/app/lattice/PosterWall';
 import '@/components/wall/wall.css';
 import '@/components/app/lattice/Lattice.css';
+// B11：官方墙面工具面板（WallToolsSurface + 官方行）与左上角返回钮，未改一行。
+import WallBackButton from '@/components/wall/WallBackButton';
+import '@/components/wall/WallBackButton.css';
 import FloatingPlayerControls, { type SlotContextFromApp, type TrackNavigation } from '@/components/FloatingPlayerControls';
 import { DEFAULT_THEME } from '@/services/baseThemes';
 import { findLatestActiveLineIndex } from '@/utils/appPlaybackHelpers';
 import { useLatticeSettingsStore } from '@/stores/useLatticeSettingsStore';
 import { usePlayerChromeSettingsStore } from '@/stores/usePlayerChromeSettingsStore';
+import { usePlaybackStore } from '@/stores/usePlaybackStore';
 import { resolvePlaybackNeighbors } from '@/utils/playbackNeighbors';
 import { getPlaybackSongKey } from '@/utils/appPlaybackGuards';
-import { loopModeToPlayMode, nextLoopMode, toPlayerState, type BridgeTrackProjection } from './localPlayerData';
+import { loopModeToPlayMode, nextLoopMode, toPlayerState } from './localPlayerData';
 import { LOCAL_PLAYER_I18N_NAMESPACE } from './localPlayerI18n';
 import { readLocalLatticePreferences, readLocalVisualPreferences } from './localSettings';
 import { LocalVisualSettings } from './LocalVisualSettings';
 import { LocalVisualStage } from './LocalVisualStage';
-import { LocalLatticeTools, type LatticeWallView } from './LocalLatticeTools';
-import { LocalRecordWall } from './LocalRecordWall';
+import { LocalWallTools } from './LocalWallTools';
+import { useLocalWallToolsHost } from './useLocalWallToolsHost';
+import { useHostAudioMirror } from './useHostAudioMirror';
+import {
+    readStoredLatticeWallView,
+    writeStoredLatticeWallView,
+    type LatticeWallView,
+} from './localWallView';
 import { PlaylistSwitcher } from './PlaylistSwitcher';
 import { useLocalPlayer } from './useLocalPlayer';
 
@@ -44,17 +54,70 @@ export default function LocalPlayer() {
     const { t } = useTranslation();
     // vendor 嵌入面自己的文案命名空间（空态 / 未连接 / 无歌词 / 恢复页等）。
     const { t: lt } = useTranslation(LOCAL_PLAYER_I18N_NAMESPACE);
-    // 「视觉效果」设置面板：入口已并入顶部工具行（LocalLatticeTools）的齿轮。
+    // 「视觉效果」设置抽屉：入口是官方工具盘的「视觉效果」行 / 槽位「歌词样式」（B11 起自研工具行已删）。
     const [showVisualSettings, setShowVisualSettings] = useState(false);
-    // 墙面视图：posters=上游 PosterWall（原形态）；records=自绘蜂窝网格。
-    const [wallView, setWallView] = useState<LatticeWallView>('posters');
+    /*
+     * 墙面两态视图（B11：官方海报墙 + 官方歌词/可视化主视觉）：
+     *   poster = 上游 PosterWall（原形态）；
+     *   lyrics = 舞台铺满、墙 DOM 条件隐藏。
+     * 旧的自绘蜂窝网格视图与三态切换组已移除（官方无对应 UI）。
+     * 启动读取 localStorage 键 stellaflix-folia-local-wall-view-v1，重进保持；坏值/旧值回落 poster。
+     */
+    const [wallView, setWallViewState] = useState<LatticeWallView>(() => readStoredLatticeWallView());
+    const setWallView = useCallback((view: LatticeWallView) => {
+        setWallViewState(view);
+        writeStoredLatticeWallView(view);
+    }, []);
+    const toggleWallView = useCallback(() => {
+        setWallViewState(current => {
+            const next: LatticeWallView = current === 'lyrics' ? 'poster' : 'lyrics';
+            writeStoredLatticeWallView(next);
+            return next;
+        });
+    }, []);
     const player = useLocalPlayer();
     const {
-        state, queue, currentSong, currentTime, lyricCurrentTime, loopMode,
+        state, queue, playQueue, currentSong, currentTime, lyricCurrentTime, loopMode,
         command, pause, resume, error, clearError,
-        lyrics, lyricsUnavailable, tracksSource, tracksPlaylistId, tracksTotal, tracks,
+        lyrics, lyricsUnavailable, tracksSource, tracksPlaylistId, tracksTotal,
         currentIndex, playlists, switchToPlaylist, refreshPlaylists,
     } = player;
+
+    // 官方 WallToolsButton 的音量行读上游 useAudioSettingsStore；这里把宿主真实音量接过去。
+    useHostAudioMirror(state, command);
+
+    /*
+     * 把真实播放队列投影进上游 usePlaybackStore，供官方 WallToolsQueueIsland 只读展示。
+     * activePlaybackContext 标成 'stage'：宿主没有 reorder/remove/clear/save 的 RPC case，
+     * 官方浮岛的只读分支会隐藏/禁用这些改写动作，只保留「点歌播放」。
+     * 墙面数据源仍是 listTracks 目录（B7 拍板），这里的 playQueue 不参与墙面渲染。
+     */
+    const playbackSnapshotRef = useRef<{
+        playQueue: typeof playQueue;
+        currentSong: typeof currentSong;
+        playerState: ReturnType<typeof toPlayerState>;
+        duration: number;
+    } | null>(null);
+    useEffect(() => {
+        const durationNow = state?.duration ?? 0;
+        const playerState = toPlayerState(state);
+        const previous = playbackSnapshotRef.current;
+        if (previous
+            && previous.playQueue === playQueue
+            && previous.currentSong === currentSong
+            && previous.playerState === playerState
+            && previous.duration === durationNow
+        ) return;
+        playbackSnapshotRef.current = { playQueue, currentSong, playerState, duration: durationNow };
+        usePlaybackStore.setState({
+            playQueue,
+            currentSong,
+            playerState,
+            duration: durationNow,
+            isFmMode: false,
+            activePlaybackContext: 'stage',
+        });
+    }, [currentSong, playQueue, state]);
 
     // 墙面外观（与 Lattice.tsx 同一批设置驱动 class / CSS 变量）。
     const vignette = useLatticeSettingsStore(settings => settings.latticeVignette);
@@ -93,11 +156,6 @@ export default function LocalPlayer() {
         handlePlayTile(tile);
     }, [handlePlayTile, resume, state]);
 
-    // 蜂窝网格（LocalRecordWall）：点卡片即播放该 id，与海报墙同一条宿主命令。
-    const handlePlayRecord = useCallback((track: BridgeTrackProjection) => {
-        void command('play', { id: track.id });
-    }, [command]);
-
     // 宿主同时支持 pause / resume / togglePlay；这里按当前状态选对应的 case，避免 togglePlay 的歧义。
     // 还没有任何曲目时回落 togglePlay（与 vendor 一致），避免 resume 在空队列上抛错。
     const handleTogglePlayback = useCallback(() => {
@@ -120,13 +178,18 @@ export default function LocalPlayer() {
         void command('switchInterface', { mode: 'folia' }).catch(() => undefined);
     }, [command, state?.interface]);
 
+    /*
+     * 官方控件驱动的视图切换：浮动条胶囊点击（onNavigateToPlayer）与展开海报卡的
+     * 「打开播放页」（onOpenPlayer）在官方 App 里都是去播放页；嵌入面没有独立播放页路由，
+     * 两处统一走同一个动作：确保宿主停在 folia，再切到「歌词/可视化主视觉」，再点一次回海报墙。
+     * 工具盘快捷排的「前往播放页」（wallToolsHost.openPlayer）也用同一动作，避免三处语义分叉。
+     */
     const handleOpenPlayer = useCallback(() => {
         ensureFoliaInterface();
-    }, [ensureFoliaInterface]);
+        toggleWallView();
+    }, [ensureFoliaInterface, toggleWallView]);
 
-    const handleNavigateToPlayer = useCallback(() => {
-        ensureFoliaInterface();
-    }, [ensureFoliaInterface]);
+    const handleNavigateToPlayer = handleOpenPlayer;
 
     // 墙内没有上一级：上游 PosterWall 的 onBack 契约在此为 no-op（与 vendor 行为一致）。
     const handleBack = useCallback(() => undefined, []);
@@ -140,6 +203,18 @@ export default function LocalPlayer() {
         const target = state?.playMode === 'shuffle' ? 'loop' : 'shuffle';
         void command('setPlayMode', { mode: target });
     }, [command, state]);
+
+    // 官方墙面工具宿主：音量预览下发宿主；点歌只换歌；设置入口开视觉效果抽屉。
+    // canShuffleQueue / openPlayer 都用「真实播放队列」语义：前者按 getQueue 投影的长度判断，
+    // 后者与胶囊/海报卡同一动作（确保 folia 界面并切到歌词主视觉），见上文 handleOpenPlayer。
+    const wallToolsHost = useLocalWallToolsHost({
+        canShuffleQueue: playQueue.length > 1,
+        shuffleQueue: toggleShuffle,
+        previewVolume: volume => { void command('setVolume', { volume }); },
+        openPlayer: handleNavigateToPlayer,
+        openSettings: () => setShowVisualSettings(true),
+        playQueueSong: song => { void command('play', { id: song.id }); },
+    });
 
     const toggleLike = useCallback(() => {
         const id = state?.currentTrack?.id;
@@ -159,7 +234,7 @@ export default function LocalPlayer() {
     /*
      * 槽位 / 命令面板动作 → 宿主 01-folia-host.js RPC case 的全量映射。
      *
-     * 已支持（12 条，均为纯传输/音量控制，不需要额外 UI 表面）：
+     * 已支持（13 条）：
      *   playback-prev / playback-next        → previous / next
      *   playback-play / playback-pause        → resume / pause
      *   playback-toggle                      → 按当前状态分派（playing→pause，有曲→resume，空队列→togglePlay）
@@ -167,15 +242,16 @@ export default function LocalPlayer() {
      *   playback-like                        → toggleLike
      *   playback-mute                        → setMuted
      *   playback-volume-up / volume-down     → setVolume(±VOLUME_STEP)
+     *   visualizer-picker                    → 打开官方视觉效果抽屉（B11：官方槽位「歌词样式」入口）
      *
      * 明确降级为 disabled（宿主无对应 case，或需要本切片不提供的 UI 表面）：
      *   queue / navigate-lattice             → 打开队列面板 / 切到歌曲墙（本面即墙，无面板）
      *   playback-add-to-playlist             → addToPlaylist 需要 playlistId，缺选择界面
      *   sleep-timer / locate-playing-song / song-notes-mark-moment / settings-subtitles /
-     *   visualizer-picker / playback-equalizer / playback-clear-queue /
+     *   playback-equalizer / playback-clear-queue /
      *   playback-auto-match-best-lyric / playback-toggle-pure-music / 音效与增益类
      *                                        → 宿主 30 个 case 里没有对应方法
-     * TODO(commands): 后续做设置面板 / 队列面板时，把上面这些 case 一一接线。
+     * TODO(commands): 后续做队列编辑 / 歌单面板时，把上面这些 case 一一接线。
      */
     const SUPPORTED_COMMAND_IDS = useMemo<ReadonlySet<string>>(() => new Set([
         'playback-prev',
@@ -189,6 +265,7 @@ export default function LocalPlayer() {
         'playback-mute',
         'playback-volume-up',
         'playback-volume-down',
+        'visualizer-picker',
     ]), []);
 
     const invokeCommandById = useCallback((commandId: string) => {
@@ -204,6 +281,8 @@ export default function LocalPlayer() {
             case 'playback-mute': toggleMute(); break;
             case 'playback-volume-up': stepVolume(VOLUME_STEP); break;
             case 'playback-volume-down': stepVolume(-VOLUME_STEP); break;
+            // 官方槽位「歌词样式」：打开同一个视觉效果抽屉（里面是官方 ModeStepperRow）。
+            case 'visualizer-picker': setShowVisualSettings(true); break;
             default: break;
         }
     }, [command, handleTogglePlayback, pause, resume, stepVolume, toggleLike, toggleLoop, toggleMute, toggleShuffle]);
@@ -280,13 +359,14 @@ export default function LocalPlayer() {
 
     const slotContext = useMemo<SlotContextFromApp>(() => ({
         onShuffle: toggleShuffle,
-        canShuffle: queue.length > 1,
+        // 随机播放作用于真实播放队列，可用性按 playQueue 长度判断（墙面目录可能只加载了部分）。
+        canShuffle: playQueue.length > 1,
         onLike: toggleLike,
         isLiked: state?.currentTrack?.liked ?? false,
         likeDisabled: !state?.currentTrack,
         invokeCommandById,
         canInvokeCommandById,
-    }), [canInvokeCommandById, invokeCommandById, queue.length, state, toggleLike, toggleShuffle]);
+    }), [canInvokeCommandById, invokeCommandById, playQueue.length, state, toggleLike, toggleShuffle]);
 
     const duration = state?.duration ?? 0;
 
@@ -321,7 +401,7 @@ export default function LocalPlayer() {
                     keywordColoringEnabled={false}
                 >
                 <section
-                    className={`lattice-root lattice-queue-root ${isDaylight ? 'is-daylight' : ''} ${effectiveVignette ? 'has-vignette' : ''} ${effectiveLightsOn ? '' : 'is-lights-out'} ${effectivePosterTintEnabled ? 'has-poster-tint' : ''} ${posterTintUseCustomColor ? 'uses-custom-poster-tint' : ''} ${effectiveBadgeCurrentOnly ? 'has-badge-current-only' : ''}`}
+                    className={`lattice-root lattice-queue-root ${isDaylight ? 'is-daylight' : ''} ${effectiveVignette ? 'has-vignette' : ''} ${effectiveLightsOn ? '' : 'is-lights-out'} ${effectivePosterTintEnabled ? 'has-poster-tint' : ''} ${posterTintUseCustomColor ? 'uses-custom-poster-tint' : ''} ${effectiveBadgeCurrentOnly ? 'has-badge-current-only' : ''} ${wallView === 'lyrics' ? 'is-lyrics-view' : ''}`}
                     data-testid="local-poster-wall"
                     style={{
                         '--lattice-poster-tint-color': posterTintColor,
@@ -331,9 +411,10 @@ export default function LocalPlayer() {
                 >
                     {/*
                       可视化舞台：.lattice-root 的第一个子节点，位于根背景之上、
-                      PosterWall/LocalRecordWall 与歌词层之下（DOM 序靠后则墙卡在上）。
-                      墙所在层（.lattice-field / .local-record-wall）捕获指针，墙卡点击优先；
+                      PosterWall 之下（DOM 序靠后则墙卡在上）。
+                      墙所在层（.lattice-field）捕获指针，墙卡点击优先；
                       舞台自身 pointer-events:none。渲染失败由自带边界降级为无背景。
+                      lyrics 态由 .is-lyrics-view 把舞台提到内容层之上并隐藏墙 DOM（见下）。
                     */}
                     <LocalVisualStage
                         currentTime={currentTime}
@@ -344,7 +425,8 @@ export default function LocalPlayer() {
                         isDaylight={isDaylight}
                         currentSong={currentSong}
                     />
-                    {wallView === 'posters' ? (
+                    {/* 官方海报墙；lyrics 态条件不渲染，不跑 lattice 布局与滚动，舞台即主视觉。 */}
+                    {wallView === 'poster' ? (
                         <PosterWall
                             tiles={tiles}
                             currentSong={currentSong}
@@ -356,19 +438,18 @@ export default function LocalPlayer() {
                             onBack={handleBack}
                         />
                     ) : (
-                        <LocalRecordWall
-                            tracks={tracks}
-                            currentTrackId={state?.currentTrack?.id ?? null}
-                            onPlay={handlePlayRecord}
-                        />
+                        /* 官方返回钮（WallBackButton）：回到海报墙；位置经 local.css 避让宿主拖拽条与歌单切换器。 */
+                        <div className="local-lyrics-back">
+                            <WallBackButton label={t('home.latticeBack')} onBack={() => setWallView('poster')} />
+                        </div>
                     )}
                     {/* 歌词拿不到时的本地降级文案：只声明「无歌词」，不伪造空源行。 */}
-                    {lyricsUnavailable && (
+                    {lyricsUnavailable && wallView === 'poster' && (
                         <div className="local-no-lyrics" role="status" data-testid="local-no-lyrics">
                             {lt('noLyrics')}
                         </div>
                     )}
-                    {tiles.length === 0 && (
+                    {tiles.length === 0 && wallView === 'poster' && (
                         <div className="lattice-empty">
                             <strong>{lt('emptyLibrary')}</strong>
                             <span>{lt('emptyHint')}</span>
@@ -380,9 +461,15 @@ export default function LocalPlayer() {
                 </LatticeTransportContext.Provider>
             </div>
 
-            <LocalLatticeTools
+            {/*
+              官方墙面工具面板（右下角）：音量/叠色/灯光/帮助是官方行；
+              「视觉效果 / 歌词播放」两行由官方 WallToolsRow 渲染，动作来自宿主桥。
+            */}
+            <LocalWallTools
+                host={wallToolsHost}
+                isDaylight={isDaylight}
                 view={wallView}
-                onViewChange={setWallView}
+                onToggleLyricsView={toggleWallView}
                 onOpenSettings={() => setShowVisualSettings(true)}
             />
 

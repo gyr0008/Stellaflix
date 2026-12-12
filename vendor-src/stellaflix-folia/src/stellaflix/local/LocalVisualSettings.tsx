@@ -9,7 +9,7 @@
 //   ① 读 selectVisualizerSettingsSnapshot() 拿到 store 字段；
 //   ② 用上游 useTuningDrafts 做滑杆草稿（按住只显示、松手才落盘）；
 //   ③ 组出 panelProps 三件 + 6 个动作键交给当前样式的 renderSettingsPanel。
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { selectVisualizerSettingsSnapshot, useVisualizerSettingsStore } from '@/stores/useVisualizerSettingsStore';
@@ -18,6 +18,16 @@ import { useTuningDrafts } from '@/components/visualizer/window/useTuningDrafts'
 import type { VisualizerTuningSettings } from '@/components/visualizer/tuningDefinition';
 import { DEFAULT_THEME } from '@/services/baseThemes';
 import type { VisualizerMode } from '@/types';
+// 官方「设置 → 外观 → 歌词样式」行：步进箭头 + 可展开的模式选择格（B11 起用它取代自研 select）。
+import ModeStepperRow from '@/components/panelTab/controls/ModeStepperRow';
+import { useVisualizerModeStepper } from '@/hooks/useVisualizerModeStepper';
+import {
+    drawLyricStyleChoiceGlyph,
+    RANDOM_VISUALIZER_CHOICE,
+    selectLyricStyleChoice,
+} from '@/components/visualizer/random/lyricStyleChoices';
+import { VisualizerModeGlyph } from '@/components/visualizer/modeGlyphs';
+import { settingsTokens } from '@/components/modal/settings/kit/kitTheme';
 import { LOCAL_PLAYER_I18N_NAMESPACE } from './localPlayerI18n';
 import { readLocalVisualPreferences } from './localSettings';
 
@@ -77,8 +87,25 @@ export const LocalVisualSettings: React.FC<LocalVisualSettingsProps> = ({ onClos
 
     const panel = entry.renderSettingsPanel?.(panelProps);
 
+    // 官方外观区的「歌词样式」行：同一个 registry 顺序 + 「随机」选项，步进/选择都走上游
+    // useVisualizerModeStepper / selectLyricStyleChoice（与设置页完全同一套动作）。
+    const randomEnabled = useVisualizerSettingsStore(state => state.randomVisualizerModePerSong);
+    const visualizerOptions = useMemo(() => ([
+        ...VISUALIZER_REGISTRY.map(option => ({
+            value: option.mode as string,
+            label: getVisualizerModeLabel(option.mode, key => t(key)),
+        })),
+        { value: RANDOM_VISUALIZER_CHOICE, label: t('ui.visualizerRandom') },
+    ]), [t]);
+    const stepVisualizerMode = useVisualizerModeStepper(visualizerOptions.map(option => option.value as VisualizerMode));
+    const [isModePickerOpen, setIsModePickerOpen] = useState(false);
+
     return (
-        <aside className="local-settings local-glass" data-testid="local-visual-settings">
+        <aside
+            className="local-settings local-glass st-window"
+            data-testid="local-visual-settings"
+            style={settingsTokens(isDaylight)}
+        >
             <div className="local-panel-title">
                 <strong>{lt('visuals')}</strong>
                 <div>
@@ -96,21 +123,29 @@ export const LocalVisualSettings: React.FC<LocalVisualSettingsProps> = ({ onClos
                 </div>
             </div>
             <div className="local-settings-body">
-                <label className="local-setting">
-                    <span>{lt('visuals')}</span>
-                    <select
-                        aria-label={lt('visuals')}
-                        data-testid="local-visual-mode"
-                        value={visualizerMode}
-                        onChange={event => handleSetVisualizerMode(event.target.value as VisualizerMode)}
-                    >
-                        {VISUALIZER_REGISTRY.map(option => (
-                            <option key={option.mode} value={option.mode}>
-                                {getVisualizerModeLabel(option.mode, key => t(key))}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                {/*
+                  官方模式选择行（步进箭头 + 展开小图格）。小图用官方字形而不是设置页的实时预览：
+                  嵌入面没有 LyricPreviewProvider 的时钟/主题链，字形已足够辨认，代价见 b1-notes B11。
+                  PickerMoreButton 在上游是「去完整设置」；本抽屉本身就是完整设置面，没有更深一层，
+                  所以标签用「关闭」、动作就是关抽屉（先收小图格再关抽屉），避免留下名为 visuals 却只是关闭的误导。
+                */}
+                <ModeStepperRow<string>
+                    value={randomEnabled ? RANDOM_VISUALIZER_CHOICE : visualizerMode}
+                    options={visualizerOptions}
+                    onSelect={mode => selectLyricStyleChoice(mode as VisualizerMode, handleSetVisualizerMode)}
+                    onStep={stepVisualizerMode}
+                    renderGlyph={mode => drawLyricStyleChoiceGlyph(mode as VisualizerMode)}
+                    renderPicture={mode => (
+                        <span className="grid h-full w-full place-items-center text-[color:var(--st-t2)]">
+                            <VisualizerModeGlyph mode={mode as VisualizerMode} size={30} />
+                        </span>
+                    )}
+                    caption={t('ui.animationMode')}
+                    moreLabel={lt('close')}
+                    onOpenMore={onClose}
+                    open={isModePickerOpen}
+                    onOpenChange={setIsModePickerOpen}
+                />
                 {panel ?? <p className="local-settings-empty">{t('options.lyricStyleNoOptions')}</p>}
             </div>
         </aside>

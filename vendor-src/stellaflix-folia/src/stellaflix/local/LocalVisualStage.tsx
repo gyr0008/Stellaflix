@@ -13,7 +13,7 @@
 //                       ← 上游 tuning store + 本地视觉资产 store
 //
 // 挂载层级：作为 .lattice-root 的第一个子节点（根背景先画、舞台铺满其上），
-// PosterWall/LocalRecordWall 的 DOM 序更靠后仍在舞台上；容器 pointer-events:none，墙卡点击优先。
+// PosterWall 的 DOM 序更靠后仍在舞台上；容器 pointer-events:none，墙卡点击优先。
 // 渲染失败由自带 ErrorBoundary 降级为「无背景」，不白屏。
 import React, { useEffect, useMemo, useState } from 'react';
 import { motionValue, type MotionValue } from 'framer-motion';

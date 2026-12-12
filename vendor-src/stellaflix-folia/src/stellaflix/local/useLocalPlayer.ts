@@ -134,6 +134,11 @@ export interface LocalPlayerController {
     state: BridgeStateProjection | null;
     /** 墙上画的列表（listTracks 目录，按 playlistId 取全量），已映射成上游 SongResult。 */
     queue: ReturnType<typeof toSongResult>[];
+    /**
+     * 真实播放队列（getQueue 全量翻页）。仅供官方 WallToolsQueueIsland 投影使用；
+     * 墙面数据源仍是 listTracks 目录（B7 拍板），两者不是同一份。
+     */
+    playQueue: ReturnType<typeof toSongResult>[];
     currentSong: ReturnType<typeof toSongResult> | null;
     tracks: BridgeTrackProjection[];
     /** 当前 tracks 的来源：library=listTracks 目录；unavailable=目录拉取失败（不回落队列）。 */
@@ -165,6 +170,8 @@ export interface LocalPlayerController {
 export function useLocalPlayer(): LocalPlayerController {
     const [state, setState] = useState<BridgeStateProjection | null>(null);
     const [tracks, setTracks] = useState<BridgeTrackProjection[]>([]);
+    // 真实播放队列（官方队列浮岛的只读投影用）；与墙面目录分开维护。
+    const [playQueue, setPlayQueue] = useState<BridgeTrackProjection[]>([]);
     const [tracksSource, setTracksSource] = useState<TracksSource>('library');
     const [tracksPlaylistId, setTracksPlaylistId] = useState('library');
     const [tracksTotal, setTracksTotal] = useState(0);
@@ -189,11 +196,18 @@ export function useLocalPlayer(): LocalPlayerController {
     const requestLyricsRef = useRef<() => void>(() => undefined);
     const lastQueueRevisionRef = useRef<number | null>(null);
     const queueRefreshTimer = useRef<number | null>(null);
-    /** 重取序号：只接受最后一次 refreshTracks 的结果，避免并发翻页互相覆盖/追加。 */
+    /**
+     * 重取序号：各自独立，只接受本函数最后一次调用的结果。
+     * 墙面目录（listTracks）与真实播放队列（getQueue）是两份数据、两条刷新链，
+     * 共用一个序号会让「同时连发两者」时后发者把先发者的在途结果判成 stale 静默丢弃
+     * （queueRevision 防抖 / visibility / visibilitychange / 命令后都会同步连发）。
+     */
     const tracksRequestSeq = useRef(0);
+    const playQueueRequestSeq = useRef(0);
     const refreshRef = useRef<{
         refreshState: () => void;
         refreshTracks: (playlistId?: string) => Promise<void>;
+        refreshPlayQueue: () => Promise<void>;
         refreshPlaylists: () => Promise<void>;
     } | null>(null);
 
@@ -299,7 +313,9 @@ export function useLocalPlayer(): LocalPlayerController {
                 if (queueRefreshTimer.current !== null) window.clearTimeout(queueRefreshTimer.current);
                 queueRefreshTimer.current = window.setTimeout(() => {
                     queueRefreshTimer.current = null;
-                    if (alive) void refreshRef.current?.refreshTracks();
+                    if (!alive) return;
+                    void refreshRef.current?.refreshTracks();
+                    void refreshRef.current?.refreshPlayQueue();
                 }, 120);
             }
         };
@@ -389,6 +405,35 @@ export function useLocalPlayer(): LocalPlayerController {
             }
         };
 
+        /**
+         * 真实播放队列（getQueue 全量翻页，参数与目录一致）。
+         * 失败时保留上一次的队列，不弹错误条（这只是官方队列浮岛的投影数据，不是墙面来源）。
+         */
+        const refreshPlayQueue = async () => {
+            // 队列刷新只与队列刷新竞态：用独立序号，避免被并发的 refreshTracks 判 stale。
+            const requestSeq = ++playQueueRequestSeq.current;
+            const isStale = () => !alive || requestSeq !== playQueueRequestSeq.current;
+            try {
+                const items: BridgeTrackProjection[] = [];
+                let offset = 0;
+                let total = 0;
+                for (let page = 0; page < TRACKS_MAX_PAGES; page += 1) {
+                    const raw = await transport.request('getQueue', { offset, limit: TRACKS_PAGE_LIMIT });
+                    if (isStale()) return;
+                    const normalized = normalizeHostTrackPage(raw);
+                    if (page === 0) total = normalized.total;
+                    items.push(...normalized.items);
+                    if (!normalized.items.length) break;
+                    offset += normalized.items.length;
+                    if (offset >= total) break;
+                }
+                if (isStale()) return;
+                setPlayQueue(dedupeTrackProjections(items).slice(0, Math.max(0, total)));
+            } catch {
+                // 拿不到就不更新：浮岛显示上一次的成功结果。
+            }
+        };
+
         /** listPlaylists：全部音乐/本地音乐/特别喜欢 + 自建歌单（名字与数量一律用宿主返回）。 */
         const refreshPlaylists = async () => {
             try {
@@ -400,12 +445,13 @@ export function useLocalPlayer(): LocalPlayerController {
             }
         };
 
-        refreshRef.current = { refreshState, refreshTracks, refreshPlaylists };
+        refreshRef.current = { refreshState, refreshTracks, refreshPlaylists, refreshPlayQueue };
         requestLyricsRef.current = requestLyrics;
         // 先 getState 播种宿主当前播放源，再用该 playlistId 拉目录，避免启动瞬间画错源。
         void (async () => {
             await refreshState();
             await refreshTracks();
+            void refreshPlayQueue();
         })();
         void refreshPlaylists();
 
@@ -429,6 +475,7 @@ export function useLocalPlayer(): LocalPlayerController {
                     void refreshState();
                     void refreshPlaylists();
                     void refreshTracks();
+                    void refreshPlayQueue();
                 }
             }),
         ];
@@ -438,6 +485,7 @@ export function useLocalPlayer(): LocalPlayerController {
                 void refreshState();
                 void refreshPlaylists();
                 void refreshTracks();
+                void refreshPlayQueue();
             }
         };
         document.addEventListener('visibilitychange', onVisibilityChange);
@@ -450,6 +498,7 @@ export function useLocalPlayer(): LocalPlayerController {
             if (queueRefreshTimer.current !== null) window.clearTimeout(queueRefreshTimer.current);
             queueRefreshTimer.current = null;
             lyricsRequestSeq.current += 1;
+            playQueueRequestSeq.current += 1;
             requestLyricsRef.current = () => undefined;
             refreshRef.current = null;
         };
@@ -515,6 +564,7 @@ export function useLocalPlayer(): LocalPlayerController {
             if (QUEUE_MUTATING_METHODS.has(method)) {
                 // play/next/previous 等不保证 bump queueRevision，立即重取一次队列页。
                 void refreshRef.current?.refreshTracks();
+                void refreshRef.current?.refreshPlayQueue();
             }
             return result;
         } catch (requestError) {
@@ -546,6 +596,9 @@ export function useLocalPlayer(): LocalPlayerController {
 
     const queue = useMemo(() => tracks.map(toSongResult), [tracks]);
 
+    // 真实播放队列（官方队列浮岛投影用），与上面的墙面目录不是同一份。
+    const playQueueSongs = useMemo(() => playQueue.map(toSongResult), [playQueue]);
+
     const currentSong = useMemo(() => (
         state?.currentTrack ? toSongResult(state.currentTrack) : null
     ), [state]);
@@ -566,6 +619,7 @@ export function useLocalPlayer(): LocalPlayerController {
         connected: true,
         state,
         queue,
+        playQueue: playQueueSongs,
         currentSong,
         tracks,
         tracksSource,

@@ -1,1 +1,0 @@
-import{r as e}from"./rolldown-runtime-hePW80VL.js";import{I as t}from"./lucide-icons-n54tRxqo.js";import{J as n,i as r}from"./proxy-BZOOrzGj.js";import{r as i}from"./value-jNKkcUOO.js";var a=e(t(),1);function o(e){let t=n(()=>i(e)),{isStatic:o}=(0,a.useContext)(r);if(o){let[,n]=(0,a.useState)(e);(0,a.useEffect)(()=>t.on(`change`,n),[])}return t}export{o as t};

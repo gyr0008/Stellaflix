@@ -1,6 +1,6 @@
 // 歌单切换入口（旧表面命名：PlaylistSwitcher）。
 //
-// 位置：墙面左上角（设置入口已并入墙面工具行，见 LocalLatticeTools 的齿轮）。
+// 位置：墙面左上角（视觉效果入口在官方墙面工具盘的「视觉效果」行，B11 起自研工具行已删）。
 // 交互：listPlaylists 列出「全部音乐 / 本地音乐 / 特别喜欢 / 自建歌单」；
 // 点击后先用宿主 switchPlaylist 切播放源（返回 getState），再由 useLocalPlayer
 // 用 listTracks({ playlistId }) 重取该源目录刷新墙面。名字/数量一律用宿主返回。

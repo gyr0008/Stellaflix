@@ -37,9 +37,9 @@ body {
 }
 
 /*
- * 可视化舞台（旧表面命名：LocalVisualStage）：海报墙/蜂窝墙的背景层。
+ * 可视化舞台（旧表面命名：LocalVisualStage）：海报墙的背景层。
  * 挂在 .lattice-root 的第一个子节点——根背景（不透明径向渐变）先画，
- * 舞台在其上铺满；.lattice-field / .local-record-wall 的 DOM 序更靠后，墙卡仍在舞台上。
+ * 舞台在其上铺满；.lattice-field 的 DOM 序更靠后，墙卡仍在舞台上。
  * 自身 pointer-events:none——墙所在层捕获指针，墙卡点击优先，
  * 舞台里的画布不参与命中测试（歌词行点击 seek 在嵌入面暂不启用）。
  */
@@ -49,6 +49,25 @@ body {
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
+}
+
+/*
+ * 歌词播放视图（lyrics）：墙 DOM 已条件隐藏，把舞台提到内容层最上（盖过根背景的
+ * 噪点 ::after 与暗角 ::before），成为主视觉。仍在工具行（z-index 78）与浮动控制条之下；
+ * 自身 pointer-events:none 不变，点击穿过舞台落到浮动控制条/歌单切换器。
+ */
+.lattice-root.is-lyrics-view .local-visual-stage {
+  z-index: 6;
+}
+
+/*
+ * 歌词主视觉态的官方返回钮（WallBackButton）：官方默认 top/left 落在窗口左上角，
+ * 嵌入面那里是宿主拖拽条（44px）与歌单切换器（top:54），下移到切换器之下并抬到舞台之上。
+ */
+.local-lyrics-back .lattice-back {
+  top: 96px;
+  left: 12px;
+  z-index: 70;
 }
 
 .local-welcome {
@@ -127,106 +146,11 @@ body {
 }
 
 /*
- * 顶部工具行（旧表面命名：LocalLatticeTools）：拖拽条（宿主 #desktop-titlebar 高 44px）下方，
- * 承载视图切换 / 特效图标格 / 设置入口，是设置面板的唯一可达入口。
- * top 必须 ≥52px：body.folia-interface-active 下 .desktop-drag-region 仍接收指针，
- * 早先放在 12px 的歌单切换与设置按钮会被它命中（点不开）。
- *
- * 窄窗（≤1100px）改为纵向堆叠：留在左上角歌单切换器下方（top:96px），
- * 不再居中——居中的胶囊在 ~1160px 以下会盖住「全部音乐」切换器（z-index 78 > 75）。
+ * B11：自研 LocalLatticeTools（视图切换 + 18 特效图标格 + 齿轮）已删除，
+ * 工具改由官方 WallToolsSurface（.lattice-tools*）承载；相关 CSS 一并移除。
  */
-.local-lattice-tools {
-  position: absolute;
-  top: 54px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 78;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: min(88vw, 920px);
-  padding: 4px 6px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(18, 18, 21, 0.82);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-}
 
-@media (max-width: 1100px) {
-  .local-lattice-tools {
-    top: 96px;
-    right: auto;
-    left: 12px;
-    transform: none;
-    max-width: calc(100vw - 24px);
-  }
-}
-
-.local-tools-group,
-.local-tools-effects {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.local-tools-effects {
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.local-tools-effects::-webkit-scrollbar {
-  display: none;
-}
-
-.local-tools-sep {
-  flex: none;
-  width: 1px;
-  height: 20px;
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.local-tool-view,
-.local-tool-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex: none;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.local-tool-view {
-  height: 30px;
-  padding: 0 10px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.local-tool-btn {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-}
-
-.local-tool-view:hover,
-.local-tool-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text-primary);
-}
-
-.local-tool-view.is-active,
-.local-tool-btn.is-active {
-  background: rgba(255, 255, 255, 0.16);
-  color: var(--text-primary);
-}
-
-/* 歌单切换：墙面左上角，与工具行同排（避让拖拽条），菜单向下展开。 */
+/* 歌单切换：墙面左上角，避让宿主拖拽条，菜单向下展开。 */
 .local-playlist-switcher {
   position: absolute;
   top: 54px;
@@ -407,25 +331,6 @@ body {
   padding: 12px 16px 24px;
 }
 
-.local-setting {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.local-setting select {
-  max-width: 60%;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-primary);
-}
-
 .local-settings-empty {
   padding: 24px 4px;
   text-align: center;
@@ -439,278 +344,11 @@ body {
 }
 
 /*
- * 有限海报拼贴：tiles 里每个 tile 一张卡，恰好一次。
- * 取代上游 PosterWall 的无限周期 lattice（11 首也会平铺出几十张重复卡）。
+ * 官方槽位里的「打开命令面板」常驻钮：嵌入面没有 App/命令面板（见 b1-notes B11 残留 1），
+ * 这一格点了只会开一个空壳，本地隐藏掉（不改上游源码）。
  */
-.local-poster-grid {
-  position: absolute;
-  inset: 0;
-  overflow-y: auto;
-  padding: 28px 24px 24px;
-  display: grid;
-  width: 100%;
-  max-width: 1180px;
-  margin: 0 auto;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  grid-auto-rows: minmax(160px, auto);
-  gap: 12px;
-  align-content: start;
-  box-sizing: border-box;
-}
-
-.local-poster {
-  position: relative;
-  margin: 0;
-  aspect-ratio: 1 / 1;
-  border-radius: 10px;
-  overflow: hidden;
-  background-color: #18181b;
-  background-size: cover;
-  background-position: center;
-  cursor: pointer;
-  outline: none;
-  transform: translateZ(0);
-  transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
-}
-
-.local-poster:hover,
-.local-poster:focus-visible {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-}
-
-.local-poster.is-current {
-  box-shadow: 0 0 0 2px #f4f4f5, 0 8px 24px rgba(0, 0, 0, 0.45);
-}
-
-.local-poster-grid.has-expanded .local-poster:not(.is-expanded) {
-  opacity: 0.4;
-}
-
-.local-poster.is-expanded {
-  grid-column: span 2;
-  grid-row: span 2;
-  aspect-ratio: auto;
-  cursor: default;
-}
-
-.local-poster-badge {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(9, 9, 11, 0.72);
-  color: #e4e4e7;
-  font-size: 11px;
-  line-height: 16px;
-  pointer-events: none;
-}
-
-.local-poster-badge.is-current {
-  background: rgba(244, 244, 245, 0.92);
-  color: #09090b;
-}
-
-.local-poster-copy {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 22px 10px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  background: linear-gradient(to top, rgba(9, 9, 11, 0.86), rgba(9, 9, 11, 0));
-  pointer-events: none;
-}
-
-.local-poster-copy strong {
-  font-size: 13px;
-  font-weight: 600;
-  color: #fafafa;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.local-poster-copy small {
-  font-size: 11px;
-  color: #d4d4d8;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.local-poster-chrome {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: flex-end;
-  padding: 10px;
-  background: rgba(9, 9, 11, 0.58);
-}
-
-/*
- * 蜂窝网格视图（旧表面命名：LocalRecordWall）。
- * 六边形螺旋坐标来自上游 @/library/suites/grid/shared/hexViewport（buildHexGridCoords），
- * 卡片为自绘（PolaroidCard 依赖过重，取舍见 b1-notes B8）；主题变量与海报墙一致
- * （vignette / lights-out / poster-tint 都由外层 .lattice-root 的同款 class 驱动）。
- */
-.local-record-wall {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  overflow: auto;
-  /* 画布比视口窄时水平居中；更宽时左对齐并可滚动（auto 外边距在溢出时归零）。 */
-  padding: 24px 0 40px;
-  /* 卡片边长：与 LocalRecordWall.tsx 的 CARD_SIZE 常量同源（改一处必须同步另一处），
-     不再依赖未定义的 fallback。 */
-  --local-hex-card-size: 150px;
-}
-
-.local-record-canvas {
-  position: relative;
-  margin: 0 auto;
-}
-
-.local-record-card {
-  position: absolute;
-  width: var(--local-hex-card-size);
-  height: var(--local-hex-card-size);
-  border-radius: 12px;
-  overflow: hidden;
-  /* 主题跟随：日间模式下海报墙用的 --lattice-poster-ink / --lattice-poster-background 同样适用，
-     否则浅底上固定深色卡与白字会不可读。 */
-  color: var(--lattice-poster-ink);
-  background-color: var(--lattice-poster-background);
-  background-size: cover;
-  background-position: center;
-  cursor: pointer;
-  outline: none;
-  transform: translateZ(0);
-  transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.26s ease;
-}
-
-.local-record-card:hover,
-.local-record-card:focus-visible {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
-  z-index: 4;
-}
-
-.local-record-card.is-current {
-  box-shadow: 0 0 0 2px #f4f4f5, 0 10px 28px rgba(0, 0, 0, 0.5);
-  z-index: 4;
-}
-
-.local-record-tint,
-.local-record-lights {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-
-.local-record-tint {
-  z-index: 2;
-  background: var(--lattice-poster-tint-color, #161419);
-  opacity: 0;
-}
-
-.lattice-root.has-poster-tint .local-record-card .local-record-tint {
-  opacity: var(--lattice-poster-tint-effective-opacity, var(--lattice-poster-tint-intensity, 0.5));
-}
-
-.local-record-lights {
-  z-index: 3;
-  background: #000;
-  opacity: 0;
-  transition: opacity 260ms ease;
-}
-
-/* 熄灯：非当前卡压暗到与海报墙一致的 82%，同时撤掉 tint。 */
-.lattice-root.is-lights-out .local-record-card:not(.is-current) .local-record-lights {
-  opacity: 0.82;
-}
-
-.lattice-root.is-lights-out .local-record-card:not(.is-current) .local-record-tint {
-  opacity: 0;
-}
-
-/* 「只给正在播的那张编号」：与上游 wall.css 的
-   `.lattice-root.has-badge-current-only .lattice-poster-badge.is-index:not(.is-current)`
-   同口径（蜂窝卡没有种类标签，非当前卡的角标就是序号）。 */
-.lattice-root.has-badge-current-only .local-record-card:not(.is-current) .local-record-badge {
+[data-capsule-action="open-command-palette"] {
   display: none;
-}
-
-.local-record-badge {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  z-index: 1;
-  padding: 2px 8px;
-  border-radius: 999px;
-  /* 与上游 wall.css 的 .lattice-poster-badge 同口径：底色走 --lattice-shade-rgb
-     （日间反白），文字继承卡片 ink。 */
-  background: rgb(var(--lattice-shade-rgb) / 62%);
-  color: inherit;
-  font-size: 11px;
-  line-height: 16px;
-  pointer-events: none;
-}
-
-/* 「正在播放」角标借强调色，底色更浓（对齐 .lattice-poster-badge.is-current）。 */
-.local-record-badge.is-current {
-  color: var(--text-accent, var(--text-primary, #fff));
-  background: rgb(var(--lattice-shade-rgb) / 78%);
-}
-
-.local-record-copy {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 1;
-  padding: 22px 10px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  /* 底部渐变跟随主题 shade（日间白渐、夜间黑渐），文字用 ink 才在两种底色上都可读。 */
-  background: linear-gradient(to top, rgb(var(--lattice-shade-rgb) / 86%), rgb(var(--lattice-shade-rgb) / 0%));
-  pointer-events: none;
-}
-
-.local-record-copy strong {
-  font-size: 13px;
-  font-weight: 600;
-  color: inherit;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.local-record-copy small {
-  font-size: 11px;
-  opacity: 0.78;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.local-record-note {
-  position: absolute;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
-  z-index: 5;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: rgba(18, 18, 21, 0.86);
-  color: var(--text-secondary);
-  font-size: 12px;
-  pointer-events: none;
-  white-space: nowrap;
 }
 
 

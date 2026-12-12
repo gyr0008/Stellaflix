@@ -1,1 +1,0 @@
-import{F as e}from"../lucide-icons-n54tRxqo.js";var t={name:`chevron-up`,size:24,node:[[`path`,{d:`m18 15-6-6-6 6`,key:`153udz`}]]};t.node;var n=e(t);export{t as __iconData,n as default};

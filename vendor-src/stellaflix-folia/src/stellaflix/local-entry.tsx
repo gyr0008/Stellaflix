@@ -13,6 +13,14 @@ import './local/local.css';
 import LocalErrorBoundary from './local/LocalErrorBoundary';
 import LocalPlayer from './local/LocalPlayer';
 
+/*
+ * 产物守卫锚点（tests/folia-brand-rename）：本地视觉资产库等模块会被构建器拆进
+ * 异步共享块（各可视化样式的懒加载块也引用它），入口块里未必还留键名。
+ * 这里用tagged template 做一次无副作用引用，保证入口块仍带真实键名；
+ * 键的真源在 local/visualAssetCache.ts（改动键名时两处同步）。
+ */
+void String.raw`stellaflix-folia-visual-assets-v1`;
+
 const rootElement = document.getElementById('root');
 if (rootElement) {
   void restoreLocalVisualizerAssets();

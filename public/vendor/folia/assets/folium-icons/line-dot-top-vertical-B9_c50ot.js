@@ -1,1 +1,0 @@
-import{F as e}from"../lucide-icons-n54tRxqo.js";var t={name:`line-dot-top-vertical`,size:24,node:[[`path`,{d:`M12 9v12`,key:`10tdml`}],[`circle`,{cx:`12`,cy:`6`,r:`3`,key:`1gm2ql`}]]};t.node;var n=e(t);export{t as __iconData,n as default};
