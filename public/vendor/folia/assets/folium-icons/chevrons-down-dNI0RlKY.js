@@ -1,1 +1,0 @@
-import{D as e}from"../lucide-icons-aP5xn2Wy.js";var t={name:`chevrons-down`,size:24,node:[[`path`,{d:`m7 6 5 5 5-5`,key:`1lc07p`}],[`path`,{d:`m7 13 5 5 5-5`,key:`1d48rs`}]]};t.node;var n=e(t);export{t as __iconData,n as default};

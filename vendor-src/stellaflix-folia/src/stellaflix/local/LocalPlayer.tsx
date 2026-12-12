@@ -29,6 +29,7 @@ import { loopModeToPlayMode, nextLoopMode, toPlayerState, type BridgeTrackProjec
 import { LOCAL_PLAYER_I18N_NAMESPACE } from './localPlayerI18n';
 import { readLocalLatticePreferences, readLocalVisualPreferences } from './localSettings';
 import { LocalVisualSettings } from './LocalVisualSettings';
+import { LocalVisualStage } from './LocalVisualStage';
 import { LocalLatticeTools, type LatticeWallView } from './LocalLatticeTools';
 import { LocalRecordWall } from './LocalRecordWall';
 import { PlaylistSwitcher } from './PlaylistSwitcher';
@@ -328,6 +329,21 @@ export default function LocalPlayer() {
                     } as React.CSSProperties}
                     aria-label={t('home.latticeLabel')}
                 >
+                    {/*
+                      可视化舞台：.lattice-root 的第一个子节点，位于根背景之上、
+                      PosterWall/LocalRecordWall 与歌词层之下（DOM 序靠后则墙卡在上）。
+                      墙所在层（.lattice-field / .local-record-wall）捕获指针，墙卡点击优先；
+                      舞台自身 pointer-events:none。渲染失败由自带边界降级为无背景。
+                    */}
+                    <LocalVisualStage
+                        currentTime={currentTime}
+                        lyricCurrentTime={lyricCurrentTime}
+                        duration={duration}
+                        paused={!(state?.playing ?? false)}
+                        lines={lyrics?.lines ?? []}
+                        isDaylight={isDaylight}
+                        currentSong={currentSong}
+                    />
                     {wallView === 'posters' ? (
                         <PosterWall
                             tiles={tiles}

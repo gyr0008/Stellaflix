@@ -1,1 +1,0 @@
-import{D as e}from"../lucide-icons-aP5xn2Wy.js";var t={name:`arrows-up-from-line`,size:24,node:[[`path`,{d:`m4 6 3-3 3 3`,key:`9aidw8`}],[`path`,{d:`M7 17V3`,key:`19qxw1`}],[`path`,{d:`m14 6 3-3 3 3`,key:`6iy689`}],[`path`,{d:`M17 17V3`,key:`o0fmgi`}],[`path`,{d:`M4 21h16`,key:`1h09gz`}]]};t.node;var n=e(t);export{t as __iconData,n as default};

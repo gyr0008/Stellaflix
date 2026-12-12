@@ -36,6 +36,21 @@ body {
   inset: 0;
 }
 
+/*
+ * 可视化舞台（旧表面命名：LocalVisualStage）：海报墙/蜂窝墙的背景层。
+ * 挂在 .lattice-root 的第一个子节点——根背景（不透明径向渐变）先画，
+ * 舞台在其上铺满；.lattice-field / .local-record-wall 的 DOM 序更靠后，墙卡仍在舞台上。
+ * 自身 pointer-events:none——墙所在层捕获指针，墙卡点击优先，
+ * 舞台里的画布不参与命中测试（歌词行点击 seek 在嵌入面暂不启用）。
+ */
+.local-visual-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
 .local-welcome {
   position: absolute;
   inset: 0;

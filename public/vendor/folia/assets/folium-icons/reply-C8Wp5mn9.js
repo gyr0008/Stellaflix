@@ -1,1 +1,0 @@
-import{D as e}from"../lucide-icons-aP5xn2Wy.js";var t={name:`reply`,size:24,node:[[`path`,{d:`M20 18v-2a4 4 0 0 0-4-4H4`,key:`5vmcpk`}],[`path`,{d:`m9 17-5-5 5-5`,key:`nvlc11`}]]};t.node;var n=e(t);export{t as __iconData,n as default};

@@ -1,1 +1,0 @@
-import{D as e}from"../lucide-icons-aP5xn2Wy.js";var t={name:`panel-right`,size:24,node:[[`rect`,{width:`18`,height:`18`,x:`3`,y:`3`,rx:`2`,key:`afitv7`}],[`path`,{d:`M15 3v18`,key:`14nvp0`}]]};t.node;var n=e(t);export{t as __iconData,n as default};
