@@ -16,7 +16,7 @@
 | Batch | 内容 | 状态 |
 |---|---|---|
 | E1 | rqbit 投放：复制官方副本到 `_up_/resources/rqbit/rqbit.exe` → 跑 `scripts/build-rqbit-dist.js` 刷新清单（仅 verifiedAt 类差异）→ 复核哈希/体积/签名 → 重跑 `electron-builder --win dir`（或说明为何可复用 D2 产物做增量核对），核对包内 `resources/resources/rqbit/rqbit.exe` 存在且哈希与清单一致、运行期解析候选命中 | ✅ 完成 |
-| E2 | 安装包验证：尝试构建 NSIS 安装包（或仓库既有 installer 脚本）；能静默安装则安装后核对 `resources/{rqbit,media,licenses}` 落盘与 ffprobe/mpv `-version`；不可行则静态推演（配置/体积/权限）+ 如实 BLOCKED 登记；结果写入计划文档 | ⬜ |
+| E2 | 安装包验证：尝试构建 NSIS 安装包（或仓库既有 installer 脚本）；能静默安装则安装后核对 `resources/{rqbit,media,licenses}` 落盘与 ffprobe/mpv `-version`；不可行则静态推演（配置/体积/权限）+ 如实 BLOCKED 登记；结果写入计划文档 | ✅ 完成 |
 
 ## 全局红线
 
@@ -29,7 +29,7 @@
 | Batch | 状态 | 提交 | 备注 |
 |---|---|---|---|
 | E1 | 已完成 | `4b3ac7e` | rqbit 官方副本投放 + `--win dir` 打包复验 PASS；清单仅日期口径无 diff；安装态解析 verify=true 命中 |
-| E2 | 待执行 | | |
+| E2 | 已完成 | 待补记 | NSIS 安装包构建 + 静默安装 + 落盘/哈希/实跑/安装态复刻 PASS；`/D=` 既有缺陷登记 |
 
 ## E1 投放与复验记录（2026-12-12）
 
@@ -40,3 +40,23 @@
 - 安装态复刻：临时脚本以**包内** `desktop/stream-kernel/{index.js,dist-manifest.js}` + `process.resourcesPath=<pack>/resources` 调 `diagnoseRqbitExecutable({})` → `found=<pack>/resources/resources/rqbit/rqbit.exe`、`integrityChecked=true`、`error=null`、`rejected=null`；`verifyRqbitCandidate` 返回 `{ok:true, sha256:…f3cbc, sizeBytes:12760064}`。结论 **PASS**（脚本验后删除，不入库）。
 - 测试口径：全量 `node tests/run-all.js`（共享工作区脏工作区口径）首次 **395/396**——唯一失败为 `platform-login-removal.test.js` 的「① /api/weather/radio 电台主体不被连坐」（`AbortSignal.timeout(20000)` TimeoutError，全量并发负载下超时）；单独重跑该文件 **99/99 通过**，随后复跑全量 **396/396 全部通过**。判定为环境负载型 flake，与本批改动无关（本批仅文档 + gitignored 二进制投放）。本批未新增用例。
 - 结论：**PASS**——官方 rqbit v9.1.0 副本投放、清单一致、Windows `--dir` 分发包含该二进制且运行期解析/校验命中。遗留不变：完整 NSIS 安装包与真机安装态确认归 E2；SmartScreen/杀软评估沿用静态结论。
+
+## E2 安装包验证记录（2026-12-12）
+
+- 环境与命令：Windows x64、Node v24.18.0。执行 `NODE_OPTIONS=--use-system-ca npx electron-builder --win`（直接调用以跳过 `bundle:check`；target 取自 `package.json` 的 `build.win.target=nsis x64`）。首跑在清理旧 `dist/win-unpacked` 时报 `EBUSY`（瞬时文件占用，排查无 Stellaflix/Electron/ffmpeg/mpv/rqbit 进程持有），5 秒后重试成功。**本批无需修改构建配置或代码。**
+- 产物：`dist/Stellaflix-0.1.4-Setup.exe` size=231,894,537 B（约 221.2 MiB），SHA256=`A22CA6762F8550A4B64FC617A1205B5CBB2EA9C7DEBFA286D506E208CCA93B98`；附 `.blockmap` 与内置卸载器。均位于 gitignored `dist/`，未入库（`git status --short -- dist` 为空）。
+- 静默安装：`Stellaflix-0.1.4-Setup.exe /S /D=<目标>`。`/S` 生效（ExitCode=0）；但 `/D=` **未被最终采纳**——目标目录被创建但内容为空，实际内容落在默认 `D:\Stellaflix`（注册表无 InstallLocation 时按首选盘解析）。分别经 PowerShell 与 cmd `start /wait` 复现三次（目标 `D:\e2-install\Stellaflix`、`E:\e2-probe\Stellaflix`、`E:\e2-p3\Stellaflix`）。成因指向 `build/installer.nsh` 的 `StellaflixUsePreferredInstallDir` 自行重解目录，而 NSIS 核心在脚本读取参数前已消费 `/D=`（`${GetParameters}` 读不到该开关）；属既有安装器行为、非打包配置缺陷，登记遗留观察项。另：本机存在 D/E 盘，安装器会拦截 C 盘非专属目标，临时目录只能选非 C 盘。以下核对均以真实安装根 `D:\Stellaflix` 进行。
+- 落盘核对（安装根）：
+  - `resources/resources/rqbit/rqbit.exe` size=12,760,064 B、SHA256=`9fb0c0db…f3cbc`，与 `desktop/stream-kernel/rqbit-dist.json`（即 `OFFICIAL.sha256` 基准）一致。
+  - `resources/resources/media/` 四资产 SHA256 与 `desktop/quality/media-dist.json` 逐一相符：ffmpeg.exe `ed8f66cb…bc07`、ffprobe.exe `df0199f6…1a08`、mpv.exe `26a3caad…8202`、d3dcompiler_43.dll `4b074a39…0345`；随附 `fonts.conf`/`mpv.com`/`README.md`；无 `.7z/.zip/.tar.gz` 残留（extraResources filter 生效）。
+  - `resources/licenses/rqbit/`（Apache-2.0.txt、SOURCE.md）与 `resources/licenses/media/`（GPL-2.0.txt、GPL-3.0.txt、SOURCE.md）逐文件与仓库源 SHA256 相同。
+  - 安装根实测 819,110,145 B（约 781.2 MiB），与 `dist/win-unpacked`（818,873,377 B）一致。
+- 实跑自检（从安装目录执行）：`ffprobe -version` → `9.1-essentials_build-www.gyan.dev`；`mpv --version` → `v0.42.0-5-g55d3feb45`；`ffmpeg -version` → 9.1。
+- 安装态复刻：临时脚本 `_scratch/e2-install-state-check.js`（验后删除，不入库）以 `process.resourcesPath=D:\Stellaflix\resources` 加载**安装态** `desktop/quality/media-dist.js`、`desktop/video-config.js`、`desktop/stream-kernel/index.js`——media 四资产 `verify=true` 全部 `verified=true`；`resolveFfprobePath` 命中 `D:\Stellaflix\resources\resources\media\ffprobe.exe`；rqbit `diagnoseRqbitExecutable` 返回 `found=…/rqbit.exe`、`integrityChecked=true`、`error=null`。**ALL PASS**。
+- 测试口径：全量 `node tests/run-all.js` = **396/396 全部通过**（共享脏工作区口径；本批仅改计划文档，未新增用例）。
+- 结论：**PASS**——完整 NSIS 安装包构建、静默安装、安装根资源落盘与哈希核对、二进制实跑、安装态模块校验全链路闭环。遗留与承接建议：① `/D=` 自定义安装目录失效（既有安装器行为；建议后续让 `installer.nsh` 兼容 `/D`，或发版文档只承诺默认目录静默部署）；② 真机 GUI 安装向导与 SmartScreen/杀软评估未做（沿用静态结论）；③ 临时产物保留待人工清理：`D:\Stellaflix`（完整安装）、`D:\e2-install`（空目录）、`E:\e2-probe`、`E:\e2-p3`（各含空 `Stellaflix` 目录）、`dist/Stellaflix-0.1.4-Setup.exe` 与 `dist/win-unpacked`（合计约 781 MiB，gitignored；删除操作被安全守卫拦下，未强删）。
+
+## 收尾状态（2026-12-12）
+
+- E1、E2 均完成：rqbit 官方副本投放、`--dir` 与完整 NSIS 安装包两条打包链路均已实证，安装态资源解析/校验全部 PASS。
+- 仍未做（需真机/人工）：GUI 安装向导、SmartScreen/杀软评估、`/D=` 静默定制目录支持。
