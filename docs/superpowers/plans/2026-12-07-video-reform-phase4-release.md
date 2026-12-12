@@ -43,18 +43,20 @@
 
 ## E2 安装包验证记录（2026-12-12）
 
-- 环境与命令：Windows x64、Node v24.18.0。执行 `NODE_OPTIONS=--use-system-ca npx electron-builder --win`（直接调用以跳过 `bundle:check`；target 取自 `package.json` 的 `build.win.target=nsis x64`）。首跑在清理旧 `dist/win-unpacked` 时报 `EBUSY`（瞬时文件占用，排查无 Stellaflix/Electron/ffmpeg/mpv/rqbit 进程持有），5 秒后重试成功。**本批无需修改构建配置或代码。**
-- 产物：`dist/Stellaflix-0.1.4-Setup.exe` size=231,894,537 B（约 221.2 MiB），SHA256=`A22CA6762F8550A4B64FC617A1205B5CBB2EA9C7DEBFA286D506E208CCA93B98`；附 `.blockmap` 与内置卸载器。均位于 gitignored `dist/`，未入库（`git status --short -- dist` 为空）。
-- 静默安装：`Stellaflix-0.1.4-Setup.exe /S /D=<目标>`。`/S` 生效（ExitCode=0）；但 `/D=` **未被最终采纳**——目标目录被创建但内容为空，实际内容落在默认 `D:\Stellaflix`（注册表无 InstallLocation 时按首选盘解析）。分别经 PowerShell 与 cmd `start /wait` 复现三次（目标 `D:\e2-install\Stellaflix`、`E:\e2-probe\Stellaflix`、`E:\e2-p3\Stellaflix`）。成因指向 `build/installer.nsh` 的 `StellaflixUsePreferredInstallDir` 自行重解目录，而 NSIS 核心在脚本读取参数前已消费 `/D=`（`${GetParameters}` 读不到该开关）；属既有安装器行为、非打包配置缺陷，登记遗留观察项。另：本机存在 D/E 盘，安装器会拦截 C 盘非专属目标，临时目录只能选非 C 盘。以下核对均以真实安装根 `D:\Stellaflix` 进行。
+- 环境与命令：Windows x64、Node v24.18.0，验证在本机**非交互会话**中完成——无管理员提权上下文，无法触发 SmartScreen/杀软弹窗。执行 `NODE_OPTIONS=--use-system-ca npx electron-builder --win`（直接调用以跳过 `bundle:check`；target 取自 `package.json` 的 `build.win.target=nsis x64`）。首跑在清理旧 `dist/win-unpacked` 时报 `EBUSY`（瞬时文件占用，排查无 Stellaflix/Electron/ffmpeg/mpv/rqbit 进程持有），5 秒后重试成功。**本批无需修改构建配置或代码。**
+  - 构建来源披露：该 Setup.exe 系从含并发 WIP 的脏工作区直接 electron-builder 产物（安装态 NOTICE/`index.html`/`main.js` 的 git blob 与工作区一致、与 HEAD 不一致），故只证明打包链路可用，**不代表可从提交复现的发版内容**；`bundle:check` 门禁为事后补跑通过（合并载荷 17 段/133 模块、video 11 段/148 脚本，产物与源码逐字节一致）。
+- 产物：`dist/Stellaflix-0.1.4-Setup.exe` size=231,894,537 B（约 221.15 MiB），SHA256=`A22CA6762F8550A4B64FC617A1205B5CBB2EA9C7DEBFA286D506E208CCA93B98`；附 `.blockmap` 与内置卸载器。均位于 gitignored `dist/`，未入库（`git status --short -- dist` 为空）。
+- 静默安装：`Stellaflix-0.1.4-Setup.exe /S /D=<目标>`。`/S` 生效（ExitCode=0）；但 `/D=` **未被最终采纳**——目标目录被创建但内容为空，实际内容落在默认 `D:\Stellaflix`（注册表无 InstallLocation 时按首选盘解析）。分别经 PowerShell 与 cmd `start /wait` 复现三次（目标 `D:\e2-install\Stellaflix`、`E:\e2-probe\Stellaflix`、`E:\e2-p3\Stellaflix`）。失效机制修正：NSIS 模板 `multiUser.nsh` 会先应用 `/D=`，随后 `build/installer.nsh` 的 `StellaflixUsePreferredInstallDir` 无条件重解 `$INSTDIR` 覆盖，才是失效主因（结论不变）；属既有安装器行为、非打包配置缺陷，登记遗留观察项。另：本机存在 D/E 盘，安装器会拦截 C 盘非专属目标，临时目录只能选非 C 盘。以下核对均以真实安装根 `D:\Stellaflix` 进行。
 - 落盘核对（安装根）：
   - `resources/resources/rqbit/rqbit.exe` size=12,760,064 B、SHA256=`9fb0c0db…f3cbc`，与 `desktop/stream-kernel/rqbit-dist.json`（即 `OFFICIAL.sha256` 基准）一致。
   - `resources/resources/media/` 四资产 SHA256 与 `desktop/quality/media-dist.json` 逐一相符：ffmpeg.exe `ed8f66cb…bc07`、ffprobe.exe `df0199f6…1a08`、mpv.exe `26a3caad…8202`、d3dcompiler_43.dll `4b074a39…0345`；随附 `fonts.conf`/`mpv.com`/`README.md`；无 `.7z/.zip/.tar.gz` 残留（extraResources filter 生效）。
-  - `resources/licenses/rqbit/`（Apache-2.0.txt、SOURCE.md）与 `resources/licenses/media/`（GPL-2.0.txt、GPL-3.0.txt、SOURCE.md）逐文件与仓库源 SHA256 相同。
-  - 安装根实测 819,110,145 B（约 781.2 MiB），与 `dist/win-unpacked`（818,873,377 B）一致。
+  - `resources/resources/licenses/{rqbit,media}/` 共五文件（rqbit：Apache-2.0.txt、SOURCE.md；media：GPL-2.0.txt、GPL-3.0.txt、SOURCE.md）逐文件与仓库源 SHA256 相同。
+  - 安装根实测 819,110,145 B（约 781.16 MiB）；与 `dist/win-unpacked`（818,873,377 B，约 780.94 MiB）差值恰为 236,768 B = `Uninstall Stellaflix.exe`(200,420) + `uninstallerIcon.ico`(36,293) + `.stellaflix-install-root`(55)，其余内容一致。
 - 实跑自检（从安装目录执行）：`ffprobe -version` → `9.1-essentials_build-www.gyan.dev`；`mpv --version` → `v0.42.0-5-g55d3feb45`；`ffmpeg -version` → 9.1。
 - 安装态复刻：临时脚本 `_scratch/e2-install-state-check.js`（验后删除，不入库）以 `process.resourcesPath=D:\Stellaflix\resources` 加载**安装态** `desktop/quality/media-dist.js`、`desktop/video-config.js`、`desktop/stream-kernel/index.js`——media 四资产 `verify=true` 全部 `verified=true`；`resolveFfprobePath` 命中 `D:\Stellaflix\resources\resources\media\ffprobe.exe`；rqbit `diagnoseRqbitExecutable` 返回 `found=…/rqbit.exe`、`integrityChecked=true`、`error=null`。**ALL PASS**。
 - 测试口径：全量 `node tests/run-all.js` = **396/396 全部通过**（共享脏工作区口径；本批仅改计划文档，未新增用例）。
-- 结论：**PASS**——完整 NSIS 安装包构建、静默安装、安装根资源落盘与哈希核对、二进制实跑、安装态模块校验全链路闭环。遗留与承接建议：① `/D=` 自定义安装目录失效（既有安装器行为；建议后续让 `installer.nsh` 兼容 `/D`，或发版文档只承诺默认目录静默部署）；② 真机 GUI 安装向导与 SmartScreen/杀软评估未做（沿用静态结论）；③ 临时产物保留待人工清理：`D:\Stellaflix`（完整安装）、`D:\e2-install`（空目录）、`E:\e2-probe`、`E:\e2-p3`（各含空 `Stellaflix` 目录）、`dist/Stellaflix-0.1.4-Setup.exe` 与 `dist/win-unpacked`（合计约 781 MiB，gitignored；删除操作被安全守卫拦下，未强删）。
+- 结论：**PASS**——完整 NSIS 安装包构建、静默安装、安装根资源落盘与哈希核对、二进制实跑、安装态模块校验全链路闭环。
+- 残留与承接建议：① `/D=` 自定义安装目录失效（既有安装器行为；建议后续让 `installer.nsh` 兼容 `/D`，或发版文档只承诺默认目录静默部署）；② 真机 GUI 安装向导与 SmartScreen/杀软评估未做（沿用静态结论）；③ 体积与清理——本批持久残留合计约 **1.74 GiB**：`dist/Stellaflix-0.1.4-Setup.exe`≈221.15 MiB + `dist/win-unpacked`≈780.94 MiB（dist 内合计≈1002.09 MiB）+ 安装根 `D:\Stellaflix`≈781.16 MiB，另有空目录 `D:\e2-install\Stellaflix`、`E:\e2-probe\Stellaflix`、`E:\e2-p3\Stellaflix`（各≈0）；以上均在 gitignored `dist/` 或工作区外，删除操作被安全守卫拦下，未强删，待人工清理；④ 卸载注册表项残留 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\3fe50050-aec3-5550-91dd-252c296ae3aa`（DisplayName=Stellaflix 0.1.4、InstallLocation 为空）需人工清理；⑤ `dist/Stellaflix-0.1.4-SHA256SUMS.txt` 为陈旧同名产物（内容哈希 `6ea8e312…` 与现行 Setup.exe 的 `A22CA676…` 不符），发版勿用或清理。
 
 ## 收尾状态（2026-12-12）
 
