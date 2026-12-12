@@ -38,7 +38,7 @@
 | Batch | 状态 | 提交 | 备注 |
 |---|---|---|---|
 | R0 | ✅ 完成 | 无文件改动（仅推送） | `git push origin main`：`3e8ab3d..261e6b9`，exit=0；fetch 复核 `origin/main..HEAD` = 0、`origin/main` = `261e6b9`。131 个提交已备份到远端 |
-| R1 | ✅ 完成 | `75c15fa` | Setup.exe 232,486,183 B，SHA256 `8224B8AA…79246`；包内资产哈希全 PASS；隔离实跑三 exe 版本正确；测试 397/397 |
+| R1 | ✅ 完成 | `75c15fa` + `fe8da6a` | Setup.exe 232,486,183 B，SHA256 `8224B8AA…79246`；包内资产哈希全 PASS；隔离实跑三 exe 版本正确；测试 397/397（执行时刻口径）；双子 reviewer 无 P1/P2 |
 | R2 | ⬜ | | |
 
 ## R1 交付记录（2026-12-13）
@@ -53,6 +53,16 @@
 - 隔离实跑：把包内 media 三件 exe 复制到临时目录 `_scratch/r1-verify/bin/` 后执行——`ffprobe -version` → `9.1-essentials_build-www.gyan.dev`；`ffmpeg -version` → `9.1-essentials_build-www.gyan.dev`；`mpv --version` → `v0.42.0-5-g55d3feb45`（built Nov 8 2026，libplacebo v7.387.0，FFmpeg N-128607-g1ddef7d76）。三件均正常输出，无缺 DLL 报错。
 - 体积实测：Setup.exe 232,486,183 B ≈ 221.72 MiB；`win-unpacked` 总字节 819,548,495 B ≈ 781.58 MiB；media 四资产合计 349,970,888 B ≈ 333.76 MiB。较 0.1.2 历史包（117,206,995 B ≈ 111.78 MiB）增量 **+115,279,188 B ≈ +109.94 MiB（+98.4%，比值 1.984）**——增量主体为 media 四资产与 rqbit/许可证/代码增量。未超发版预算口径，无需另立裁剪批。
 - 口径披露（如实）：本 Setup.exe 系从**含并发会话 WIP 的脏工作区**直接 electron-builder 产物，只证明「打包链路可用 + 分发资产正确进包且哈希一致」，**不代表可从提交复现的发版内容**；`dist/` 内产物均 gitignored、未入库。杀软/GUI 安装向导/SmartScreen 本环境不可得，一律归 R2 真机清单，未伪造结论。
-- 清理复核（删除前 `Test-Path` 全为 True，删除后全为 False）：已删 `dist/win-unpacked`、`dist/Stellaflix-0.1.4-Setup.exe.blockmap`、`dist/builder-debug.yml`、`dist/latest.yml`、`_scratch/r1-verify/`（含构建/核对/实跑日志与二进制副本）；**保留** `dist/Stellaflix-0.1.4-Setup.exe`（True）。`dist/` 现仅剩 0.1.0–0.1.2 历史包、0.1.4 Setup.exe 及 2026-09 的 `winunpacked-builtin*`/`builder-effective-config.yaml`（非本批残留，未动）。
+- 清理复核（删除前 `Test-Path` 全为 True，删除后全为 False）：已删 `dist/win-unpacked`、`dist/Stellaflix-0.1.4-Setup.exe.blockmap`、`dist/builder-debug.yml`、`dist/latest.yml`、`_scratch/r1-verify/`（含构建/核对/实跑日志与二进制副本）；**保留** `dist/Stellaflix-0.1.4-Setup.exe`（True）。`dist/` 现仅剩 0.1.0–0.1.2 历史 Setup 及其 `.blockmap`、0.1.4 Setup.exe 及 2026-09 的 `winunpacked-builtin*`/`builder-effective-config.yaml`（非本批残留，未动）。
 - 测试口径：全量 `node tests/run-all.js` = **397/397 全部通过**（共享脏工作区口径；较计划记载基线 396 多 1，系并发会话新增用例，非本批改动）。本批仅改本计划文档，未新增用例、未改实现。
 - 结论：**PASS**——NSIS 安装包重建成功，包内 rqbit/media/licenses 资产存在性与哈希全部核对通过，三件 exe 隔离实跑版本号正确，体积与增量如实登记；Setup.exe 已保留待主人真机验证。遗留（转 R2 真机清单）：GUI 安装向导、SmartScreen、杀软实扫、`/D=` 静默定制目录。
+
+### R1 评审登记（双子代理，2026-12-13）
+
+- 正确性与回归 reviewer：**无 P1/P2**。文档数字现场复算全部一致（Setup 大小/SHA256、MiB 换算、增量与比值）；哈希链三方闭合（暂存源 = 清单基准 = extraResources 映射）；提交范围干净；测试口径核对为「R1 执行时刻 397/397 真实，评审时刻因并发新增未跟踪模块瞬态 396/398、并发修复后 398/398」。
+- 范围与安全 reviewer：**无 P1/P2**。两提交仅含计划文档；`git rev-list --objects --all` 过滤二进制=0；`.gitignore` 覆盖 dist 与 `_up_` 投放件；显式 pathspec 提交无反证；不可得项均未写成通过。
+- P3 登记：
+  1. 测试基线随并发会话漂移——以「共享工作区口径、如实报告当时计数」继续登记，勿把任一计数当永久基线。
+  2. 证据边界：`win-unpacked` 已清理，其总字节与包内 licenses 逐文件哈希不可直接复验；现有证据=暂存源=清单基准+extraResources 映射，三方一致；如需强证据，可在真机装包后补一次包内核对（并入 R2 清单）。
+  3. 并发会话旁证缺口：`public/vendor/folia/assets/subtitleOverlayLayout-CgroAjP4.js` 被删且无同名新哈希对应物（其余 43 个均成对），属 Folia 会话 WIP，由其收口自查，非 R1 所致。
+  4. 远端观察：origin/main 停在 `867de63`，本地 ahead=2（`75c15fa`/`fe8da6a`），由调度侧补推。
