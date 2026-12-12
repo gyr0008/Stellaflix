@@ -58,6 +58,8 @@
 - 结论：**PASS**——完整 NSIS 安装包构建、静默安装、安装根资源落盘与哈希核对、二进制实跑、安装态模块校验全链路闭环。
 - 残留与承接建议：① `/D=` 自定义安装目录失效（既有安装器行为；建议后续让 `installer.nsh` 兼容 `/D`，或发版文档只承诺默认目录静默部署）；② 真机 GUI 安装向导与 SmartScreen/杀软评估未做（沿用静态结论）；③ 体积与清理——本批持久残留合计约 **1.74 GiB**：`dist/Stellaflix-0.1.4-Setup.exe`≈221.15 MiB + `dist/win-unpacked`≈780.94 MiB（dist 内合计≈1002.09 MiB）+ 安装根 `D:\Stellaflix`≈781.16 MiB，另有空目录 `D:\e2-install\Stellaflix`、`E:\e2-probe\Stellaflix`、`E:\e2-p3\Stellaflix`（各≈0）；以上均在 gitignored `dist/` 或工作区外；④ 卸载注册表项残留 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\3fe50050-aec3-5550-91dd-252c296ae3aa`（DisplayName=Stellaflix 0.1.4、InstallLocation 为空）；⑤ `dist/Stellaflix-0.1.4-SHA256SUMS.txt` 为陈旧同名产物（内容哈希 `6ea8e312…` 与现行 Setup.exe 的 `A22CA676…` 不符），发版勿用。**清理状态（2026-12-12，经主人确认后执行）**：上述 ①③④⑤ 涉及的全部残留已删除并复核——`D:\Stellaflix`、`D:\e2-install`、`E:\e2-probe`、`E:\e2-p3`、`dist/{Setup.exe, .blockmap, win-unpacked, builder-debug.yml, latest.yml, SHA256SUMS.txt}` 及该卸载注册表项均已不存在（`Test-Path=False` / 键查询为空）；`dist/` 仅保留 2026-09 的历史构建产物（非本计划残留）。
 
+**追加清理（2026-12-12 二次确认，清验证缓存）**：本计划 `_scratch/` 下七个验证缓存目录已全部清空并复核（各 `Test-Path=False`），合计释放约 18.3 GB：`poc-a`（172MB）、`poc-b`（11.3GB，含官方 rqbit 副本来源——后续投放需重新从官方 release 下载并校验）、`b5-verify`（6.25GB）、`b6-stage`/`b6-stage2`（55KB）、`b7-verify`（574MB）、`media-dl`（203MB）；另删同批临时日志 7 份（e2-nsis-build.log / e2-tests.log / e2-install-state-check.js / a3/c1/b6 review runall 日志）。计划文档已保留全部结论与哈希摘要；`_scratch/` 其余内容为其它会话的遗留（folia 构建副本、历史 h*.log 等），未属本计划管辖、未动。
+
 ## 收尾状态（2026-12-12）
 
 - E1、E2 均完成：rqbit 官方副本投放、`--dir` 与完整 NSIS 安装包两条打包链路均已实证，安装态资源解析/校验全部 PASS。
