@@ -415,3 +415,25 @@ test('D1-media：fonts.conf/mpv.com 不纳入清单的理由已在 README/SOURCE
     assert.match(doc, /非运行期按名解析/, '应说明不纳入清单的理由');
   }
 });
+
+test('D2-media：verifiedAt 由构建脚本当天生成，不写死在 META（对齐 rqbit 口径）', () => {
+  assert.match(buildScript.todayStamp(), /^\d{4}-\d{2}-\d{2}$/, 'todayStamp 应为本地日期');
+  assert.strictEqual(buildScript.todayStamp(new Date(2026, 11, 7)), '2026-12-07', '应补零且用本地时区月日');
+  assert.ok(
+    !Object.prototype.hasOwnProperty.call(buildScript.META, 'verifiedAt'),
+    'META 不应固化 verifiedAt（否则清单无法反映真实生成时点）',
+  );
+  assert.match(mediaDist.readManifest().verifiedAt, /^\d{4}-\d{2}-\d{2}$/, '入库清单 verifiedAt 应为日期');
+
+  // 仅当本机已投放真实资产时验证「构建产物当天生成」；缺文件则跳过（CI 无二进制属预期）
+  const staged = path.join(ROOT, '_up_', 'media');
+  const required = buildScript.ASSETS.every((m) => fs.existsSync(path.join(staged, m.fileName)));
+  if (!required) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-d2-date-'));
+  try {
+    const { manifest } = buildScript.buildManifest(staged, { manifestPath: path.join(dir, 'manifest.json') });
+    assert.strictEqual(manifest.verifiedAt, buildScript.todayStamp(), '构建产物 verifiedAt 应为生成当天');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

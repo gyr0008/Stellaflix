@@ -31,13 +31,23 @@ const ROOT = path.resolve(__dirname, '..');
 const DEFAULT_DIR = path.join(ROOT, '_up_', 'media');
 const MANIFEST_PATH = path.join(ROOT, 'desktop', 'quality', 'media-dist.json');
 
+// verifiedAt 不写死：每次构建按当天日期生成（D2），清单反映真实生成时点，
+// 与 scripts/build-rqbit-dist.js 的口径一致。
 const META = Object.freeze({
   name: 'media-assets',
   platform: 'win32-x64',
   stagingDir: '_up_/media',
   packagedDir: 'resources/media',
-  verifiedAt: '2026-12-07',
 });
+
+/** 本地时区当天日期（YYYY-MM-DD）；可注入 Date 便于测试。 */
+function todayStamp(date) {
+  const d = date || new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return y + '-' + m + '-' + day;
+}
 
 // 资产元数据（升级版本时改这里，并同步 _up_/media/README.md、licenses/media/SOURCE.md 与 NOTICE.md）。
 // sourceUrl 为版本锁定的官方二进制归档；upstreamSourceUrl 为 GPL 对应源码获取途径。
@@ -176,7 +186,7 @@ function buildManifest(dir, opts) {
     console.warn('[media-dist] 警告：' + mismatches.length + ' 个文件与官方基准不一致，已按显式 --accept-mismatch 放行；清单将写入实际值并标记 officialMismatchAccepted。');
   }
   const flag = mismatches.length ? { officialMismatchAccepted: true } : {};
-  const manifest = Object.assign({}, META, flag, { assets: entries.map((e) => Object.assign({}, e, flag)) });
+  const manifest = Object.assign({}, META, flag, { verifiedAt: todayStamp() }, { assets: entries.map((e) => Object.assign({}, e, flag)) });
   fs.writeFileSync(o.manifestPath || MANIFEST_PATH, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   return { manifest, dir: d };
 }
@@ -209,4 +219,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { META, ASSETS, OFFICIAL, DEFAULT_DIR, MANIFEST_PATH, sha256File, officialDiff, buildManifest, parseArgs, main };
+module.exports = { META, ASSETS, OFFICIAL, DEFAULT_DIR, MANIFEST_PATH, sha256File, officialDiff, todayStamp, buildManifest, parseArgs, main };

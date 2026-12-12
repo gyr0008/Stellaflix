@@ -3,7 +3,7 @@
   "platform": "win32-x64",
   "stagingDir": "_up_/media",
   "packagedDir": "resources/media",
-  "verifiedAt": "2026-12-07",
+  "verifiedAt": "2026-12-12",
   "assets": [
     {
       "name": "ffmpeg",
