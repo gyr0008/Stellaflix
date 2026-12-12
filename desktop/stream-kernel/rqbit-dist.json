@@ -7,7 +7,7 @@
   "sourceUrl": "https://github.com/ikatson/rqbit/releases/download/v9.1.0/rqbit.exe",
   "license": "Apache-2.0",
   "authenticode": "NotSigned",
-  "verifiedAt": "2026-12-06",
   "sizeBytes": 12760064,
-  "sha256": "9fb0c0dbe63ea7ca04611039e0244e570d115e79d3a0d4ac2bba22b9d80f3cbc"
+  "sha256": "9fb0c0dbe63ea7ca04611039e0244e570d115e79d3a0d4ac2bba22b9d80f3cbc",
+  "verifiedAt": "2026-12-12"
 }

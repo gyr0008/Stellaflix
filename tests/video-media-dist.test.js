@@ -416,7 +416,7 @@ test('D1-media：fonts.conf/mpv.com 不纳入清单的理由已在 README/SOURCE
   }
 });
 
-test('D2-media：verifiedAt 由构建脚本当天生成，不写死在 META（对齐 rqbit 口径）', () => {
+test('D2-media：verifiedAt 由构建脚本当天生成，不写死在 META（对齐 rqbit 口径）', (t) => {
   assert.match(buildScript.todayStamp(), /^\d{4}-\d{2}-\d{2}$/, 'todayStamp 应为本地日期');
   assert.strictEqual(buildScript.todayStamp(new Date(2026, 11, 7)), '2026-12-07', '应补零且用本地时区月日');
   assert.ok(
@@ -425,14 +425,19 @@ test('D2-media：verifiedAt 由构建脚本当天生成，不写死在 META（�
   );
   assert.match(mediaDist.readManifest().verifiedAt, /^\d{4}-\d{2}-\d{2}$/, '入库清单 verifiedAt 应为日期');
 
-  // 仅当本机已投放真实资产时验证「构建产物当天生成」；缺文件则跳过（CI 无二进制属预期）
+  // 仅当本机已投放真实资产时验证「构建产物当天生成」；缺文件则显式 skip（CI 无二进制属预期）
   const staged = path.join(ROOT, '_up_', 'media');
   const required = buildScript.ASSETS.every((m) => fs.existsSync(path.join(staged, m.fileName)));
-  if (!required) return;
+  if (!required) {
+    t.skip('本机未投放媒体资产（_up_/media 缺运行时二进制），跳过构建产物日期断言');
+    return;
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-d2-date-'));
   try {
+    // 先取期望值再构建：避免构建跨本地午夜时 todayStamp() 漂移导致假失败（对齐 stream-kernel-dist 写法）
+    const expectedStamp = buildScript.todayStamp();
     const { manifest } = buildScript.buildManifest(staged, { manifestPath: path.join(dir, 'manifest.json') });
-    assert.strictEqual(manifest.verifiedAt, buildScript.todayStamp(), '构建产物 verifiedAt 应为生成当天');
+    assert.strictEqual(manifest.verifiedAt, expectedStamp, '构建产物 verifiedAt 应为生成当天');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
