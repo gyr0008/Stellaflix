@@ -21,7 +21,7 @@
 |---|---|---|
 | R0 | 推送本地 main → origin/main（调度侧执行；须主人明确授权后运行；完成后核对 `git rev-list --count origin/main..HEAD` = 0） | ✅ 完成 |
 | R1 | 安装包重建与资产核验：`npx electron-builder --win`（直接调用以跳过 `bundle:check`，事后补跑门禁）→ 包内 `resources/resources/{rqbit,media,licenses}` 存在性与哈希逐一核对 → 隔离目录实跑包内二进制 `--version`（ffprobe/mpv/ffmpeg）→ 实测体积（Setup.exe / win-unpacked / 较 0.1.2 增量）→ **保留 Setup.exe 并登记 SHA256** 供主人真机验证使用，其余中间产物核对后清理；结果写入本文档 | ✅ |
-| R2 | 真机验证清单（纯文档批，不写实现）：逐条覆盖 ① 完整 Electron QA（overlay 嵌入/销毁时序、连播代次）② 固定网络公网 swarm Range 矩阵与 ±60s seek ③ GUI 安装向导 + SmartScreen + 杀软实扫 ④ `/D=` 静默定制目录；每条给出命令/操作、判据、取证方式、结论升级条件 | ⬜ |
+| R2 | 真机验证清单（纯文档批，不写实现）：逐条覆盖 ① 完整 Electron QA（overlay 嵌入/销毁时序、连播代次）② 固定网络公网 swarm Range 矩阵与 ±60s seek ③ GUI 安装向导 + SmartScreen + 杀软实扫 ④ `/D=` 静默定制目录；每条给出命令/操作、判据、取证方式、结论升级条件 | ✅ |
 
 （如 R1 实测体积超出发版预算，另立 R3 登记裁剪候选方案；本计划不实施裁剪。）
 
@@ -39,7 +39,7 @@
 |---|---|---|---|
 | R0 | ✅ 完成 | 无文件改动（仅推送） | `git push origin main`：`3e8ab3d..261e6b9`，exit=0；fetch 复核 `origin/main..HEAD` = 0、`origin/main` = `261e6b9`。131 个提交已备份到远端 |
 | R1 | ✅ 完成 | `75c15fa` + `fe8da6a` | Setup.exe 232,486,183 B，SHA256 `8224B8AA…79246`；包内资产哈希全 PASS；隔离实跑三 exe 版本正确；测试 397/397（执行时刻口径）；双子 reviewer 无 P1/P2 |
-| R2 | ⬜ | | |
+| R2 | ✅ 完成 | 提交号待补登 | 「R2 真机验证清单」6 条（R2-1～R2-6）；测试 398/398（执行时刻口径）；双子 reviewer 待做 |
 
 ## R1 交付记录（2026-12-13）
 
@@ -66,3 +66,116 @@
   2. 证据边界：`win-unpacked` 已清理，其总字节与包内 licenses 逐文件哈希不可直接复验；现有证据=暂存源=清单基准+extraResources 映射，三方一致；如需强证据，可在真机装包后补一次包内核对（并入 R2 清单）。
   3. 并发会话旁证缺口：`public/vendor/folia/assets/subtitleOverlayLayout-CgroAjP4.js` 被删且无同名新哈希对应物（其余 43 个均成对），属 Folia 会话 WIP，由其收口自查，非 R1 所致。
   4. 远端观察：origin/main 停在 `867de63`，本地 ahead=2（`75c15fa`/`fe8da6a`），由调度侧补推。
+
+## R2 真机验证清单（2026-12-13，纯文档批）
+
+- 验证对象：R1 保留的 `dist/Stellaflix-0.1.4-Setup.exe`（SHA256 `8224B8AA8E01F8DBEAC54E69C3A5ABA0E698896B766FA9186BE653D18BE79246`）。执行环境＝主人真机 Windows x64；本环境沙箱无法提权/交互/公网 P2P，以下各项一律在真机执行。
+- 源码实证口径：应用内入口/命令全部来自仓库源码（逐条括注文件与行号）；无法从源码确认的显示为「需在真机上确认入口」，未杜撰 UI 路径。
+- 通用前置（所有条目）：备份 `%APPDATA%\Stellaflix\`（含 `library.db`、`stream-kernel-settings.json`、`StellaMedia\stream-index.json`）；记录网络条件（`Get-NetConnectionProfile`、出口 IP、VPN/代理状态）；确认 D–Z 盘存在性与杀软实时防护开启；记录系统版本与杀软产品。
+- 结论升级总原则：任一条失败即按该条「结论升级条件」处理并新开缺陷登记；不得把 BLOCKED 写成通过。
+
+### R2-1 完整 Electron QA（mpv overlay 嵌入/销毁时序 + 连播代次）
+
+- 目的：补齐 B7 项 4 的完整 Electron 会话缺口——overlay 真实嵌入/销毁时序（退出、切源、异常路径）与连播代次守卫。
+- 前置：
+  - 隔离 userData 通道（与 `scripts/electron-real-app-forensics-v4.js` 同款）：复制真实曲库 `C:\Users\Administrator\AppData\Roaming\Stellaflix\library.db` 到独立目录；设置 `STELLAFLIX_STARTUP_QA_USER_DATA=<绝对路径>`（main.js:177 要求绝对路径且 `STELLAFLIX_STARTUP_QA_HIDDEN=1` 才生效）、`STELLAFLIX_USER_DATA=<同一目录>`。
+  - **可见性修正**：v4 脚本固定 `STELLAFLIX_STARTUP_QA_HIDDEN=1`（主窗口 opacity=0）。overlay 视觉核查必须用可见实例——复制脚本后改 `HIDDEN=0`（或不设）并保留隔离 userData；仅在仍撞单实例锁时追加 `STELLAFLIX_NO_SINGLE_INSTANCE=1`（main.js:7172 的崩溃诊断旁路，只绕锁不改行为）。
+  - BT 内核已开启：见 R2-2 前置（mode=on/gray）。样本：一个可播 magnet（或安装态已有缓存任务）、一个多集连播样本、一个异常样本（无效 magnet / 断网）。
+- 步骤与人工 GUI 交互（下列动作不可由脚本替代，必须人工点击/观察）：
+  1. 进入顶部导航「汇联」（`public/video/nav.js:21`）→ 粘贴 magnet →「加入下载」→ 等元数据 → 点播放。
+  2. 观察原生子窗口覆盖 `.huilian-stage` 矩形（`huilian-page.js` 舞台节点；overlay 由 `desktop/ipc-video.js:529 mpv-overlay-create` 创建并返回 `hwnd`）。
+  3. 关闭播放器（控件条关闭/离开汇联页触发 `unmount → destroyBar`）。
+  4. 播放中切换片源（`source-adapter-mpv.js` exclusive=true 语义：新起播会销毁旧 player）。
+  5. 异常路径：无效 magnet / 断网 / 手动删除任务后停止。
+  6. 连播：player-controller 模式置「连播」（`player.js:72-118`，MODE_ORDER/MODE_LABEL/自动下一集），seek 至片尾触发下一集。
+- 观测命令（DevTools 可用时，经 preload 白名单）：`await window.stellaflixVideo.player.list()`（preload-video.js `CHANNELS.mpvList`）、`await window.stellaflixVideo.player.assetInfo()`；任务行 pct/state（`huilian-page.js:190`）。
+- 判据（逐条可判）：
+  - 起播：出现恰好 1 个 overlay 原生窗覆盖舞台矩形；`player.list()` 长度 1 且 `overlayId` 非空。
+  - 退出/切源/异常：动作完成后 `player.list()` 为空、无残留 always-on-top 窗；切源时旧 overlay 先回收再建新；异常时错误条可见且无幽灵 overlay。
+  - 连播：当前集播完自动起下一集，旧 overlay 回收、新 overlay 建立，无双重画面；切换路由后再回调不画进新页（`mountGen`/`gen` 守卫）。
+- 取证方式：每步截图（overlay 出现/消失时刻）、DevTools console 输出、`<QA userData>\startup-error.log` 与 `startup-state.json`（main.js:2350）、任务行 pct 录屏。
+- 结论升级条件：任一判据失败 → 新开缺陷登记；若复现 `--wid` 悬空/销毁时序残留（【长城·余烬】E4 遗留项），按 P1 回退到该批承接处理。
+
+### R2-2 固定网络公网 swarm 复测（rqbit Range 矩阵 + ±60s seek）
+
+- 目的：在不受沙箱 UDP/DHT/BT peer TCP 限制的真机固定网络下，验证 rqbit 公网 swarm 取流与 seek；移除 B7 项 3 的 BLOCKED。
+- 前置（网络）：
+  - 记录出口 IP、运营商、VPN/代理开关。
+  - UDP/DHT 连通性探测（示例，需管理员 PowerShell）：
+    ```powershell
+    $u=New-Object System.Sockets.UdpClient; $u.Client.ReceiveTimeout=3000
+    $msg=[Text.Encoding]::ASCII.GetBytes('d1:ad2:id20:abcdefghij0123456789e1:q9:find_node1:t2:aa1:y1:qe')
+    $u.Send($msg,$msg.Length,'dht.transmissionbt.com',6881) | Out-Null
+    $ep=New-Object Net.IPEndPoint([Net.IPAddress]::Any,0); $r=$u.Receive([ref]$ep); 'DHT_OK'
+    ```
+    收到响应＝DHT 可用；超时≠阻断（可能无响应），**最终判据以 rqbit stats 的 `peers.liveTcp/liveUtp > 0` 为准**（B7 口径）。
+  - BT peer TCP 出口：对样本 magnet 的 tracker 做 `Test-NetConnection`（TCP）；同样以实际 peer 连接数为准。
+- 前置（应用内开启 BT，源码实证二选一）：
+  - 界面路径：顶部导航「汇联」（`public/video/nav.js:21`）→ 输入行右侧「流式设置」按钮（`public/video/huilian-page.js:451`，id `huilian-stream-settings`）→ 弹窗（`public/video/stream-kernel-settings.js:85` 标题「流式内核设置（rqbit）」）内核模式下拉（同文件 :24-28）选「开启（默认流式，失败回落 qBt）」→「保存」。
+  - 离线兜底：编辑 `%APPDATA%\Stellaflix\stream-kernel-settings.json` 为 `{"version":1,"overrides":{"mode":"on"}}` 后重启（`desktop/stream-kernel/settings-store.js:26/93`）。缺省 `off`，未改则内核不生效。
+- 步骤 A（应用内行为）：加入 magnet → 等元数据（≤60s）→ 播放 → 轮询 `window.stellaflixVideo.stream.list()`（preload-video.js:129，返回 progress/peers/dlRate/state）→ 播放中做 **+60s 与 −60s seek 各一次** → 继续至结束或删除任务。
+- 步骤 B（协议级 Range 矩阵，独立 rqbit，使用随包二进制 `<install>\resources\resources\rqbit\rqbit.exe` 或 `_up_\resources\rqbit\rqbit.exe`）：
+  - 以已知 Basic Auth 启动（env `RQBIT_HTTP_BASIC_AUTH_USERPASS=user:pass`，与 `desktop/stream-kernel/index.js:512` 同口径；**需在真机上确认入口/鉴权方式**），`POST /torrents`（body=magnet）取得 id。
+  - 对 `/torrents/{id}/stream/0` 依次发（均带 `Authorization: Basic`）：
+    - 显式起点 `Range: bytes=0-4095`（期望 `206` + `Content-Range: bytes 0-4095/<total>`）；
+    - 中点 `Range: bytes=<total/2>-<total/2+4095>`；
+    - 近尾段 `Range: bytes=<total-4096>-<total-1>`；
+    - 对照反例 `Range: bytes=-4096`（suffix range，POC-B 已知不支持，仅登记现象，不作通过依据）。
+  - 硬约束：**必须显式起点**；禁止用 suffix range 作为通过证据。
+- 判据：三个显式区间均返回 `206` 且 Content-Range 边界与请求一致、实收字节数吻合；应用内 ±60s seek 后 5s 内 time-pos 落在目标 ±2s；swarm 判据＝出现真实活跃 peer（liveTcp 或 liveUtp > 0）且 Range 实际取到字节。`progressBytes` 预分配数字不得作为取流证据（B7 口径）。
+- 取证方式：`stream.list()/status()` 输出、rqbit `GET /torrents/{id}/stats/v1`（`normalizeStats` 字段 peers.seen/live_tcp/live_utp、dlRateMbps，`desktop/stream-kernel/rqbit-client.js:323-350`）、应用日志（`startup-error.log`）、网络条件记录、Range 请求原始响应头留档。
+- 结论升级条件：元数据可取但无活跃 peer / Range 超时 → 如实 BLOCKED 登记（同 B7 口径），不算通过；Range 通而 seek 超差 → 缺陷登记；若 suffix range 意外可用 → 更新 POC-B 结论（不阻塞本批）。
+
+### R2-3 GUI 安装向导 + SmartScreen + 杀软实扫
+
+- 目的：验证真实用户首次安装链路、SmartScreen 处置与杀软静态扫描结果。
+- 前置：包未签名（package.json `build.win.signAndEditExecutable:false`），预期 SmartScreen 出现「未知发布者」；准备未安装过 Stellaflix 的账户或虚拟机；记录杀软产品（Windows Defender / 第三方）。
+- 步骤（逐步）：
+  1. 双击 `dist\Stellaflix-0.1.4-Setup.exe`。
+  2. SmartScreen 弹「Windows 已保护你的电脑」→「更多信息」→「仍要运行」。
+  3. UAC 提权（nsis `perMachine=false`，装到 HKCU；记录是否弹 UAC）。
+  4. 欢迎页（显示默认位置）→ 目录页（安装器自定义目录页 `installer.nsh:875`，是否出现以真机为准）→ 可修改安装位置 → 安装进度 → 完成页。
+  5. 完成页分别以勾选/取消「运行 Stellaflix」各跑一次；用开始菜单/桌面快捷方式（package.json `createDesktopShortcut/createStartMenuShortcut:true`）启动。
+- 判据：五步均可完成、无安装报错；安装根含主程序、`resources\`、`Uninstall Stellaflix.exe`；「应用和功能」出现 Stellaflix 0.1.4；完成页启动后主窗口正常显示。
+- 杀软实扫：Windows Security → 病毒和威胁防护 → 自定义扫描 → 分别选 `dist\Stellaflix-0.1.4-Setup.exe` 与安装目录；或 `MpCmdRun.exe -Scan -ScanType 3 -File <path>`；读取结果（无威胁/检出列表）；第三方杀软同理手动扫描并导出报告。
+- 取证方式：每步截图（SmartScreen 弹框与「仍要运行」两帧必录）、安装目录文件清单、杀软报告 / `Get-MpThreatDetection` 输出、卸载注册表项截图。
+- 结论升级条件：SmartScreen 无法绕过或安装被拦截 → 发版阻塞项，评估代码签名；杀软检出 → 隔离样本并复核 SHA256 是否等于 R1 登记值（防误报/篡改），确认篡改则回到 R1 核验链重新打包。
+
+### R2-4 `/D=` 静默定制目录
+
+- 目的：验证静默安装可被指定到任意目标目录（E2/a442357 遗留）。
+- 前置：目标盘存在且非 C 盘（本机存在 D–Z 时安装器拦截 C 盘非专属目标，installer.nsh:760-770）；目标目录为空或不存在；关闭占用。
+- 命令：`dist\Stellaflix-0.1.4-Setup.exe /S /D=D:\test-install\Stellaflix`（或 `/D=D:\test-install`；归一化规则 installer.nsh:389-419 会在未以 `\Stellaflix` 结尾时补名，期望落点 `D:\test-install\Stellaflix`）。
+- 判据：ExitCode=0；内容完整落入目标目录——`Stellaflix.exe`、`resources\app\`、`resources\resources\{rqbit,media,licenses}\`、标记文件 `.stellaflix-install-root`（installer.nsh:46/83）；默认盘根无新增 Stellaflix 目录；注册表两项 InstallLocation 均指向目标：
+  - `HKCU\Software\3fe50050-aec3-5550-91dd-252c296ae3aa`
+  - `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\3fe50050-aec3-5550-91dd-252c296ae3aa`
+  （GUID 由 appId `com.stellaflix.desktop` 经 app-builder `UUID.v5` 推出，E2 实测同名键。）
+- 取证方式：安装前后目录 diff、注册表查询截图、marker 文件内容、`/S` 退出码。
+- 结论升级条件：若内容未落入目标而落默认盘 → 按 a442357 承接建议，在 installer.nsh `StellaflixUsePreferredInstallDir` 增加「解析失败且 `$INSTDIR` 非模板默认落点即保留」守卫（当前解析失败分支无条件走注册地/首选盘，installer.nsh:247-253）；**该改动必须在真机复验通过后**才可合入，禁止凭沙箱结论改动（a442357 判定本沙箱剥离 `/D=` 参数）。
+
+### R2-5 附加 A：安装态 resources/media 解析确认
+
+- 目的：确认安装后 ffprobe/mpv 命中 `<resourcesPath>\resources\media`（`desktop/video-config.js:51-55 packagedMediaDir` 与 ffprobeCandidates 安装态候选；`desktop/mpv-controller.js:510 resolveMpvAssets`）。
+- 前置：R2-3 或 R2-4 任一成功安装；备好 R1 登记的哈希口径（media-dist 基准）。
+- 步骤：
+  1. 文件判据：`<install>\resources\resources\media\{ffmpeg.exe,ffprobe.exe,mpv.exe,d3dcompiler_43.dll}` 存在，大小/SHA256 与 R1 交付记录一致。
+  2. 运行态判据（开发机有 Node 时）：以 `process.resourcesPath='<install>\resources'` 加载安装态 `desktop/video-config.js` / `desktop/quality/media-dist.js` / `desktop/stream-kernel/index.js`（等价于 E2 的 `_scratch/e2-install-state-check.js` 手法），断言 `resolveFfprobePath` 命中安装态 ffprobe、media-dist 四资产 `verify:true` 全 `verified=true`、rqbit `diagnoseRqbitExecutable` 返回 found 且 `integrityChecked=true`。
+  3. 应用内判据（DevTools 可用时）：`await window.stellaflixVideo.player.assetInfo()` 的 `exe/ffprobe/ffmpeg` 指向安装态 media 目录。
+- 判据：三处解析一致指向 `<install>\resources\resources\media\`；任一缺失或校验失败即判失败。
+- 取证方式：路径与 SHA256 清单、脚本 stdout、assetInfo JSON。
+- 结论升级条件：未命中安装态而回退 `_up_/media` 或裸 PATH → 缺陷登记（分包路径丢失）；哈希不符 → 视为分发损坏，回到 R1 核验链。
+
+### R2-6 附加 B：随包许可 / NOTICE 查看入口
+
+- 目的：确认合规文本随包可视（GPL/Apache 全文 + 源码要约）。
+- 前置：R2-3/R2-4 任一成功安装。
+- 步骤：打开 `<install>\resources\resources\licenses\rqbit\{LICENSE.Apache-2.0.txt,SOURCE.md}` 与 `<install>\resources\resources\licenses\media\{LICENSE.GPL-2.0.txt,LICENSE.GPL-3.0.txt,SOURCE.md}`（源目录 `licenses/rqbit`、`licenses/media`，extraResources 映射 package.json:34/44）；打开 `<install>\resources\app\NOTICE.md`（package.json `files` 含 `NOTICE.md`，`asar:false` 故直接可见）。
+- 判据：五文件齐全且与 R1 登记的 licenses 源 SHA256 一致；NOTICE.md 可打开且含源码要约段落。
+- 取证方式：文件列表 + SHA256 清单截图。
+- 结论升级条件：缺文件或哈希不符 → 合规缺陷，发版前必须修复。
+
+### R2 执行记录
+
+- 本批为纯文档批：仅修改本计划文档；未新增用例、未改实现。
+- 测试口径：提交前 `node tests/run-all.js` = **398/398 全部通过**（共享脏工作区、执行时刻口径；较 R1 的 397 多 1，系并发会话新增用例，非本批改动）。
+- 未执行（转入真机）：R2-1～R2-6 全部条目。本环境不可得项均未伪造结论。
