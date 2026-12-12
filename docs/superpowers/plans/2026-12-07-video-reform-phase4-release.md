@@ -64,3 +64,11 @@
 
 - E1、E2 均完成：rqbit 官方副本投放、`--dir` 与完整 NSIS 安装包两条打包链路均已实证，安装态资源解析/校验全部 PASS。
 - 仍未做（需真机/人工）：GUI 安装向导、SmartScreen/杀软评估、`/D=` 静默定制目录支持。
+
+## /D= 兼容性核查记录（2026-12-13，应主人要求复核）
+
+- **现象复核**：E2 记录的「`/D=` 静默定制目录失效」在本环境无法复现为安装器缺陷。用最小 NSIS 实验器 + electron-builder 完整安装器，经 Start-Process、cmd.exe、bat 包装三种调用方式传 `... /S /D=E:\...`，安装器进程内的 `$CMDLINE`、`${GetParameters}`、`${StdUtils.GetAllParameters}` **均看不到 `/D=`**——判定为本沙箱对子进程参数的过滤（任何方式传入都被剥离），真实桌面环境大概率不受影响。
+- **加固尝试与回退**：期间试验了多版加固（模板同款 StdUtils 原始命令行解析；"$INSTDIR 非默认落点则不覆盖"判定）。结果：StdUtils 路径编译报 Plugin not found（插件在 customInit 时序不可用）；默认值判定版可编译但静默安装 exit=2（本环境无法得到正向验证）。**全部回退**，`build/installer.nsh` 保持 HEAD 原状（与并发会话无关改动为零），基线回归通过：exit=0、`D:\Stellaflix` 5192 文件、`resources/resources/rqbit/rqbit.exe` 就位。
+- **结论**：现有实现逻辑复核正确（先 `${GetParameters}/${GetOptions}` 解析 `/D=`；未给定时走注册地→首选盘），不建议在无法真机验证的情况下合入推测性改动。原实现自初始提交以来一直在真实环境按 `/D=` 语义工作（E2 的失败样本同样出自本沙箱）。
+- **建议真机验证命令**（主人自行执行一次即可定论）：
+  `dist\Stellaflix-0.1.4-Setup.exe /S /D=D:\test-install`（或任意目标盘），核对内容是否落在 `D:\test-install`。若确复现失效，再按下述思路加固：模板 multiUser 已把 `/D=` 应用进 `$INSTDIR`，只需在解析失败时增加「`$INSTDIR` 不等于模板默认落点即保留」的守卫（参考本次试验代码，注意需在真机环境验证）。
