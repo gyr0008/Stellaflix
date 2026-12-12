@@ -252,3 +252,38 @@ test('B2-store：删目录失败保留条目与计数；恢复后可重试（不
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('D1-store：deleteFiles=true 且删目录失败——保留条目/计数，失败后 forget 转残留；不存在分支不误报', () => {
+  const tmp = mkTmp('d1-rm-fail');
+  try {
+    const cacheDir = path.join(tmp, 'cache');
+    const store = createStreamStore({
+      cacheDir,
+      maxCacheBytes: 10000,
+      fsImpl: {
+        rmSync: () => { throw new Error('EBUSY'); },
+      },
+    });
+    seedDir(store, A, 64);
+    store.put({ btih: A, name: 'A', taskId: '1', addedAt: 1 });
+
+    assert.strictEqual(store.remove(A, { deleteFiles: true }), true, '曾存在应返回 true');
+    assert.ok(store.get(A), '删目录失败必须保留索引条目');
+    assert.strictEqual(store.stats().totalBytes, 64, '计数不得虚减');
+    assert.strictEqual(store.remove(A, { deleteFiles: false }), true, '失败后仍可 forget 转残留账');
+    assert.strictEqual(store.stats().residualCount, 1);
+
+    // 本就不存在的 btih：即便删目录抛错也不得误报「曾有条目」
+    let rmCalled = false;
+    const probe = createStreamStore({
+      cacheDir: path.join(tmp, 'cache2'),
+      fsImpl: {
+        rmSync: () => { rmCalled = true; throw new Error('ENOENT'); },
+      },
+    });
+    assert.strictEqual(probe.remove(B, { deleteFiles: true }), false, '不存在应返回 false');
+    assert.strictEqual(rmCalled, true, 'deleteFiles=true 必须尝试删目录');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

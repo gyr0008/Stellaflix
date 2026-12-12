@@ -25,6 +25,10 @@
 - 对应源码获取途径：mpv master commit
   https://github.com/mpv-player/mpv/archive/55d3feb45c3dda1afd02b3087d3463c57d6514f7.tar.gz
   （完整 commit `55d3feb45c3dda1afd02b3087d3463c57d6514f7`，2026-11-05）
+- 随包支持文件：`mpv.com`（Windows 无控制台启动器）、`fonts.conf`（fontconfig
+  配置）同属该官方归档，随 `resources/media/` 整体复制。二者为**非运行期按名解析
+  的资产**，故不逐文件纳入 `desktop/quality/media-dist.json`；完整理由见
+  `_up_/media/README.md`「支持文件为何不逐文件列入清单」。
 
 ## d3dcompiler_43.dll（Microsoft Software License Terms，专有）
 

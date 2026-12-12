@@ -14,10 +14,21 @@
 | `mpv.exe` | v0.42.0-5-g55d3feb45 | [SourceForge mpv-player-windows](https://sourceforge.net/projects/mpv-player-windows/files/64bit-v3/)（shinchiro CI 构建，mpv.io 官方 Windows 分发） | GPL-2.0-or-later | NotSigned |
 | `d3dcompiler_43.dll` | 10.0.18362.1（Windows SDK） | 随 mpv 构建再分发的微软运行时组件 | Microsoft Software License Terms（专有，非 GPL） | Valid (Microsoft Corporation) |
 
-随包支持文件（不单独列入清单，随目录整体复制）：`mpv.com`、`fonts.conf`。
+随包支持文件：`mpv.com`、`fonts.conf`（随 mpv 官方归档分发，随目录整体复制；
+不逐文件列入 `media-dist.json` 的理由见下节「支持文件为何不逐文件列入清单」）。
 现行上游 Windows mpv 为**静态构建**（mpv.exe 自带 FFmpeg / libplacebo 等），
 不再附带 `mpv-1.dll`；`video-config` 的 `dllPath` 默认已置空（旧式 libmpv 布局
 需显式配置才校验 DLL）。
+
+### 支持文件为何不逐文件列入清单
+
+`mpv.com`（Windows 无控制台启动器）与 `fonts.conf`（fontconfig 配置）确属 mpv
+官方归档组件，但二者都是**非运行期按名解析的资产**：没有任何代码路径单独查找或
+校验它们（`video-config` 只解析 ffprobe / mpv / ffmpeg 路径，`desktop/quality/
+media-dist.js` 的存在性解析也只针对清单内的运行时文件）。把它们逐文件纳入
+`media-dist.json` 只会扩大 fail-close 面而不产生实际保护；其分发完整性由
+`extraResources` 的整目录复制与归档 SHA256 版本锚点共同保证。若日后出现
+「按名加载支持文件」的代码路径，再补入清单并配独立基准。
 
 ## GPL 许可证与源码获取途径
 

@@ -30,6 +30,7 @@ const DEFAULT_BIN = path.join(ROOT, '_up_', 'resources', 'rqbit', 'rqbit.exe');
 const MANIFEST_PATH = path.join(ROOT, 'desktop', 'stream-kernel', 'rqbit-dist.json');
 
 // v9.1.0 固定元数据（升级版本时改这里，并同步 licenses/rqbit/SOURCE.md）
+// verifiedAt 不写死：每次构建按当天日期生成（D1），清单反映真实生成时点。
 const META = Object.freeze({
   name: 'rqbit',
   version: '9.1.0',
@@ -39,8 +40,16 @@ const META = Object.freeze({
   sourceUrl: 'https://github.com/ikatson/rqbit/releases/download/v9.1.0/rqbit.exe',
   license: 'Apache-2.0',
   authenticode: 'NotSigned',
-  verifiedAt: '2026-12-06',
 });
+
+/** 本地时区当天日期（YYYY-MM-DD）；可注入 Date 便于测试。 */
+function todayStamp(date) {
+  const d = date || new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return y + '-' + m + '-' + day;
+}
 
 // 独立基准：官方 v9.1.0 Windows x64 release 的实测摘要与体积（POC-B 记录）
 const OFFICIAL = Object.freeze({
@@ -90,7 +99,7 @@ function buildManifest(binPath, opts) {
     {},
     META,
     diff.length ? { officialMismatchAccepted: true } : {},
-    { sizeBytes, sha256: hash },
+    { sizeBytes, sha256: hash, verifiedAt: todayStamp() },
   );
   fs.writeFileSync(o.manifestPath || MANIFEST_PATH, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
   return { manifest, binPath: p };
@@ -127,4 +136,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { META, OFFICIAL, DEFAULT_BIN, MANIFEST_PATH, sha256File, officialDiff, buildManifest, parseArgs, main };
+module.exports = { META, OFFICIAL, DEFAULT_BIN, MANIFEST_PATH, sha256File, officialDiff, todayStamp, buildManifest, parseArgs, main };

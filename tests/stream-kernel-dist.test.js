@@ -421,3 +421,46 @@ test('B4-dist：构建脚本独立基准——非官方二进制默认拒绝写�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('D1-rqbit：verifiedAt 构建期生成（当天日期），不写死', () => {
+  const stamp = buildScript.todayStamp();
+  assert.match(stamp, /^\d{4}-\d{2}-\d{2}$/);
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  assert.strictEqual(stamp, now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()));
+  assert.strictEqual(buildScript.todayStamp(new Date(2026, 11, 7)), '2026-12-07', '注入时钟应可复现');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-d1-rqbit-'));
+  try {
+    const fake = path.join(dir, 'rqbit.exe');
+    fs.writeFileSync(fake, Buffer.from('self-built-d1'));
+    const out = path.join(dir, 'manifest.json');
+    const { manifest } = buildScript.buildManifest(fake, { acceptMismatch: true, manifestPath: out });
+    assert.strictEqual(manifest.verifiedAt, stamp, '清单 verifiedAt 应为构建当天');
+    assert.ok(!('verifiedAt' in buildScript.META), 'META 不应再固化日期');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('D1-rqbit：校验失败 hint 改为「开发者自用构建」口径（普通用户不可达开关）', () => {
+  const orig = distMod.readManifest;
+  const { path: cand, buf } = tmpCandidate('hint-d1', Buffer.from('wrong-binary-d1'));
+  try {
+    distMod.readManifest = () => ({ version: '9.1.0', sha256: 'a'.repeat(64), sizeBytes: buf.length });
+    const h = loadKernel({ files: { [cand]: buf } });
+    const d = h.mod.diagnoseRqbitExecutable({ executable: cand });
+    assert.strictEqual(d.error, 'RQBIT_CHECKSUM_MISMATCH');
+    assert.ok(d.hint.includes('开发者自用构建'), d.hint);
+    assert.ok(d.hint.includes('普通用户'), d.hint);
+
+    distMod.readManifest = () => null;
+    const h2 = loadKernel({ files: { [cand]: buf } });
+    const d2 = h2.mod.diagnoseRqbitExecutable({ executable: cand });
+    assert.strictEqual(d2.error, 'RQBIT_DIST_MANIFEST_INVALID');
+    assert.ok(d2.hint.includes('开发者自用构建'), d2.hint);
+    assert.ok(d2.hint.includes('普通用户'), d2.hint);
+  } finally {
+    distMod.readManifest = orig;
+  }
+});

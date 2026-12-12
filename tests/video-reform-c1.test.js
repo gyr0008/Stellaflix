@@ -269,6 +269,33 @@ test('C1-store：同 btih 重新入索引即清除残留，不重复计数；目
   }
 });
 
+test('D1-store：残留目录消失时 stats() 销账后落盘——索引不留幽灵条目', () => {
+  const tmp = mkTmp('residual-prune-persist');
+  try {
+    const cacheDir = path.join(tmp, 'cache');
+    const A = 'f'.repeat(40);
+    const store = createStreamStore({ cacheDir, maxCacheBytes: 100000 });
+    seedDir(store, A, 512);
+    store.put({ btih: A, name: 'A', taskId: '1', addedAt: 1 });
+    store.remove(A, { deleteFiles: false });
+    assert.strictEqual(store.stats().residualCount, 1, '前置：残留账成立');
+    const rawBefore = JSON.parse(fs.readFileSync(store.indexPath, 'utf8'));
+    assert.ok(rawBefore.residuals[A], '前置：残留账已随索引落盘');
+
+    fs.rmSync(store.storePath(A), { recursive: true, force: true });
+    assert.strictEqual(store.stats().residualCount, 0, '磁盘已消失的残留应销账');
+    const rawAfter = JSON.parse(fs.readFileSync(store.indexPath, 'utf8'));
+    assert.ok(!rawAfter.residuals[A], '内存销账必须落盘，索引不得残留幽灵条目');
+
+    // 新实例直接读索引即干净（无需再次扫描磁盘）
+    const fresh = createStreamStore({ cacheDir, maxCacheBytes: 100000 });
+    assert.strictEqual(fresh.stats().residualCount, 0);
+    assert.strictEqual(fresh.stats().totalBytes, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('C1-store：索引交叉去重——同一 btih 同时挂 entries/residuals 时丢弃残留', () => {
   const tmp = mkTmp('residual-dedupe');
   try {

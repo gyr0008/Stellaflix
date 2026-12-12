@@ -39,7 +39,7 @@
  *
  * B4：解析命中后按 desktop/stream-kernel/rqbit-dist.json 做 SHA256 轻校验，
  * 校验失败报 RQBIT_CHECKSUM_MISMATCH（固定码，不静默）；可用
- * streamKernel.skipIntegrityCheck=true 显式跳过（自用构建场景）。
+ * streamKernel.skipIntegrityCheck=true 显式跳过（仅开发者自用构建场景）。
  */
 
 const { spawn, spawnSync } = require('child_process');
@@ -188,7 +188,8 @@ function diagnoseRqbitExecutable(cfg) {
       candidates,
       error: 'RQBIT_DIST_MANIFEST_INVALID',
       hint: '未找到或无法解析 desktop/stream-kernel/rqbit-dist.json：为避免静默跳过校验，'
-        + '内核拒绝启动；请重新安装或确认自用构建后配置 streamKernel.skipIntegrityCheck=true。',
+        + '内核拒绝启动；请重新安装官方分发包（streamKernel.skipIntegrityCheck=true '
+        + '仅供开发者自用构建跳过校验，普通用户不可达该开关）。',
       rejected: undefined,
       integrityChecked: false,
     };
@@ -232,8 +233,9 @@ function diagnoseRqbitExecutable(cfg) {
     : (rejected.length
       ? 'rqbit.exe 候选未通过完整性检查：' + rejected.map((x) => x.code + '@' + x.path).join(' | ')
         + '。SHA256 预期值见 desktop/stream-kernel/rqbit-dist.json；'
-        + '请改用官方 v' + (manifest.version || '') + ' 二进制，确认自用构建可用 '
-        + 'streamKernel.skipIntegrityCheck=true 跳过。'
+        + '请改用官方 v' + (manifest.version || '') + ' 二进制。'
+        + 'streamKernel.skipIntegrityCheck=true 仅供开发者自用构建跳过校验，'
+        + '普通用户不可达该开关，请重新安装官方分发包。'
       : '请把 rqbit.exe 放到 _up_/resources/rqbit/（或配置 streamKernel.executable 指定绝对路径），'
         + '随包分发需并入 extraResources；内核不会静默回落到 qBt。');
   return {

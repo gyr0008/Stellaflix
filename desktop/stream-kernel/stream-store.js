@@ -403,10 +403,15 @@ function createStreamStore(opts) {
       for (const k of Object.keys(entries)) totalBytes += sizeOfDir(storePathOf(k));
       // C1：残留目录同样计入总量；磁盘上已被外部清理的残留直接销账，不再虚占
       let residualCount = 0;
+      let pruned = false;
       for (const k of Object.keys(residuals)) {
-        if (!fsx.existsSync(storePathOf(k))) { delete residuals[k]; continue; }
+        if (!fsx.existsSync(storePathOf(k))) { delete residuals[k]; pruned = true; continue; }
         residualCount += 1;
         totalBytes += sizeOfDir(storePathOf(k));
+      }
+      // D1：内存销账后立即落盘，避免索引陈旧（否则下次启动又从磁盘读回幽灵残留）
+      if (pruned) {
+        try { persist(); } catch (e) { logger('residual prune persist failed: ' + e.message); }
       }
       return {
         count: Object.keys(entries).length,

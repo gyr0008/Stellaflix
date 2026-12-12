@@ -400,3 +400,18 @@ test('B6-media：.gitignore 忽略投放目录内二进制（README 仍跟踪）
   assert.match(gi, /_up_\/media\/\*\.exe/);
   assert.match(gi, /_up_\/media\/\*\.dll/);
 });
+
+test('D1-media：fonts.conf/mpv.com 不纳入清单的理由已在 README/SOURCE 明示', () => {
+  const m = mediaDist.readManifest();
+  const names = m.assets.map((a) => a.fileName);
+  for (const f of ['fonts.conf', 'mpv.com']) {
+    assert.ok(!names.includes(f), f + ' 属非运行时解析支持文件，不应逐文件列入清单');
+  }
+  const readme = fs.readFileSync(path.join(ROOT, '_up_', 'media', 'README.md'), 'utf8');
+  const source = fs.readFileSync(path.join(ROOT, 'licenses', 'media', 'SOURCE.md'), 'utf8');
+  for (const doc of [readme, source]) {
+    assert.match(doc, /fonts\.conf/, '应点名 fonts.conf');
+    assert.match(doc, /mpv\.com/, '应点名 mpv.com');
+    assert.match(doc, /非运行期按名解析/, '应说明不纳入清单的理由');
+  }
+});

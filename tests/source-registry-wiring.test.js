@@ -267,3 +267,91 @@ test('A7 drpy 索引匹配：drpy 单元按 drpy:<module> 投影参与排序与�
   const order2 = plain(unitOrderViaSearch(ctx2));
   assert.ok(!order2.includes('cms:d1'), 'drpy 投影禁用须跳过该单元：' + order2.join(','));
 });
+
+test('D1 drpy 键口径：无 drpyModule 时按 drpy:<id> 命中（与 source-registry 一致）', () => {
+  const ctx = loadStack({ kazumiRules: [] });
+  seedSources(ctx);
+  ctx.sf.sources.addSource({
+    id: 'mod-b', name: 'T4 无模块名', api: 'http://127.0.0.1:50001/api',
+    type: 'drpy', addedAt: 888,
+  });
+  // 注册表对无 module 的 drpy 源建索引为 drpy:<id>
+  assert.strictEqual(ctx.sf.sourceRegistry.get('drpy:mod-b').kind, 'drpy');
+  ctx.sf.sourceRegistry.setPriority('drpy:mod-b', 96);
+  assert.strictEqual(plain(unitOrderViaSearch(ctx))[0], 'cms:mod-b',
+    '单元顺序应经 drpy:<id> 别名命中高优先级投影');
+
+  // 排序侧同口径：play.sourceRef 带无 module 的 drpy ref 也应命中
+  const got = ctx.ds.sortPlaysByQuality([
+    { from: '1080P', sourceKey: 'cms:mod-b', sourceRef: { type: 'drpy', id: 'mod-b' } },
+    { from: '1080P', sourceKey: 'cms:a' },
+  ]);
+  assert.deepStrictEqual(plain(got.map((x) => x.play.sourceKey)), ['cms:mod-b', 'cms:a'],
+    '无 module 的 drpy 线路应按 drpy:<id> 取到优先级');
+});
+
+test('D1 排序快照：整次 sortPlaysByQuality 只取一次 list()，输出同输入同顺序', () => {
+  const ctx = loadStack({ kazumiRules: [] });
+  seedSources(ctx);
+  ctx.sf.sources.addSource({ id: 'd', name: '站D', api: 'https://d.example/api.php/provide/vod', addedAt: 400 });
+  ctx.sf.sourceRegistry.setPriority('cms:b', 90);
+  ctx.sf.sourceRegistry.setPriority('cms:d', 80);
+  const { ds, sf } = ctx;
+
+  // 快照是否复用看「底层源采集」次数：list() 冻结不可覆写，改测 collectRaw 的源头
+  // SFV.sources.getSources()——旧实现每条 play 都会触发一次全量采集。
+  let collectCalls = 0;
+  const origGetSources = sf.sources.getSources;
+  sf.sources.getSources = function () { collectCalls += 1; return origGetSources.apply(sf.sources, arguments); };
+
+  try {
+    const plays = [
+      { from: '1080P', sourceKey: 'cms:a' }, // 85 / 默认
+      { from: '4K', sourceKey: 'cms:c' },    // 100
+      { from: '1080P', sourceKey: 'cms:b' }, // 85 / 90
+      { from: '蓝光', sourceKey: 'cms:d' },  // 95 / 80
+      { from: '1080P', sourceKey: 'cms:e' }, // 85 / 未登记，按默认
+    ];
+    collectCalls = 0;
+    const first = ds.sortPlaysByQuality(plays);
+    assert.strictEqual(collectCalls, 1, '整次排序应只采集一次（不得每 play 全量 collectRaw）');
+    const second = ds.sortPlaysByQuality(plays);
+    assert.deepStrictEqual(plain(first), plain(second), '同输入必须同顺序、同字段');
+
+    // 期望：4K(100) > 蓝光(95) > 1080P 组按优先级 b(90) 先，其余稳定保序
+    assert.deepStrictEqual(
+      plain(first.map((x) => x.play.sourceKey)),
+      ['cms:c', 'cms:d', 'cms:b', 'cms:a', 'cms:e'],
+      '快照复用后排序结果应与逐条查表一致',
+    );
+  } finally {
+    sf.sources.getSources = origGetSources;
+  }
+});
+
+test('D1 优先级分支：play.sourcePriority 优先于 opts.priority；等于默认值视为无覆盖', () => {
+  const ctx = loadStack({});
+  const { ds } = ctx;
+
+  // play 字段优先：b 自带 100、opts.priority=99；若 opts 被套用到 b 则两者同为 99 → a 先
+  const got = ds.sortPlaysByQuality([
+    { from: '1080P', sourceKey: 'cms:a' },
+    { from: '1080P', sourceKey: 'cms:b', sourcePriority: 100 },
+  ], { priority: 99 });
+  assert.deepStrictEqual(plain(got.map((x) => x.play.sourceKey)), ['cms:b', 'cms:a'],
+    'play.sourcePriority 应覆盖 opts.priority');
+
+  // sourcePriority === 默认 50 → 视为无显式覆盖，保持原顺序
+  const neutral = ds.sortPlaysByQuality([
+    { from: '1080P', sourceKey: 'cms:a', sourcePriority: 50 },
+    { from: '1080P', sourceKey: 'cms:b' },
+  ]);
+  assert.deepStrictEqual(plain(neutral.map((x) => x.play.sourceKey)), ['cms:a', 'cms:b']);
+
+  // 逐条 sourcePriority 不等时按 play 字段排序（opts 不得拉平）
+  const mixed = ds.sortPlaysByQuality([
+    { from: '1080P', sourceKey: 'cms:a', sourcePriority: 20 },
+    { from: '1080P', sourceKey: 'cms:b', sourcePriority: 80 },
+  ], { priority: 50 });
+  assert.deepStrictEqual(plain(mixed.map((x) => x.play.sourceKey)), ['cms:b', 'cms:a']);
+});

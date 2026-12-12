@@ -624,12 +624,14 @@
    * A7：某单元在注册表里的候选 id 列表。
    * CMS/drpy 单元沿用 'cms:<id>' 作为隔离键，而注册表对 drpy 源按 'drpy:<module>' 建索引，
    * 因此 drpy 单元需同时尝试两种键（顺序命中即用）。
+   * D1：回退键口径与 source-registry.js:147 完全一致（`drpyModule || id`），
+   * 不再对 id 做 slice(4)——无 module 时消除静默失配。
    */
   function registryIdsOfUnit(u) {
     var ids = [u.key];
     var ref = u.ref || {};
     if (u.kind === 'cms' && ref.type === 'drpy') {
-      var alt = 'drpy:' + (ref.drpyModule || String(ref.id || '').slice(4));
+      var alt = 'drpy:' + (ref.drpyModule || ref.id);
       if (ids.indexOf(alt) < 0) ids.push(alt);
     }
     return ids;
@@ -644,7 +646,8 @@
     if (!R || typeof R.get !== 'function') return null;
     var ids = [key];
     if (ref && ref.type === 'drpy') {
-      var alt = 'drpy:' + (ref.drpyModule || String(ref.id || '').slice(4));
+      // D1：回退键与 source-registry.js:147 对齐（drpyModule || id），无 module 时也命中。
+      var alt = 'drpy:' + (ref.drpyModule || ref.id);
       if (ids.indexOf(alt) < 0) ids.push(alt);
     }
     for (var i = 0; i < ids.length; i++) {
@@ -893,13 +896,48 @@
     return label ? 50 : 50; // Core 缺席时保持中性分语义（排序不受影响）
   }
   /**
+   * D1：按次排序的注册表快照（id→entry 映射），供一次排序内所有 play 复用。
+   * 原实现每条 play 经 registryEntryOf → R.get → findRawEntry → collectRaw 全量采集；
+   * 多线路（10+ 条）×多源时放大明显。快照缺位（registry 未加载 / list() 抛错 / 空表）
+   * 返回 null，调用方回落逐条 get，结果与现状一致。
+   */
+  function registrySnapshotMap() {
+    var R = SFV.sourceRegistry;
+    if (!R || typeof R.list !== 'function') return null;
+    var entries;
+    try { entries = R.list(); } catch (e) { return null; }
+    if (!Array.isArray(entries) || !entries.length) return null;
+    var map = Object.create(null);
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (e && e.id) map[e.id] = e;
+    }
+    return map;
+  }
+
+  /** D1：从快照 Map 按 [key, drpy 别名] 顺序取条目（键序与 registryEntryOf 完全一致）。 */
+  function lookupEntryFromMap(map, key, ref) {
+    if (!map || !key) return null;
+    var ids = [key];
+    if (ref && ref.type === 'drpy') {
+      var alt = 'drpy:' + (ref.drpyModule || ref.id);
+      if (ids.indexOf(alt) < 0) ids.push(alt);
+    }
+    for (var i = 0; i < ids.length; i++) {
+      if (map[ids[i]]) return map[ids[i]];
+    }
+    return null;
+  }
+
+  /**
    * A7：解析某条 play 的「显式来源优先级」。
    * 返回 null 表示无显式覆盖（注册表缺席 / id 未登记 / priority 等于默认值 50），
    * 此时排序必须与现状逐字节一致。
    * 取值优先级：play.sourcePriority（跨源合并调用时逐条携带）> opts.priority（调用方显式给出）
    *            > 注册表按 play.sourceKey / opts.sourceKey 查表。
+   * D1：可选第三参 regMap（registrySnapshotMap 产物）复用快照；缺省仍逐条查表。
    */
-  function explicitSourcePriority(p, opts) {
+  function explicitSourcePriority(p, opts, regMap) {
     var def = (SFV.sourceRegistry && SFV.sourceRegistry.DEFAULT_PRIORITY != null)
       ? SFV.sourceRegistry.DEFAULT_PRIORITY : 50;
     var v = (p && typeof p === 'object' && typeof p.sourcePriority === 'number') ? p.sourcePriority
@@ -907,7 +945,8 @@
     if (v != null) return v === def ? null : v;
     var key = (p && p.sourceKey) || (opts && opts.sourceKey) || null;
     if (!key) return null;
-    var e = registryEntryOf(key, (p && p.sourceRef) || null);
+    var e = regMap ? lookupEntryFromMap(regMap, key, (p && p.sourceRef) || null)
+      : registryEntryOf(key, (p && p.sourceRef) || null);
     if (!e || typeof e.priority !== 'number') return null;
     return e.priority === def ? null : e.priority;
   }
@@ -915,10 +954,14 @@
   // 对 plays 列表（多线路）按画质评分降序排列，返回排序后的副本。
   // A7：可选第二维「来源优先级」（仅显式覆盖时生效）——见 explicitSourcePriority。
   // 无显式覆盖时比较器与既有实现完全一致（score desc + 稳定次序），输出逐字节相同。
+  // D1：整次排序只取一次注册表 list() 快照（registrySnapshotMap）复用；
+  //     drpy 线路别名需 play.sourceRef 才能命中，而 plays 通常不携带该字段，
+  //     此时只能按 play.sourceKey / opts.sourceKey 直查——与现状一致，不臆造别名。
   function sortPlaysByQuality(plays, opts) {
     if (!plays || plays.length <= 1) return plays || [];
+    var regMap = registrySnapshotMap();
     var indexed = plays.map(function (p, i) {
-      return { play: p, fromIndex: i, score: scoreFromLabel(p.from), priority: explicitSourcePriority(p, opts) };
+      return { play: p, fromIndex: i, score: scoreFromLabel(p.from), priority: explicitSourcePriority(p, opts, regMap) };
     });
     var usePriority = indexed.some(function (x) { return x.priority != null; });
     var def = (SFV.sourceRegistry && SFV.sourceRegistry.DEFAULT_PRIORITY != null)
