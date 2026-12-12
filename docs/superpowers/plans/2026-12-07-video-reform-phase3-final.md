@@ -29,7 +29,7 @@
 | Batch | 状态 | 提交 | 备注 |
 |---|---|---|---|
 | D1 | 已完成 | `7310871` | P3 收口五项（drpy 口径/排序快照/销账落盘/media-dist 清单补齐/verifiedAt 与 hint）；文档补记于 D2 批 |
-| D2 | 已完成 | 待补记 | electron-builder `--win dir` 实跑 PASS；media-dist verifiedAt 构建期生成 |
+| D2 | 已完成 | `766982c` | electron-builder `--win dir` 实跑 PASS；media-dist verifiedAt 构建期生成 |
 
 ## D2 打包验证记录（2026-12-12，electron-builder --win dir 实跑）
 
