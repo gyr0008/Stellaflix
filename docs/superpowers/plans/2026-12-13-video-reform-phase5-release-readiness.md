@@ -202,3 +202,35 @@
 - 范围与安全 reviewer：**无 P1/P2**；两条 P3 登记——① 区间 `a624633..HEAD` 含并发 Folia 提交 `24e34d4`，自动门禁须**逐提交**核对，勿把整段当作本批改动；② 测试计数为执行时刻口径，共享脏工作区继续漂移，不作永久基线。
 - P3 处置清单：① R2-3 MpCmdRun 改全路径 `"${env:ProgramFiles}\Windows Defender\MpCmdRun.exe"`；② Batch 序列表 R2 行补齐 ⑤安装态 media 核对、⑥随包许可查看；③ R2-1 的单实例旁路引用改符号化（`STELLAFLIX_NO_SINGLE_INSTANCE`，HEAD 7155 / 脏工作区 7172）；④ settings-store.js 引用收紧到 `:26/:40/:52/:70/:93`、video-config.js ffprobeCandidates 标注 `:213-223`；⑤ R2-2 给出针对实际 peer `IP:port` 的 `Test-NetConnection` 命令模板；⑥ 进度表 R2 行状态改「✅ 文档完成（真机验证待执行）」。
 - 验证对象不变：仍为 R1 保留的 Setup.exe（SHA256 `8224B8AA…79246`）；R2-1～R2-6 真机条目仍待执行，本批不涉及真机结论。
+
+## R2-1/R2-2 真机执行登记（2026-12-13，本机 Windows）
+
+### R2-1a/b：导航链路与离线 swarm
+
+- 隔离 userData 的 QA Electron 实例可完整走通 splash→Video→汇联页；qa2 快照与截图 `outputs/r2-1-electron-qa/shots/s09*`。
+- 本地 tracker + rqbit seeder + 样本：peers tcp=2、sha256 与源文件一致、Range 206/416 正确。
+
+### R2-1c：magnet 全流程（修复后 PASS）
+
+- 证据目录 `_scratch/r2-1/`（qa5-console.log / qa5-run.log / qa5-steps.json / wins-playing.json / wins-after-leave.json），截图 `outputs/r2-1-electron-qa/shots/s10~s19*`。
+- 判据全部满足：加入下载→元数据→展开→点可播文件→mpv overlay 恰好 1 个；离开页面后 players=0、overlays=0、always-on-top 残留=0。
+
+### 真机发现与对应修复（均已小批提交，工作树保持干净）
+
+| # | 发现 | 根因 | 处理 | 提交 |
+|---|------|------|------|------|
+| 1 | 起播报 `connect ENOENT \\.\pipe\mpv-*` | spawn 后 ~7ms 即 connect，而 mpv 实测 ~30~46ms 才创建命名管道；Windows 对未存在管道立即 ENOENT 且 net.connect 不自带重试 → 把「mpv 尚在启动」误判为失败 | `_connectSocket` 改为 5000ms/25ms 退避重试；进程已退出快速失败 MPV_EXITED | b33ee58（+回归测 4 例） |
+| 2 | 宣告端口与监听端口不一致 | 不下发 `--announce-port` 时 rqbit 另选随机口宣告（实测 announce=4240 / listen=63215），公网 peer 连入失败 | buildLaunchArgs 在 `--listen-port` 后显式下发同值 `--announce-port` | b2c6351 |
+| 3 | qBt 不可用时纯流式任务完全不显示 | `huilian-page.js` pollOnce 在 download.list 返回 ok:false 时 early-return，stream.list 永不被调用 | 两源独立获取、各自降级；仅两源都不可用才提示 | 7c7c517（+回归测 2 例） |
+| 4 | 缓存态任务永远拿不到 stats/不可播 | 应用重启后内核已退出，store 里残留 taskId 被直接当命中返回，从不重新拉起 | stream-add 命中前先 `kernel.start()` 并用 `streamTaskExists` 校验；失效则销账（保留文件）重加；内核不可用明确 STREAM_NOT_AVAILABLE | 7c7c517（+回归测 2 例） |
+
+补充观察项：qBt 空 WebUI（127.0.0.1:8080）日志噪声不影响链路；展开文件子行不随进度刷新（render 复用旧 box）；`--listen-ip 127.0.0.1` 下只出不进，公网 swarm 吞吐受限（见 R2-2）。
+
+### R2-2：公网 swarm 复测（PASS）
+
+- 网络条件：出口 IP 111.16.95.84（联通，PPPoE/有线），系统代理已配置但 ProxyEnable=0（直连）；存在 Rust Wintun 隧道接口 vgate0（172.30.226.31）。
+- 样本：Ubuntu 24.04.5.1 desktop ISO 官方 tracker（btih `43519d14444904f6015e1a0d92018068fb0a49fa`，单文件 6,250,332,160 B），tracker announce 可达且有活跃 peer。
+- 证据：`_scratch/r2-2/`（magnet.json / swarm-probe.json / range-evidence.json / peers-evidence.json / rqbit-console.log）。
+- **Range 矩阵 PASS**：head/mid/tail/mid-again 均 `206` + 正确 `content-range` + 实收 4096B（热任务上 <10ms）；`suffix-control`（`bytes=-4096`）不受支持（客户端 45s 超时无响应）——与既有结论一致：**播放器必须使用显式起点区间**。首次 mid 请求在冷启动/校验期曾超时，属暂态；销项说明见下。
+- **peers**（8×10s 采样，`_scratch/r2-2/peers-evidence.json`）：公网 swarm 稳定连入；热态 `live_tcp` 15~17、`live_seeders` 14~15、`seen` 340→426、`known` ≈428~434、`dead` ~320、`queued` 0~21；下行 0.33~0.69 MiB/s，任务从 initializing（103MB）走到 live 且进度持续推进到 50.3%（2.93Gi/5.82Gi），ETA 收敛。协议面与采样前一次试探（live_tcp 峰值 5、0.03~0.2 MiB/s）差异为并发实例清理前后对比，以此段为准。
+- 未决风险（登记，不在本批修）：① `--listen-ip 127.0.0.1` 只出不进，未开端口映射时 swarm 入站受限、吞吐偏低；② suffix range 不受支持需在起播/seek 参数构造处保证显式起点；③ 冷启动后首次随机区间可能因校验阻塞数十秒，起播前应预热/预取。
