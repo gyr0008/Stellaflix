@@ -267,6 +267,10 @@ function buildLaunchArgs(opts) {
   const args = [
     '--http-api-listen-addr', '127.0.0.1:' + o.apiPort,
     '--listen-port', String(o.btPort),
+    // R2-1 真机实测：不下发 --announce-port 时 rqbit 会另选随机口宣告（实测 announce=4240
+    // 而 listen=63215），其他 peer 按宣告端口连入会失败 → 公网 swarm 入站风险。
+    // 显式对齐为 BT 监听端口， tracker/DHT 宣告才与实际可连端口一致。
+    '--announce-port', String(o.btPort),
     '--listen-ip', o.listenIp || KERNEL_DEFAULTS.listenIp,
     '--ipv4-only',
     '--disable-upnp-port-forward',

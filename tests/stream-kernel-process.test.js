@@ -175,6 +175,11 @@ test('B1-proc：buildLaunchArgs 为纯数组、无 shell 拼接、安全默认�
   assert.ok(Array.isArray(args));
   assert.strictEqual(args[args.indexOf('--http-api-listen-addr') + 1], '127.0.0.1:21000');
   assert.strictEqual(args[args.indexOf('--listen-port') + 1], '21001');
+  // R2-1：宣告端口必须与 BT 监听端口一致，否则外部 peer 按错误端口连入（公网 swarm 风险）
+  assert.strictEqual(args[args.indexOf('--announce-port') + 1], '21001',
+    '--announce-port 应与 --listen-port 同值');
+  assert.ok(args.indexOf('--announce-port') < args.indexOf('server'),
+    '--announce-port 必须位于 server 子命令之前');
   for (const flag of ['--ipv4-only', '--disable-upnp-port-forward', '--disable-dht-persistence',
     '--disable-lsd', '--experimental-enable-utp-listen', '--persistence-location']) {
     assert.ok(args.includes(flag), '缺少启动参数：' + flag);
