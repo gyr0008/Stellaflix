@@ -234,3 +234,27 @@
 - **Range 矩阵 PASS**：head/mid/tail/mid-again 均 `206` + 正确 `content-range` + 实收 4096B（热任务上 <10ms）；`suffix-control`（`bytes=-4096`）不受支持（客户端 45s 超时无响应）——与既有结论一致：**播放器必须使用显式起点区间**。首次 mid 请求在冷启动/校验期曾超时，属暂态；销项说明见下。
 - **peers**（8×10s 采样，`_scratch/r2-2/peers-evidence.json`）：公网 swarm 稳定连入；热态 `live_tcp` 15~17、`live_seeders` 14~15、`seen` 340→426、`known` ≈428~434、`dead` ~320、`queued` 0~21；下行 0.33~0.69 MiB/s，任务从 initializing（103MB）走到 live 且进度持续推进到 50.3%（2.93Gi/5.82Gi），ETA 收敛。协议面与采样前一次试探（live_tcp 峰值 5、0.03~0.2 MiB/s）差异为并发实例清理前后对比，以此段为准。
 - 未决风险（登记，不在本批修）：① `--listen-ip 127.0.0.1` 只出不进，未开端口映射时 swarm 入站受限、吞吐偏低；② suffix range 不受支持需在起播/seek 参数构造处保证显式起点；③ 冷启动后首次随机区间可能因校验阻塞数十秒，起播前应预热/预取。
+
+### R2-3：GUI 安装向导 + SmartScreen + 杀软实扫（PASS）
+
+- 对象：R1 保留包 `dist\Stellaflix-0.1.4-Setup.exe`（SHA256 `8224B8AA…79246`），Windows 11 专业版 x64，本机 Windows。
+- **SmartScreen**：两次 GUI 启动均未出现「Windows 已保护你的电脑」拦截页（该包此前已被多次运行，系统侧已有记录）；UAC 未弹出（perMachine=false，符合预期）。此项按「未复现拦截」记录，不额外推断。
+- **向导五步**（全程 pyautogui/pygetwindow 真机驱动 + 逐步截图，见 `outputs/r2-3-shots/`）：欢迎页（默认位置 D:\Stellaflix）→ 选择安装位置（D:\Stellaflix）→ 正在安装（无报错）→ 完成页。
+  - 第一遍**勾选**「运行 Stellaflix」：点击完成后应用主窗口正常显示 splash（`06-app-started-190421`）。
+  - 关闭后经**桌面快捷方式**再次启动：主窗口正常（`07-shortcut-launch`）。
+  - 第二遍**取消勾选**：先静默卸载并清空 `D:\Stellaflix` 残留后重装，完成页点击复选框使其为空（`14/15-*`），按完成后安装器退出且**无 Stellaflix 进程**（`16-after-unchecked-finish`）。
+- **安装产物**：`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\3fe50050-aec3-5550-91dd-252c296ae3aa` 含 DisplayName=Stellaflix / DisplayVersion=0.1.4 / UninstallString→`D:\Stellaflix\Uninstall Stellaflix.exe /currentuser`；「应用和功能」可检索到 **Stellaflix 0.1.4 ｜ Stellaflix ｜ 2026/12/13 ｜ 762 MB**（截图 `10-apps-search`）；开始菜单与桌面各一枚指向 `D:\Stellaflix\Stellaflix.exe` 的快捷方式。
+- **Defender 实扫**：`MpCmdRun.exe -Scan -ScanType 3 -File <安装包绝对路径>` → "No threats found"（EXIT=0）；同命令扫描 `D:\Stellaflix` 目录 → "No threats found"。安全中心 GUI 显示 "No current threats / Last scan … 0 threats found"（`08-defender-gui`）。注：`Get-MpThreatDetection` 现存一条 2025-10-06 的 `PUA:Win32/Alibox`，资源为无关的 `E:\free game\开始游戏.exe`，与本安装包无关。另首次用相对路径调 MpCmdRun 会返回 `hr=0x80508023`，改绝对路径即通过（操作注意事项，非缺陷）。
+- 截图序列：`01-launch`（欢迎）→ `after-keys-190218`（位置页）→ `04-progress`（进度）→ `05-finishing`/`after-keys-190408`（完成页）→ `06-app-started`、`07-shortcut-launch`、`13-finish-page2`、`15-unchecked2`、`16-after-unchecked-finish`。
+
+### R2-5：安装态 resources/media 解析确认（PASS）
+
+- **文件判据**：安装目录 `D:\Stellaflix\resources\resources\media` 四项哈希与 R1 基准逐一相等——ffmpeg.exe `ed8f66cb…e62bc07`、ffprobe.exe `df0199f6…0611a08`、mpv.exe `26a3caad…86f68202`、d3dcompiler_43.dll `4b074a39…e6be0345`；rqbit.exe 12,701,952 B，SHA256 与仓库 `_up_\resources\rqbit\rqbit.exe` 暂存一致。
+- **运行时判据**：`_scratch/r2-3/install-state-check.js` 以 `process.resourcesPath=D:\Stellaflix\resources` 加载**安装态本体**（`resources\app\desktop\video-config.js` / `quality\media-dist.js` / `stream-kernel\index.js`），不注入显式路径：`resolveFfprobePath` → `D:\Stellaflix\resources\resources\media\ffprobe.exe`；四项 media `diagnoseMediaAsset(..., {verify:true})` 全 `verified=true / error=null`；`diagnoseRqbitExecutable` → `D:\Stellaflix\resources\resources\rqbit\rqbit.exe` 且 `integrityChecked=true`。结论 `R2_5_VERDICT PASS`（输出留档 `_scratch/r2-3/install-state-check.out`）。
+- 备注：R1 包内 media 实际存在（先前"包内为空"的判断系基于被并发会话清空的暂存区），本次安装直接验证通过。
+
+### R2-6：随包许可 / NOTICE 查看（PASS）
+
+- `D:\Stellaflix\resources\resources\licenses\` 下 5 个文件齐备，且与仓库 `licenses/` 源文件 SHA256 逐一相等：`rqbit\LICENSE.Apache-2.0.txt` `7f084cc4…`、`rqbit\SOURCE.md` `86d3d998…`、`media\LICENSE.GPL-2.0.txt` `061a9a66…`、`media\LICENSE.GPL-3.0.txt` `9130da51…`、`media\SOURCE.md` `cfb3f78b…`。
+- `D:\Stellaflix\resources\app\NOTICE.md` 可读，含 rqbit v9.1.0（Apache-2.0，源码地址 https://github.com/rqbit/rqbit）、FFmpeg（GPL-2.0-or-later，未启用 nonfree/LGPL-only 组件，二进制由构建者负责）与 mpv（GPL-2.0-or-later，同上）三段源码要约，落点 `https://stellaflix.local/licenses/NOTICE.md`；其内容与仓库当前 `NOTICE.md` 完全一致。
+
