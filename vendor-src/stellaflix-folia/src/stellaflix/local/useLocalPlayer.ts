@@ -19,7 +19,6 @@ import {
 import { consumeAudioEvent } from './audioStream';
 import {
     LYRIC_HEARTBEAT_INTERVAL_MS,
-    LYRIC_MAX_REQUESTS_PER_TRACK,
     canIssueLyricRequest,
     planLyricRetry,
     shouldLyricHeartbeat,
@@ -211,10 +210,8 @@ export function useLocalPlayer(): LocalPlayerController {
     const lyricsLinesRef = useRef<Line[]>([]);
     /** 空行退避重试 timer（卸载/切歌/拿到内容时清理）。 */
     const lyricsRetryTimerRef = useRef<number | null>(null);
-    /** 已消耗的退避档位数（0..LYRIC_RETRY_DELAYS_MS.length）。 */
+    /** 已消耗的退避档位数（0..LYRIC_RETRY_DELAYS_MS.length，用完转稳态补拉）。 */
     const lyricsRetryAttemptRef = useRef(0);
-    /** 本曲已发出的主动请求次数（含首发），到 LYRIC_MAX_REQUESTS_PER_TRACK 即停。 */
-    const lyricsRequestCountRef = useRef(0);
     /** 下次允许请求的时间戳；重试 timer 与心跳共用同一闸门。 */
     const lyricsNextAllowedAtRef = useRef(0);
     /** 上次主动请求时间戳；心跳节流用。 */
@@ -266,11 +263,10 @@ export function useLocalPlayer(): LocalPlayerController {
             lyricsRetryTrackIdRef.current = null;
         };
 
-        /** 切歌/卸载：清空本曲的全部重试预算与闸门。 */
+        /** 切歌/卸载：清空本曲的全部重试档位与闸门。 */
         const resetLyricRetryState = () => {
             clearLyricRetryTimer();
             lyricsRetryAttemptRef.current = 0;
-            lyricsRequestCountRef.current = 0;
             lyricsNextAllowedAtRef.current = 0;
             lyricsLastRequestAtRef.current = 0;
         };
@@ -289,16 +285,14 @@ export function useLocalPlayer(): LocalPlayerController {
                 return;
             }
             const now = Date.now();
-            // 统一闸门：重试 timer、心跳、切歌首发都先过这里，避免并发/重复请求。
+            // 统一时间闸门：重试 timer、心跳、切歌首发都先过这里，避免并发/重复请求。
+            // B14：不再有每曲请求次数上限，只按「下次允许时间」节流。
             if (!canIssueLyricRequest({
                 now,
                 nextAllowedAt: lyricsNextAllowedAtRef.current,
-                requestCount: lyricsRequestCountRef.current,
-                maxRequests: LYRIC_MAX_REQUESTS_PER_TRACK,
             })) return;
             lyricsNextAllowedAtRef.current = now;
             lyricsLastRequestAtRef.current = now;
-            lyricsRequestCountRef.current += 1;
             const seq = ++lyricsRequestSeq.current;
             transport.request('getLyrics')
                 .then((raw: unknown) => {
@@ -310,34 +304,35 @@ export function useLocalPlayer(): LocalPlayerController {
                     lyricsLinesRef.current = lines;
                     setLyricsLines(lines);
                     if (lines.length > 0) {
-                        // 拿到内容即以内容为准：撤掉重试 timer，重置本曲预算。
+                        // 拿到内容即以内容为准：撤掉重试 timer，重置本曲退避档位与闸门。
                         clearLyricRetryTimer();
                         lyricsRetryAttemptRef.current = 0;
                         lyricsNextAllowedAtRef.current = 0;
                         return;
                     }
-                    // 空行：只要还是当前曲且宿主在播（或未知），按退避重试。
-                    if (isCurrentLyricTrack(currentId) && stateRef.current?.playing !== false) {
+                    // 空行：只要还是当前曲就排重试（暂停中由 planLyricRetry 顺延、不吞档）。
+                    if (isCurrentLyricTrack(currentId)) {
                         scheduleLyricRetry(currentId);
                     }
                 })
                 .catch(() => {
-                    // 拉取失败同样按空行处理（保持空行，交退避/心跳兜底；不弹错误）。
+                    // 拉取失败同样按空行处理（保持空行，排重试补拉；不弹错误）。
                     if (!alive || seq !== lyricsRequestSeq.current) return;
-                    if (isCurrentLyricTrack(currentId) && stateRef.current?.playing !== false) {
+                    if (isCurrentLyricTrack(currentId)) {
                         scheduleLyricRetry(currentId);
                     }
                 });
         };
 
         /**
-         * 空行退避重试：预算耗尽后不再排 timer，把机会留给心跳按固定间隔兜底
-         * （两者共用 lyricsNextAllowedAtRef，不会同时打宿主）。
+         * 空行退避重试：档位用完后进入稳态，按 LYRIC_STEADY_INTERVAL_MS 持续补拉
+         * （与心跳共用 lyricsNextAllowedAtRef，不会同时打宿主），直到拿到非空回执 /
+         * 切歌 / 卸载；暂停中按短间隔顺延、不吞档。
          *
          * B13.1 修「暂停吞档」：旧实现排 timer 前就自增 attempt，timer 触发时若已暂停
          * 只是 return，白消耗一档并中断退避链。现在改为触发时先判暂停——
          * 暂停则按 LYRIC_PAUSE_RECHECK_MS 顺延、**不消耗档位**；恢复播放后仍按原档位退避。
-         * 只有真正发起请求的那次才 consumeAttempt，每曲 16 次预算语义不变。
+         * 只有真正发起请求的那次才 consumeAttempt。
          */
         const scheduleLyricRetry = (trackId: string) => {
             clearLyricRetryTimer();
@@ -348,11 +343,6 @@ export function useLocalPlayer(): LocalPlayerController {
                     attempt: lyricsRetryAttemptRef.current,
                     playing: stateRef.current?.playing !== false,
                 });
-                if (plan.exhausted) {
-                    // 退避档位用完：打开闸门，心跳以 LYRIC_HEARTBEAT_INTERVAL_MS 节流接管。
-                    lyricsNextAllowedAtRef.current = 0;
-                    return;
-                }
                 lyricsRetryTimerRef.current = window.setTimeout(() => {
                     lyricsRetryTimerRef.current = null;
                     // 切歌即失效：timer 只服务调度它时那首曲。
@@ -363,10 +353,6 @@ export function useLocalPlayer(): LocalPlayerController {
                         attempt: lyricsRetryAttemptRef.current,
                         playing: stateRef.current?.playing !== false,
                     });
-                    if (fire.exhausted) {
-                        lyricsNextAllowedAtRef.current = 0;
-                        return;
-                    }
                     if (fire.deferred) {
                         arm();
                         return;
@@ -392,10 +378,13 @@ export function useLocalPlayer(): LocalPlayerController {
             lyricsLinesRef.current = lines;
             setLyricsLines(lines);
             if (lines.length > 0) {
-                // 拿到内容即以内容为准：撤掉重试 timer，重置本曲预算。
+                // 拿到内容即以内容为准：撤掉重试 timer，重置本曲退避档位与闸门。
                 clearLyricRetryTimer();
                 lyricsRetryAttemptRef.current = 0;
                 lyricsNextAllowedAtRef.current = 0;
+            } else if (isCurrentLyricTrack(targetId)) {
+                // 事件路径的空回执同样排重试（暂停中由 planLyricRetry 顺延、不吞档）。
+                scheduleLyricRetry(targetId);
             }
         };
 
@@ -417,6 +406,7 @@ export function useLocalPlayer(): LocalPlayerController {
         const applyState = (raw: unknown) => {
             if (!alive) return;
             const next = normalizeHostState(raw);
+            const previous = stateRef.current;
             stateRef.current = next;
             setState(next);
             setError(null);
@@ -452,6 +442,19 @@ export function useLocalPlayer(): LocalPlayerController {
                 setLyricsLines([]);
                 setLyricsLoadedFor(null);
                 if (trackId) requestLyrics();
+            }
+
+            /*
+             * B14：resume 上升沿（含首次拿到 state、previous 为 null）且行仍空时补排一次重试，
+             * 关闭「暂停中拿不到词、恢复播放后也没人再拉」的永久空窗。已有挂起 timer 时不重复排。
+             */
+            if (trackId
+                && lyricsLinesRef.current.length === 0
+                && previous?.playing !== true
+                && next.playing === true
+                && lyricsRetryTimerRef.current === null
+            ) {
+                scheduleLyricRetry(trackId);
             }
 
             // 目录顺序与队列顺序可不一致：当前曲位置按 id 在已加载目录里定位；
@@ -634,6 +637,15 @@ export function useLocalPlayer(): LocalPlayerController {
                     void refreshPlaylists();
                     void refreshTracks();
                     void refreshPlayQueue();
+                    // B14：恢复可见时若仍空行、仍是当前曲且没有挂起的重试，补排一次。
+                    const visibleTrackId = lyricsTrackIdRef.current;
+                    if (visibleTrackId
+                        && lyricsLinesRef.current.length === 0
+                        && lyricsRetryTimerRef.current === null
+                        && isCurrentLyricTrack(visibleTrackId)
+                    ) {
+                        scheduleLyricRetry(visibleTrackId);
+                    }
                 }
             }),
         ];
@@ -644,6 +656,15 @@ export function useLocalPlayer(): LocalPlayerController {
                 void refreshPlaylists();
                 void refreshTracks();
                 void refreshPlayQueue();
+                // B14：同 visibility 事件——恢复可见时仍空行则补排一次重试。
+                const visibleTrackId = lyricsTrackIdRef.current;
+                if (visibleTrackId
+                    && lyricsLinesRef.current.length === 0
+                    && lyricsRetryTimerRef.current === null
+                    && isCurrentLyricTrack(visibleTrackId)
+                ) {
+                    scheduleLyricRetry(visibleTrackId);
+                }
             }
         };
         document.addEventListener('visibilitychange', onVisibilityChange);

@@ -137,6 +137,25 @@ body {
   pointer-events: none;
 }
 
+/*
+ * B14：歌词态「宿主确认无词」的居中提示（海报态不渲染）。
+ * z-index 60：在舞台(6)之上、返回钮(70)/工具行(78)/浮动控制条之下，不挡任何可点控件；
+ * pointer-events:none 让点击穿过提示落到舞台/控制条。
+ */
+.local-lyrics-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 60;
+  color: var(--text-secondary);
+  font-size: 15px;
+  text-align: center;
+  padding: 0 32px;
+  pointer-events: none;
+}
+
 .local-recovery {
   position: absolute;
   inset: 0;

@@ -49,6 +49,11 @@ export interface LocalVisualStageProps {
      * 只读镜像给 data-lyric-track-id，供探针与报障定位「行数属于哪首」。
      */
     lyricTrackId?: string;
+    /**
+     * 歌词可达性状态：idle=无当前曲；loading=取词中/未知；loaded=已有非空行；
+     * empty=宿主确认无词。只读镜像给 data-lyric-state，供探针区分「还没取到」与「宿主也没有」。
+     */
+    lyricState?: 'idle' | 'loading' | 'loaded' | 'empty';
 }
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
@@ -162,6 +167,7 @@ export const LocalVisualStage: React.FC<LocalVisualStageProps> = ({
     isDaylight,
     currentSong,
     lyricTrackId = '',
+    lyricState = 'idle',
 }) => {
     const visualizerMode = useVisualizerSettingsStore(state => state.visualizerMode) as VisualizerMode;
     const handleSetMonetTuning = useVisualizerSettingsStore(state => state.handleSetMonetTuning);
@@ -216,6 +222,8 @@ export const LocalVisualStage: React.FC<LocalVisualStageProps> = ({
             /* B13：歌词管道只读镜像——行数与「当前请求的 trackId」，不改 UI，仅供探针/报障。 */
             data-lyric-lines={String(lines.length)}
             data-lyric-track-id={lyricTrackId}
+            /* B14：可达性状态镜像（idle/loading/loaded/empty），供探针区分空窗性质。 */
+            data-lyric-state={lyricState}
             aria-hidden="true"
         >
             {/*

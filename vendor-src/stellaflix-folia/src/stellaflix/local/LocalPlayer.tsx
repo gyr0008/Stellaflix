@@ -374,6 +374,34 @@ export default function LocalPlayer() {
 
     const duration = state?.duration ?? 0;
 
+    /*
+     * B14：歌词可达性状态镜像——无当前曲=idle；已有非空行=loaded；宿主明确无词=empty；
+     * 其余（取词中/未知）=loading。舞台 data-lyric-state 与歌词态空态提示都用它，
+     * 让「还没取到」与「宿主也没有」在 UI 上可区分。
+     */
+    const lyricState = useMemo<'idle' | 'loading' | 'loaded' | 'empty'>(() => {
+        if (!currentSong) return 'idle';
+        if (lyrics && lyrics.lines.length > 0) return 'loaded';
+        if (lyricsUnavailable) return 'empty';
+        return 'loading';
+    }, [currentSong, lyrics, lyricsUnavailable]);
+
+    /*
+     * B14.1：空态提示延迟确认。慢取词曲目会先收到一次空回执（lyricsUnavailable=true），
+     * 但补拉链可能马上又拿到非空行——若立刻点亮「暂无歌词」会闪一下再消失。
+     * 因此 'empty' 需持续 2s 才确认；期间一旦变非 'empty'（拿到词/切歌）立即复位，
+     * 同时清掉未触发的定时器，避免旧 timer 把新状态误置为已确认。
+     */
+    const [lyricsEmptyConfirmed, setLyricsEmptyConfirmed] = useState(false);
+    useEffect(() => {
+        if (lyricState !== 'empty') {
+            setLyricsEmptyConfirmed(false);
+            return undefined;
+        }
+        const timer = window.setTimeout(() => setLyricsEmptyConfirmed(true), 2000);
+        return () => window.clearTimeout(timer);
+    }, [lyricState]);
+
     return (
         <div
             className="local-player"
@@ -432,6 +460,7 @@ export default function LocalPlayer() {
                         isDaylight={isDaylight}
                         currentSong={currentSong}
                         lyricTrackId={lyricsLoadedFor ?? ''}
+                        lyricState={lyricState}
                     />
                     {/* 官方海报墙；lyrics 态条件不渲染，不跑 lattice 布局与滚动，舞台即主视觉。 */}
                     {wallView === 'poster' ? (
@@ -458,6 +487,16 @@ export default function LocalPlayer() {
                     */}
                     {wallView === 'lyrics' && (
                         <span className="sr-only" data-testid="local-lyric-line">{lyrics?.lines[lyricLineIndex]?.fullText ?? ''}</span>
+                    )}
+                    {/*
+                      B14：歌词态且宿主确认无词时给出居中提示，避免「纯空白」被误读为卡死。
+                      取词中（loading）不显示——补拉链正在工作，显示反而制造闪动。
+                      B14.1：再加 lyricsEmptyConfirmed，首次空回执可能只是宿主慢，延迟确认避免闪现。
+                    */}
+                    {wallView === 'lyrics' && lyricState === 'empty' && lyricsEmptyConfirmed && (
+                        <div className="local-lyrics-empty" role="status" data-testid="local-lyrics-empty">
+                            {lt('noLyricsHint')}
+                        </div>
                     )}
                     {/* 歌词拿不到时的本地降级文案：只声明「无歌词」，不伪造空源行。 */}
                     {lyricsUnavailable && wallView === 'poster' && (

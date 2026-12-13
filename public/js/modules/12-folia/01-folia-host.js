@@ -326,6 +326,8 @@
     frame.setAttribute('allow', 'fullscreen');
     frame.addEventListener('load', function () {
       event('visibility', { active: active });
+      // B14：frame 加载即补推一次当前歌词，关闭「宿主 lyrics 事件早于嵌入面订阅」的首帧竞态。
+      event('lyrics', getLyrics());
       if (!ready) updateStatus('正在连接播放器…', false);
       if (active) attachFrameActivity();
     });
