@@ -265,20 +265,61 @@ function _hwndToDecimal(hwnd) {
 // -----------------------------------------------------------------------
 //  IPC socket 连接
 // -----------------------------------------------------------------------
-function _connectSocket(pipePath) {
+// R2-1c 真机实测：spawn 后 ~7ms 即发起 connect，而 mpv 创建命名管道需 ~30~46ms
+// （--force-window=immediate/--wid 下更慢）。Windows 上对尚不存在的管道
+// net.connect 立即抛 ENOENT 且**不自带重试**，原实现因此把「mpv 尚在启动」
+// 误判为失败 → 起播整体拒绝（渲染层只看到 connect ENOENT）。
+// 修法：ENOENT/ECONNREFUSED 视为「管道未就绪」，在预算内退避重试；
+// 进程已退出则立即失败（避免空等满预算），预算耗尽仍失败才报超时。
+const CONNECT_BUDGET_MS = 5000;
+const CONNECT_RETRY_MS = 25;
+
+function _connectSocket(pipePath, opts) {
+  const options = opts || {};
+  const budgetMs = Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+    ? Number(options.timeoutMs) : CONNECT_BUDGET_MS;
+  const isAlive = typeof options.isAlive === 'function' ? options.isAlive : null;
+  const startAt = Date.now();
   return new Promise((resolve, reject) => {
-    const sock = net.connect(pipePath, () => {
-      clearTimeout(timer);
-      resolve(sock);
-    });
-    const timer = setTimeout(() => {
-      try { sock.destroy(); } catch (_) {}
-      reject(new Error('socket connect timeout'));
-    }, 5000);
-    sock.on('error', (err) => {
-      clearTimeout(timer);
+    let stopped = false;
+    let timer = null;
+    const finishErr = (err) => {
+      if (stopped) return;
+      stopped = true;
+      if (timer) { clearTimeout(timer); timer = null; }
       reject(err);
-    });
+    };
+    const attempt = () => {
+      if (stopped) return;
+      const elapsed = Date.now() - startAt;
+      if (elapsed >= budgetMs) { finishErr(new Error('socket connect timeout')); return; }
+      if (isAlive && !isAlive()) {
+        finishErr(Object.assign(new Error('mpv exited before IPC pipe ready'), { code: 'MPV_EXITED' }));
+        return;
+      }
+      let sock;
+      try {
+        sock = net.connect(pipePath, () => {
+          if (stopped) { try { sock.destroy(); } catch (_) {} return; }
+          stopped = true;
+          if (timer) { clearTimeout(timer); timer = null; }
+          resolve(sock);
+        });
+      } catch (err) { finishErr(err); return; }
+      sock.on('error', (err) => {
+        try { sock.destroy(); } catch (_) {}
+        if (stopped) return;
+        // ECONNREFUSED：管道已建但 mpv 尚未 accept；ENOENT：管道还没建出来
+        if (err && (err.code === 'ENOENT' || err.code === 'ECONNREFUSED')) {
+          const left = budgetMs - (Date.now() - startAt);
+          if (left <= 0) { finishErr(err); return; }
+          timer = setTimeout(attempt, Math.min(CONNECT_RETRY_MS, left));
+          return;
+        }
+        finishErr(err);
+      });
+    };
+    attempt();
   });
 }
 
@@ -378,7 +419,9 @@ function createPlayer(opts) {
       }
       proc.on('exit', (code) => { _onProcessExit(id, code); });
       proc.on('error', (e) => { _log('proc error', id, e.message); });
-      _connectSocket(pipePath).then(sock => {
+      _connectSocket(pipePath, {
+        isAlive: () => proc.exitCode === null && !proc.killed,
+      }).then(sock => {
         if (!_handles.has(id)) {
           try { sock.destroy(); } catch (_) {}
           try { _killProcessTree(proc); } catch (_) {}
