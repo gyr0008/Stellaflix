@@ -194,6 +194,33 @@ test('B2-ipc：同 btih 再添加命中缓存，不重复调内核', async () =>
   assert.strictEqual(s.rt.calls.addMagnet.length, before, '不得二次 addMagnet（去重占盘）');
 });
 
+test('R2-1：缓存条目在内核里已不存在时销账重加（重启后残留 taskId 不得卡死）', async () => {
+  // 真机场景：应用重启后 rqbit 进程已退出，索引里的 taskId 在内核 list 中查不到
+  const s = setup({ client: { list: () => Promise.resolve({ ok: true, data: [] }) } });
+  s.rt.store.put({
+    btih: BTIH, magnet: MAGNET, name: '旧任务', taskId: 'gone-9',
+    selected: [0], sizeBytes: 1048576, addedAt: 1, lastPlayedAt: 0, complete: false,
+  });
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.strictEqual(r.data.cached, false, '陈旧条目不得按命中处理');
+  assert.strictEqual(s.rt.calls.addMagnet.length, 1, '应重新向内核提交磁力');
+  const entry = s.rt.store.get(BTIH);
+  assert.strictEqual(entry.taskId, 'task-1', '索引应更新为新 taskId');
+});
+
+test('R2-1：缓存命中但内核拉不起来 → STREAM_NOT_AVAILABLE（不得返回陈旧 taskId 伪装成功）', async () => {
+  const s = setup({
+    kernel: { start: () => Promise.resolve(false), state: { running: false, available: false }, client: null },
+  });
+  s.rt.store.put({
+    btih: BTIH, magnet: MAGNET, name: '旧任务', taskId: 'gone-9',
+    selected: [0], sizeBytes: 1048576, addedAt: 1, lastPlayedAt: 0, complete: false,
+  });
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(r)), { ok: false, error: 'STREAM_NOT_AVAILABLE' });
+});
+
 test('B2-ipc：非法 magnet / v2 magnet 分别给出固定码且不触达内核', async () => {
   const s = setup();
   const bad = await s.handlers[CH.add](s.env.trusted(), { magnet: 'hello' });

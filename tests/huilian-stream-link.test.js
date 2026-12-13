@@ -104,3 +104,25 @@ test('B2-link：stream.list 异常静默退化为纯 qBt（既有链路不受影
   assert.strictEqual(t.doc.querySelectorAll('.huilian-task').length, 0);
   assert.strictEqual(t.doc.querySelector('.huilian-error').textContent, '', '不应把流式桥错误抛给用户');
 });
+
+test('R2-1：qBt 不可用（download.list ok:false）时仍渲染 stream.list 任务行', async () => {
+  // 真机缺陷：原实现因 download.list early-return，纯流式任务在 qBt 未配置时完全不显示
+  const t = setup({ ok: true, data: [{ btih: BTIH, taskId: 'task-1', name: '演示电影', state: 'streaming', progress: 0.5, sizeBytes: 1048576, selected: [0] }] });
+  t.bridge.download.list = () => Promise.resolve({ ok: false, error: 'qBt 未配置' });
+  await tick(t);
+  const row = t.doc.querySelector('.huilian-task[data-hash="' + BTIH + '"]');
+  assert.ok(row, 'qBt 不可用时流式任务仍应出现');
+  assert.strictEqual(t.doc.querySelector('.huilian-error').textContent, '', '单源失败不提示');
+});
+
+test('R2-1：两源都不可用才提示获取失败；两源正常空列表保持空态', async () => {
+  const bothDown = setup(null);
+  bothDown.bridge.download.list = () => Promise.resolve({ ok: false, error: 'qBt 离线' });
+  await tick(bothDown);
+  assert.strictEqual(bothDown.doc.querySelector('.huilian-error').textContent, 'qBt 离线');
+
+  const emptyOk = setup(null);
+  await tick(emptyOk);
+  assert.strictEqual(emptyOk.doc.querySelector('.huilian-error').textContent, '', '正常空态不得报错');
+  assert.strictEqual(emptyOk.doc.querySelectorAll('.huilian-task').length, 0);
+});

@@ -645,10 +645,20 @@ function initIpc(options) {
       if (!btih) return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
       const existing = rt.store.get(btih);
       if (existing && existing.taskId) {
-        rt.store.touch(btih);
-        rt.store.setLocked(btih, true); // 在用锁：起播/下载中不被 LRU 淘汰
-        const idx = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : (existing.selected[0] || 0);
-        return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: idx } };
+        // R2-1 真机：应用重启后 rqbit 进程已退出，索引里残留的 taskId 会让任务行永远
+        // 拿不到 stats（进度 0/不可播），且永远不会被重新拉起。命中缓存前先把内核拉起来，
+        // 并校验该任务在内核里仍然存在；已失效则销账（保留文件）后落入下方重加流程。
+        await rt.kernel.start();
+        const liveClient = rt.kernel.client;
+        if (!liveClient) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+        if (await streamTaskExists(liveClient, String(existing.taskId))) {
+          rt.store.touch(btih);
+          rt.store.setLocked(btih, true); // 在用锁：起播/下载中不被 LRU 淘汰
+          const idx = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : (existing.selected[0] || 0);
+          return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: idx } };
+        }
+        _log('stream cache stale btih=' + btih + ' taskId=' + existing.taskId);
+        rt.store.remove(btih, { deleteFiles: false });
       }
       await rt.kernel.start();
       const client = rt.kernel.client;

@@ -254,33 +254,44 @@
     bar = created;
   }
 
-  // ---- 2s 轮询：download.list（+ B2 stream.list）→ matchHash 认领 → reduceTasks 重绘 ----
+  // ---- 2s 轮询：download.list + B2 stream.list → matchHash 认领 → reduceTasks 重绘 ----
   function pollOnce() {
     var b = bridge();
     if (!b || pollInFlight) return Promise.resolve(); // 防重入：上一请求未落地则跳过本轮
     var gen = mountGen;
     pollInFlight = true;
-    return b.download.list().then(function (res) {
+    var q = queue();
+
+    // R2-1 真机：qBt 不可用（未配置/未启动）时 download.list 返回 ok:false，
+    // 原实现在此 early-return，导致 stream.list 永不被调用——纯流式任务完全不显示。
+    // 现改为两源各自独立获取、各自降级：任一可用即渲染，仅当两者都不可用才提示错误。
+    var dl = Promise.resolve(b.download.list()).catch(function () { return null; });
+    var sl = (b.stream && typeof b.stream.list === 'function')
+      ? Promise.resolve(b.stream.list()).catch(function () { return null; })
+      : Promise.resolve(null);
+
+    return Promise.all([dl, sl]).then(function (pair) {
       if (gen !== mountGen) return; // 过期挂载代次：unmount/重挂后落地，丢弃防状态与画面串扰
-      pollInFlight = false;         // 仅当代次相符才复位，避免过期响应误开新代的并发窗口
-      if (!res || !res.ok) { fail(res, '获取任务列表失败'); return; }
-      var q = queue();
-      var torrents = pickArray(res.data, 'torrents');
-      if (pending && q && q.matchHash(torrents, pending.magnet)) pending = null;
+      pollInFlight = false;
+      var dres = pair[0];
+      var sres = pair[1];
+      var torrents = [];
+      if (dres && dres.ok) {
+        torrents = pickArray(dres.data, 'torrents');
+        if (pending && q && q.matchHash(torrents, pending.magnet)) pending = null;
+      }
       var base = q ? q.reduceTasks(torrents) : [];
-      // B2：流式任务并列展示；桥缺失/异常时静默退化为纯 qBt（不影响既有链路）
-      var streamList = (b.stream && typeof b.stream.list === 'function')
-        ? Promise.resolve(b.stream.list()).catch(function () { return null; })
-        : Promise.resolve(null);
-      return streamList.then(function (sres) {
-        if (gen !== mountGen) return;
-        if (sres && sres.ok && Array.isArray(sres.data) && q) {
-          tasks = q.reduceTasks(torrents.concat(sres.data.map(streamToTorrent)));
-        } else {
-          tasks = base;
-        }
-        render();
-      });
+      if (sres && sres.ok && Array.isArray(sres.data) && q) {
+        tasks = q.reduceTasks(torrents.concat(sres.data.map(streamToTorrent)));
+      } else {
+        tasks = base;
+      }
+      // 提示条件：两个源都不可用（一个源失败而另一个正常时不打扰用户；
+      // 两源都正常但列表为空属正常空态，同样不报错）。
+      var dlOk = !!(dres && dres.ok);
+      var slOk = !!(sres && sres.ok);
+      if (!dlOk && !slOk) fail(dres || sres, '获取任务列表失败');
+      render();
     }).catch(function () {
       if (gen === mountGen) pollInFlight = false; // 桥异常静默，下轮自动重试
     });
