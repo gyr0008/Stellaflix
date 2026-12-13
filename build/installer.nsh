@@ -33,7 +33,12 @@
 
 !include LogicLib.nsh
 !include FileFunc.nsh
-!include StdUtils.nsh
+; 注意：不再 include StdUtils.nsh。electron-builder 生成的最终脚本里
+; !addplugindir（注册 StdUtils 目录）与 !include "installer.nsh" 的先后由异步任务
+; 完成顺序决定，用户脚本可能先于插件注册展开，StdUtils:: 会编译失败。
+; /D= 解析改用 kernel32::GetCommandLineW（默认插件目录自带 System.dll，无需
+; addplugindir）；完成页启动改用内建 ExecShell（本安装器强制当前用户模式，
+; 不需要 StdUtils.ExecShellAsUser 的降权语义）。见 2026-12-13 真机取证。
 !include nsDialogs.nsh
 !include WinMessages.nsh
 
@@ -67,6 +72,8 @@
   Var StellaflixSmallFont
   Var StellaflixDirectoryPage
   Var StellaflixDirectoryInput
+  ; 显式 /D= 标记：1 表示本次安装由 /D= 指定最终目录，校验与目录页不再改写它。
+  Var StellaflixExplicitInstallDirFlag
 !endif
 
 !macro customInit
@@ -112,7 +119,9 @@
       ${Else}
         StrCpy $1 ""
       ${EndIf}
-      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+      ; 本安装器 customInstallMode 强制当前用户模式，安装进程本身不提权，
+      ; 内建 ExecShell 即可以普通用户身份拉起应用（无需 StdUtils）。
+      ExecShell "open" "$launchLink" $1
     FunctionEnd
 
     !define MUI_FINISHPAGE_RUN
@@ -238,22 +247,115 @@ Function StellaflixTintCommonControls
 FunctionEnd
 
 Function StellaflixUsePreferredInstallDir
-  ${GetParameters} $R0
-  ClearErrors
-  ${GetOptions} $R0 "/D=" $R1
-  ${IfNot} ${Errors}
-  ${AndIf} $R1 != ""
-    StrCpy $INSTDIR "$R1"
+  ; /D= 解析：NSIS stub 的 $CMDLINE/${GetParameters} 在存在 /S 时会丢失其后全部参数
+  ; （2026-12-13 真机取证），因此用 kernel32::GetCommandLineW 读完整命令行，
+  ; 再手写扫描 /D=/d=。System.dll 位于 NSIS 默认插件目录，编译期可直接调用。
+  StrCpy $R5 "0"
+  System::Call 'kernel32::GetCommandLineW() w.s'
+  Pop $R1
+  Push $R1
+  Call StellaflixExtractDParameter
+  Pop $R2
+  ${If} $R2 != ""
+    StrCpy $INSTDIR "$R2"
+    StrCpy $R5 "1"
+    ; 显式 /D= 视为最终安装目录（electron-builder/NSIS 官方约定）：仅去掉尾部反斜杠，
+    ; 不再追加应用名，保证 /S /D=<dir> 的内容精确落在 <dir>。
+    Push "$INSTDIR"
+    Call StellaflixTrimInstallDir
+    Pop $INSTDIR
   ${Else}
     Call StellaflixUseRegisteredInstallDir
-    Pop $R2
-    ${If} $R2 != "1"
+    Pop $R3
+    ${If} $R3 != "1"
       Call StellaflixUseFirstAvailableInstallDir
     ${EndIf}
+    ; 守卫：静默安装显式带了 /D= 却没解析出目录时，拒绝把内容装到默认位置。
+    ${If} ${Silent}
+      Push "$R1"
+      Call StellaflixCmdLineHasInstallDirFlag
+      Pop $R0
+      StrCpy $R9 "$R0"
+      ${If} $R9 == "1"
+        SetErrorLevel 3
+        Abort
+      ${EndIf}
+    ${EndIf}
+    Push "$INSTDIR"
+    Call StellaflixNormalizeInstallDir
+    Pop $INSTDIR
   ${EndIf}
-  Push "$INSTDIR"
-  Call StellaflixNormalizeInstallDir
-  Pop $INSTDIR
+  ; 记录本次是否由显式 /D= 指定最终目录，供 Validate 与目录页判断。
+  StrCpy $StellaflixExplicitInstallDirFlag "$R5"
+FunctionEnd
+
+Function StellaflixExtractDParameter
+  ; 栈顶传入参数串，返回其后的 /D=/d= 值（找不到返回空串）。
+  ; 手写扫描：StrFunc.nsh 的 ${StrStr} 宏与 NSIS 3.0.4.1 参数语法不兼容。
+  Pop $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  StrCpy $R4 "$R0"
+  StrCpy $R0 ""
+  StrLen $R1 "$R4"
+  IntOp $R2 $R1 - 3
+  ${If} $R2 < 0
+    Goto sf_dpar_done
+  ${EndIf}
+sf_dpar_loop:
+  StrCpy $R3 "$R4" 3 $R2
+  ${If} $R3 == "/D="
+  ${OrIf} $R3 == "/d="
+    IntOp $R3 $R2 + 3
+    StrCpy $R0 "$R4" "" $R3
+    Goto sf_dpar_done
+  ${EndIf}
+  IntOp $R2 $R2 - 1
+  ${If} $R2 >= 0
+    Goto sf_dpar_loop
+  ${EndIf}
+sf_dpar_done:
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Push $R0
+FunctionEnd
+
+Function StellaflixCmdLineHasInstallDirFlag
+  ; 栈顶传入待查字符串，返回 "1"（含 /D= 或 /d=）/"0"。
+  ; 手写扫描：StrFunc.nsh 的 ${StrStr} 宏与 NSIS 3.0.4.1 参数语法不兼容。
+  Pop $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  StrCpy $R4 "0"
+  StrLen $R1 "$R0"
+  IntOp $R2 $R1 - 3
+  ${If} $R2 < 0
+    Goto sf_flag_done
+  ${EndIf}
+sf_flag_loop:
+  StrCpy $R3 "$R0" 3 $R2
+  ${If} $R3 == "/D="
+  ${OrIf} $R3 == "/d="
+    StrCpy $R4 "1"
+    Goto sf_flag_done
+  ${EndIf}
+  IntOp $R2 $R2 - 1
+  ${If} $R2 >= 0
+    Goto sf_flag_loop
+  ${EndIf}
+sf_flag_done:
+  StrCpy $R0 "$R4"
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Push $R0
 FunctionEnd
 
 Function StellaflixUseFirstAvailableInstallDir
@@ -742,6 +844,12 @@ Function StellaflixDeleteLegacyUninstallerFileIfMissingMarker
 FunctionEnd
 
 Function StellaflixValidateInstallDir
+  ${If} $StellaflixExplicitInstallDirFlag == "1"
+    ; 显式 /D= 即最终目录：跳过规范化、\Stellaflix 后缀与 C 盘推荐护栏，
+    ; 只保留下方的目录可用性（专属/空目录）安全守卫。
+    Goto pathChecks
+  ${EndIf}
+
   Push "$INSTDIR"
   Call StellaflixNormalizeInstallDir
   Pop $INSTDIR
@@ -781,6 +889,7 @@ Function StellaflixValidateInstallDir
     Abort
   ${EndIf}
 
+  pathChecks:
   IfFileExists "$INSTDIR\*.*" 0 valid
 
   Push "$INSTDIR"
@@ -920,6 +1029,10 @@ Function StellaflixDirectoryShow
 FunctionEnd
 
 Function StellaflixDirectoryLeave
+  ${If} $StellaflixExplicitInstallDirFlag == "1"
+    ; 显式 /D= 已定为最终目录（customInit 中完成解析与 Trim），目录页不再改写。
+    Return
+  ${EndIf}
   ${NSD_GetText} $StellaflixDirectoryInput $0
   ${If} $0 == ""
     MessageBox MB_ICONEXCLAMATION|MB_OK "请选择安装文件夹。"
