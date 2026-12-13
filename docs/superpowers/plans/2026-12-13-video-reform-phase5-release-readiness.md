@@ -178,6 +178,20 @@
 - 未执行（转入真机）：R2-1～R2-6 全部条目。本环境不可得项均未伪造结论。
 - 返修（双子 reviewer）：本轮 P1×2 / P2×2 与 P3×6 已逐条修正，详见「R2 评审登记」。
 
+### R2-4 真机执行记录（2026-12-13，调度侧操作）
+
+- 验证对象修正：原判据基于 R1 保留的 Setup.exe（SHA256 `8224B8AA…79246`）。真机复验中发现 `/D=` 失效有**两层**根因，修复后以重打包产物 `_scratch/dcq/dist-verify/Stellaflix-0.1.4-Setup.exe`（fix-build23，size=232,505,126 B，副本 `_scratch/dcq/diag-setup15.exe`，SHA256 `A6409A0A…D673`）完成复验；R1 包本身仍保留，后续 R2-3/R2-5/R2-6 可继续用它或改用 fix-build23 包。
+- **根因一（NSIS stub 丢参）**：electron-builder 静默链经 stub（`$CMDLINE`/`${GetParameters}` 在 `/S` 之后丢失全部参数）。实测唯一可用语法为 `System::Call 'kernel32::GetCommandLineW() w.s'` + `Pop`（tstd22 实证）；System.dll 位于 NSIS 默认插件目录，无需 `!addplugindir`。用户脚本因此**零插件依赖化**：手写扫描 `/D=`（`StellaflixExtractDParameter`），完成页启动改内建 `ExecShell`（弃 StdUtils）。NsisTarget.js:582-608 的用户 nsh 与 `!addplugindir` 展开存在时序竞争，`StdUtils::` 调用若先于插件注册会编译失败，故不恢复 StdUtils。
+- **根因二（本仓 installer.nsh 自身）**：`StellaflixValidateInstallDir` 开头**无条件** `Normalize $INSTDIR`（customInit 静默时亦调用），把显式 `/D=` 值追加 `\Stellaflix`；`StellaflixDirectoryLeave` 同样会 Normalize 输入框值。官方模板语义反而是精确目录（per-user multiUser.nsh `GetDParameter` → `StrCpy $INSTDIR $R0` 直接生效、不追加应用名；assistedInstaller.nsh:34-36 的追加分支仅在 `allowToChangeInstallationDirectory=true` 时编译，本仓 false）。
+- 修复（提交 **`d4ae2fb`**，本地 main 未 push，build/installer.nsh +126/-13）：① `StellaflixUsePreferredInstallDir` 先取完整命令行解析 `/D=`，命中即 `$INSTDIR=$R2` + `StellaflixTrimInstallDir`，并置 `StellaflixExplicitInstallDirFlag=1`；② `StellaflixValidateInstallDir` 头部短路：flag=1 时跳过 Normalize、`\Stellaflix` 后缀与 C 盘推荐护栏，仅保留目录可用性守卫；③ `StellaflixDirectoryLeave` 头部短路：flag=1 直接 Return；④ 静默且未解析到 `/D=` 时沿用注册地/首选盘逻辑，并对「`/S` 携带未知安装目录类参数」设退出码 3 守卫；⑤ 清早期诊断累积（R7/R8 诊断与 sf-v.log 写入）。
+- **真机双场景 PASS**（均 `EXIT=0`）：
+  - 静默 `/S /D=D:\sf-dtest`：`HKCU\Software\3fe50050-aec3-5550-91dd-252c296ae3aa\InstallLocation=D:\sf-dtest`；marker+`Stellaflix.exe`+Uninstall 直落 `D:\sf-dtest` 根下；截图 `g23-running.png`（安装中）、`g24-after-dir.png`（资源管理器 D:\sf-dtest 内容）。
+  - GUI `...\diag-setup15.exe /S /D=D:\sf-guitest` 后以 GUI 驱动点击「安装」：欢迎页显示「默认位置：D:\sf-guitest」（截图 `g26-directory.png`），最终 `InstallLocation=D:\sf-guitest`（截图 `g25-welcome.png`/`g29-final.png`）。
+- 快捷方式差异定性：重装时桌面/开始菜单快捷方式缺失**非本批回归**——installer.nsh `registryAddInstallInfo` 无条件写 `KeepShortcuts "true"`（include/installer.nsh:189-247），重装走保留分支（旧链接不存在则不重建）；干净安装由 setup15 静默实证创建成功。属既有设计，登记不发缺陷。
+- 测试口径：本批仅改 build/installer.nsh 与本计划文档，实现改动不影响用例；执行时刻全量测试维持 398/398（共享脏工作区）。
+- 清理复核：`D:\sf-dtest`、`D:\sf-guitest`、注册表键、`D:\sfd7.bat`/`D:\sfg.bat` 均已删除；`_scratch/dcq/` 诊断中间物保留待收尾（截图 `shots/g22-g29` 留档）。
+- 结论：**PASS**（R2-4 条目升级为通过）。遗留：① `_up_/media` 与 `_up_/resources/rqbit` 被并发会话清空，本批 Setup.exe 的 `resources/media` 为空——需在补投真实二进制后复验 R2-5 安装态 media 解析；② 修复提交 `d4ae2fb` 需随下次 push 上远端；③ 其余真机条目（R2-1/R2-2/R2-3/R2-5/R2-6）仍待执行。
+
 ### R2 评审登记（双子代理，2026-12-13）
 
 - 正确性与回归 reviewer：提出 **P1×2 + P2×2**，已全部返修闭环；范围与安全 reviewer 无 P1/P2（见下）。
