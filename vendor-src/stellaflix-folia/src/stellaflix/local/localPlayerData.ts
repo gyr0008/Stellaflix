@@ -157,7 +157,7 @@ export const normalizeHostTrackPage = (raw: unknown): HostTrackPage => {
  * 宿主 getLyrics / lyrics 事件 → 上游歌词行。
  * 宿主行形状：{ time, endTime, text, translation, words:[{time,duration,text}] }；
  * 上游 Line 需要 { startTime, endTime, fullText, words:[{startTime,endTime,text}] }。
- * fallback / 空文本行已被宿主过滤，这里再兜一层。
+ * 宿主只过滤空文本行，fallback 占位行透传（B15）；这里对空文本行再兜一层。
  */
 export interface HostLyricLine {
     startTime: number;

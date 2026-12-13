@@ -282,7 +282,9 @@
     var source = window.lyricsLines || [], lines = [];
     for (var i = 0; i < source.length; i++) {
       var line = source[i];
-      if (!line || line.fallback || !line.text) continue;
+      // B15：fallback 行透传（与经典模式一致，显示「歌名 - 歌手」占位词），只跳过无文本行；
+      // 否则慢取词/仅 fallback 的曲目在嵌入面会一片空白。
+      if (!line || !line.text) continue;
       var start = Math.max(0, number(line.t, 0)), next = source[i + 1];
       var end = next && number(next.t, 0) > start ? number(next.t, 0) : start + Math.max(0.1, number(line.duration, 4.8));
       var words = (Array.isArray(line.words) ? line.words : []).map(function (word) {

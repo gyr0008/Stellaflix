@@ -446,14 +446,16 @@ export function useLocalPlayer(): LocalPlayerController {
 
             /*
              * B14：resume 上升沿（含首次拿到 state、previous 为 null）且行仍空时补排一次重试，
-             * 关闭「暂停中拿不到词、恢复播放后也没人再拉」的永久空窗。已有挂起 timer 时不重复排。
+             * 关闭「暂停中拿不到词、恢复播放后也没人再拉」的永久空窗。
              */
             if (trackId
                 && lyricsLinesRef.current.length === 0
                 && previous?.playing !== true
                 && next.playing === true
-                && lyricsRetryTimerRef.current === null
             ) {
+                // B15.1：恢复播放=新的取词机会，先把退避档位归零，避免稳态 5s 档上干等下一拍。
+                lyricsRetryAttemptRef.current = 0;
+                // 归零后重排 250ms 早拍，替换任何挂起 timer（state tick 不会为此风暴）。
                 scheduleLyricRetry(trackId);
             }
 
@@ -637,13 +639,15 @@ export function useLocalPlayer(): LocalPlayerController {
                     void refreshPlaylists();
                     void refreshTracks();
                     void refreshPlayQueue();
-                    // B14：恢复可见时若仍空行、仍是当前曲且没有挂起的重试，补排一次。
+                    // B14：恢复可见时若仍空行、仍是当前曲，补排一次。
                     const visibleTrackId = lyricsTrackIdRef.current;
                     if (visibleTrackId
                         && lyricsLinesRef.current.length === 0
-                        && lyricsRetryTimerRef.current === null
                         && isCurrentLyricTrack(visibleTrackId)
                     ) {
+                        // B15.1：重新可见=新的取词机会，归零档位后再补拉，避免等稳态 5s 档。
+                        lyricsRetryAttemptRef.current = 0;
+                        // 归零后重排 250ms 早拍，替换任何挂起 timer（visibility 为边沿触发，不会风暴）。
                         scheduleLyricRetry(visibleTrackId);
                     }
                 }
@@ -660,9 +664,11 @@ export function useLocalPlayer(): LocalPlayerController {
                 const visibleTrackId = lyricsTrackIdRef.current;
                 if (visibleTrackId
                     && lyricsLinesRef.current.length === 0
-                    && lyricsRetryTimerRef.current === null
                     && isCurrentLyricTrack(visibleTrackId)
                 ) {
+                    // B15.1：重新可见=新的取词机会，归零档位后再补拉，避免等稳态 5s 档。
+                    lyricsRetryAttemptRef.current = 0;
+                    // 归零后重排 250ms 早拍，替换任何挂起 timer（visibilitychange 为边沿触发，不会风暴）。
                     scheduleLyricRetry(visibleTrackId);
                 }
             }

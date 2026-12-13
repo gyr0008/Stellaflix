@@ -1,6 +1,6 @@
 'use strict';
 /*
- * tests/folia-lyric-resilience.test.js — B14「歌词可达性收口」契约守卫。
+ * tests/folia-lyric-resilience.test.js — B15/B15.1「歌词即刻可达」契约守卫（含 B14 基线）。
  *
  * 存在理由：B13 已打通「进入空窗」的退避恢复链路，但代码层仍留着三个会**永久空行**的缺口：
  *   ① 每曲 16 次请求硬上限（LYRIC_MAX_REQUESTS_PER_TRACK），预算耗尽即停；
@@ -8,6 +8,9 @@
  *   ③ 宿主仅 fallback / 无可交付词时嵌入面纯空白，无法区分「还没取到」与「宿主也没有」。
  * B14 逐项收口：删硬上限转稳态补拉、空回执无条件排重试、resume/可见性恢复补拉、
  * 舞台暴露 data-lyric-state、歌词态空态提示、frame-load 补推一次 lyrics。
+ * B15/B15.1 再加密早拍（250ms 起）、把三处「恢复机会」的退避档位归零、空态延后到 8s、
+ * fallback 占位词透传；B15.1 评审返修补口：三处归零不得被 lyricsRetryTimerRef.current === null
+ * 短路（否则有挂起 timer 时近似 no-op），本守卫逐处结构化钉死归零 + 紧跟重排。
  *
  * 这条守卫钉的是**契约面**，不是某个行号：
  *   ① 源码侧：lyricResilience 无 exhausted/无硬上限常量、档位用完返回稳态间隔、闸门只剩时间维度；
@@ -92,6 +95,11 @@ test('lyricResilience：导出稳态间隔，删掉每曲请求硬上限与 exha
     'canIssueLyricRequest 又收 requestCount：每曲请求次数上限从后门回来了');
   assert.ok(!gateFn.includes('maxRequests'),
     'canIssueLyricRequest 又收 maxRequests：每曲请求次数上限从后门回来了');
+
+  // B15 早拍加密：档位字面量必须是 [250, 500, 1000, 2000]——宿主一旦就绪，
+  // 最迟一个档位内被捕获；回退到 600ms 起会让「播放立马出」变成 ~0.6s 才首拍。
+  assert.match(source, /\[250,\s*500,\s*1000,\s*2000\]/,
+    '早拍档位未加密为 [250, 500, 1000, 2000]：回退到 600ms 起的首拍会让歌词迟滞，主人反馈的「2 秒太慢」会复现');
 });
 
 /* ------------------------------------------------------------------ 源码侧：Hook 接入 */
@@ -154,16 +162,46 @@ test('useLocalPlayer：去硬上限、空回执无条件排重试、resume 上�
     'applyState 的上升沿判断缺 next.playing === true：判不出恢复播放的时机');
   assert.match(applyStateRegion, /scheduleLyricRetry\(trackId\)/,
     'applyState 上升沿没有 scheduleLyricRetry(trackId)：resume 后不会补拉，可能永久空行');
+  // B15.1：resume 上升沿是「新的取词机会」，补拉前必须先把退避档位归零，
+  // 否则会一直在稳态 5s 档上等下一拍（等于没补拉）；且不得被 timer-null 守卫短路。
+  assert.ok(applyStateRegion.includes('lyricsRetryAttemptRef.current = 0;'),
+    'applyState 的 resume 补拉前没有 lyricsRetryAttemptRef.current = 0：恢复播放后会从当前档位继续退避，仍要等最多 5s');
+  assert.ok(!applyStateRegion.includes('lyricsRetryTimerRef.current === null'),
+    'applyState 的 resume 补拉判据仍有 lyricsRetryTimerRef.current === null：有挂起 timer 时归零被短路成 no-op（P2-1 回归）');
+  assert.match(applyStateRegion, /lyricsRetryAttemptRef\.current = 0;\s*(?:\/\/[^\n]*\r?\n\s*)*scheduleLyricRetry\(/,
+    'applyState 归零后未紧跟 scheduleLyricRetry(：档位归零了却不重排早拍');
 
   // visibility 订阅回调：恢复可见且仍空行时补排一次重试。
+  // 结束标记收窄到「订阅回调收尾的下一段声明」，避免把 onVisibilityChange 那处也包进来
+  // （旧的 ']);' 会一路吃到 useEffect 尾部的依赖数组，导致删掉订阅回调内的归零断言仍绿）。
   const visibilityRegion = sliceBetween(
     source,
     "transport.subscribe('visibility'",
-    ']);',
+    '\n\n        const onVisibilityChange = () => {',
     'visibility 订阅',
   );
   assert.match(visibilityRegion, /scheduleLyricRetry\(/,
     'visibility 订阅回调没有 scheduleLyricRetry(：界面重新可见时不会补拉仍空的歌词');
+  assert.ok(visibilityRegion.includes('lyricsRetryAttemptRef.current = 0;'),
+    'visibility 订阅补拉前没有 lyricsRetryAttemptRef.current = 0：重新可见后仍按旧档位退避');
+  assert.ok(!visibilityRegion.includes('lyricsRetryTimerRef.current === null'),
+    'visibility 订阅补拉判据仍有 lyricsRetryTimerRef.current === null：有挂起 timer 时归零被短路成 no-op（P2-1 回归）');
+  assert.match(visibilityRegion, /lyricsRetryAttemptRef\.current = 0;\s*(?:\/\/[^\n]*\r?\n\s*)*scheduleLyricRetry\(/,
+    'visibility 订阅归零后未紧跟 scheduleLyricRetry(：档位归零了却不重排早拍');
+
+  // document.visibilitychange 路径同样要归零（与上面订阅是两条独立恢复入口）。
+  const docVisibilityRegion = sliceBetween(
+    source,
+    'const onVisibilityChange = () => {',
+    "document.addEventListener('visibilitychange'",
+    'onVisibilityChange',
+  );
+  assert.ok(docVisibilityRegion.includes('lyricsRetryAttemptRef.current = 0;'),
+    'onVisibilityChange 补拉前没有 lyricsRetryAttemptRef.current = 0：标签页切回后会按旧档位退避');
+  assert.ok(!docVisibilityRegion.includes('lyricsRetryTimerRef.current === null'),
+    'onVisibilityChange 补拉判据仍有 lyricsRetryTimerRef.current === null：有挂起 timer 时归零被短路成 no-op（P2-1 回归）');
+  assert.match(docVisibilityRegion, /lyricsRetryAttemptRef\.current = 0;\s*(?:\/\/[^\n]*\r?\n\s*)*scheduleLyricRetry\(/,
+    'onVisibilityChange 归零后未紧跟 scheduleLyricRetry(：档位归零了却不重排早拍');
 });
 
 /* ------------------------------------------------------------------ 源码侧：UI 契约面 */
@@ -189,6 +227,14 @@ test('LocalPlayer：向舞台传 lyricState，并在歌词态渲染空态提示'
   // 空态提示只在歌词态渲染（海报态已有左下角的 .local-no-lyrics 胶囊）。
   assert.match(source, /wallView === 'lyrics' && lyricState === 'empty'/,
     '空态提示的渲染条件应是「歌词态且 empty」：条件写错会在取词中闪提示或在海报态误显');
+
+  // B15：空态提示从 2s 延后到首次空回执起满 8s，慢取词不再被过早宣判「无词」。
+  assert.match(source, /const LYRIC_EMPTY_HINT_DELAY_MS = 8000;/,
+    '缺 LYRIC_EMPTY_HINT_DELAY_MS = 8000：空态提示会退回 B14 的 2s 闪现，慢取词曲目先看到「暂无可用歌词」假象');
+  assert.ok(source.includes('lyricsEmptySinceRef'),
+    '缺 lyricsEmptySinceRef：没有记录首次 empty 时刻，无法按剩余时间确认空态');
+  assert.ok(!/, 2000\)/.test(source),
+    '又出现旧的 , 2000) 定时写法：空态提示会退回 2s 即亮，B15 的 8s 延迟确认被短路');
 });
 
 test('local.css：新增 .local-lyrics-empty 规则', (t) => {
@@ -224,6 +270,19 @@ test('01-folia-host.js：frame load 除 visibility 外补推一次 lyrics', (t) 
     'frame load 监听丢了 event(\'visibility\')：会把既有可见性同步改坏');
   assert.ok(region.includes("event('lyrics'"),
     'frame load 监听缺 event(\'lyrics\', getLyrics())：宿主事件早于订阅的首帧竞态没关，进入即空窗');
+});
+
+test('01-folia-host.js：getLyrics 透传 fallback 行（只跳过无文本行）', (t) => {
+  if (!fs.existsSync(HOST_FILE)) {
+    t.skip(`宿主文件不在本机（试过 ${HOST_FILE}）。`);
+    return;
+  }
+  const source = fs.readFileSync(HOST_FILE, 'utf8');
+  const region = sliceBetween(source, 'function getLyrics() {', 'function lyricsSignature()', 'getLyrics');
+  assert.ok(!region.includes('|| line.fallback'),
+    'getLyrics 又整行丢弃 fallback：经典模式会显示「歌名 - 歌手」占位词，嵌入面却空白');
+  assert.match(region, /if \(!line \|\| !line\.text\) continue;/,
+    'getLyrics 过滤条件应只跳过无文本行：fallback 透传后慢取词曲目才有占位词可显示');
 });
 
 /* ------------------------------------------------------------------ 产物侧 */

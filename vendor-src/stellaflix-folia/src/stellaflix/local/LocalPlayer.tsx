@@ -50,6 +50,11 @@ const asSeconds = (value: number) => Math.max(0, Number.isFinite(value) ? value 
 /** 与上游命令面板 playbackCommands 的 VOLUME_STEP 保持一致。 */
 const VOLUME_STEP = 0.05;
 const clampUnit = (value: number) => Math.min(1, Math.max(0, value));
+/**
+ * B15：空态提示的确认延迟（毫秒）。首次空回执起满该时长才显示「暂无可用歌词」，
+ * 避免慢取词/仅 fallback 曲目被过早宣判成无词；data-lyric-state 属性仍即时镜像。
+ */
+const LYRIC_EMPTY_HINT_DELAY_MS = 8000;
 
 export default function LocalPlayer() {
     const { t } = useTranslation();
@@ -387,18 +392,29 @@ export default function LocalPlayer() {
     }, [currentSong, lyrics, lyricsUnavailable]);
 
     /*
-     * B14.1：空态提示延迟确认。慢取词曲目会先收到一次空回执（lyricsUnavailable=true），
-     * 但补拉链可能马上又拿到非空行——若立刻点亮「暂无歌词」会闪一下再消失。
-     * 因此 'empty' 需持续 2s 才确认；期间一旦变非 'empty'（拿到词/切歌）立即复位，
-     * 同时清掉未触发的定时器，避免旧 timer 把新状态误置为已确认。
+     * B15：空态提示「首次空回执起满 8s」才确认。慢取词/仅 fallback 的曲目会先收到一次
+     * 空回执（lyricsUnavailable=true），但补拉链（早拍累计 3.75s）可能马上又拿到非空行——
+     * B14 的 2s 会让慢取词被过早宣判成「无词」。这里以 ref 记首次 empty 时刻，按剩余
+     * 时间排 timer；期间一旦变非 'empty'（拿到词/切歌）立即复位并清 timer，避免旧 timer
+     * 把新状态误置为已确认。data-lyric-state 仍由 lyricState 即时镜像，诊断不受延迟影响。
      */
     const [lyricsEmptyConfirmed, setLyricsEmptyConfirmed] = useState(false);
+    const lyricsEmptySinceRef = useRef<number | null>(null);
     useEffect(() => {
         if (lyricState !== 'empty') {
+            lyricsEmptySinceRef.current = null;
             setLyricsEmptyConfirmed(false);
             return undefined;
         }
-        const timer = window.setTimeout(() => setLyricsEmptyConfirmed(true), 2000);
+        if (lyricsEmptySinceRef.current === null) {
+            lyricsEmptySinceRef.current = Date.now();
+        }
+        const remain = LYRIC_EMPTY_HINT_DELAY_MS - (Date.now() - lyricsEmptySinceRef.current);
+        if (remain <= 0) {
+            setLyricsEmptyConfirmed(true);
+            return undefined;
+        }
+        const timer = window.setTimeout(() => setLyricsEmptyConfirmed(true), remain);
         return () => window.clearTimeout(timer);
     }, [lyricState]);
 
@@ -489,9 +505,9 @@ export default function LocalPlayer() {
                         <span className="sr-only" data-testid="local-lyric-line">{lyrics?.lines[lyricLineIndex]?.fullText ?? ''}</span>
                     )}
                     {/*
-                      B14：歌词态且宿主确认无词时给出居中提示，避免「纯空白」被误读为卡死。
+                      B15：歌词态且宿主确认无词时给出居中提示，避免「纯空白」被误读为卡死。
                       取词中（loading）不显示——补拉链正在工作，显示反而制造闪动。
-                      B14.1：再加 lyricsEmptyConfirmed，首次空回执可能只是宿主慢，延迟确认避免闪现。
+                      B15：再加 lyricsEmptyConfirmed，首次空回执可能只是宿主慢，延迟到满 8s 确认避免闪现。
                     */}
                     {wallView === 'lyrics' && lyricState === 'empty' && lyricsEmptyConfirmed && (
                         <div className="local-lyrics-empty" role="status" data-testid="local-lyrics-empty">
