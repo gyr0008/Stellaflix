@@ -44,6 +44,11 @@ export interface LocalVisualStageProps {
     lines: Line[];
     isDaylight: boolean;
     currentSong: SongResult | null;
+    /**
+     * 当前歌词请求/回执对应的 trackId（含空行回执）；无则为空串。
+     * 只读镜像给 data-lyric-track-id，供探针与报障定位「行数属于哪首」。
+     */
+    lyricTrackId?: string;
 }
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
@@ -156,6 +161,7 @@ export const LocalVisualStage: React.FC<LocalVisualStageProps> = ({
     lines,
     isDaylight,
     currentSong,
+    lyricTrackId = '',
 }) => {
     const visualizerMode = useVisualizerSettingsStore(state => state.visualizerMode) as VisualizerMode;
     const handleSetMonetTuning = useVisualizerSettingsStore(state => state.handleSetMonetTuning);
@@ -207,6 +213,9 @@ export const LocalVisualStage: React.FC<LocalVisualStageProps> = ({
             /* B12.1：把官方 store 的 staticMode 暴露给 QA 探针（zustand store 未挂全局），
                用于核对「store 值 = 传入渲染器 prop」一致。 */
             data-static-mode={staticMode ? 'on' : 'off'}
+            /* B13：歌词管道只读镜像——行数与「当前请求的 trackId」，不改 UI，仅供探针/报障。 */
+            data-lyric-lines={String(lines.length)}
+            data-lyric-track-id={lyricTrackId}
             aria-hidden="true"
         >
             {/*

@@ -6,6 +6,6 @@
   "referenceRevision": "v0.8.2",
   "surface": "folia-local-player",
   "adaptationLayer": "stellaflix (src/stellaflix/**, AGPL corresponding source distributed with the batch)",
-  "retrievedFrom": "user-provided Folia source tree (no VCS metadata; upstream release tag for this version) @ folia-0802-build",
-  "retrievedAt": "2026-12-12T18:27:23.429Z"
+  "retrievedFrom": "user-provided source folder C:/Users/Administrator/Desktop/folia-major-0.8.2",
+  "retrievedAt": "2026-12-13T02:42:11.425Z"
 }

@@ -80,7 +80,7 @@ export default function LocalPlayer() {
     const {
         state, queue, playQueue, currentSong, currentTime, lyricCurrentTime, loopMode,
         command, pause, resume, error, clearError,
-        lyrics, lyricsUnavailable, tracksSource, tracksPlaylistId, tracksTotal,
+        lyrics, lyricsUnavailable, lyricsLoadedFor, tracksSource, tracksPlaylistId, tracksTotal,
         currentIndex, playlists, switchToPlaylist, refreshPlaylists,
     } = player;
 
@@ -431,6 +431,7 @@ export default function LocalPlayer() {
                         lines={lyrics?.lines ?? []}
                         isDaylight={isDaylight}
                         currentSong={currentSong}
+                        lyricTrackId={lyricsLoadedFor ?? ''}
                     />
                     {/* 官方海报墙；lyrics 态条件不渲染，不跑 lattice 布局与滚动，舞台即主视觉。 */}
                     {wallView === 'poster' ? (

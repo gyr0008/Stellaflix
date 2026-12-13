@@ -584,6 +584,7 @@
   "src/stellaflix/local/localSettings.ts",
   "src/stellaflix/local/localVisualizerAssetStore.ts",
   "src/stellaflix/local/localWallView.ts",
+  "src/stellaflix/local/lyricResilience.ts",
   "src/stellaflix/local/useHostAudioMirror.ts",
   "src/stellaflix/local/useLocalPlayer.ts",
   "src/stellaflix/local/useLocalWallToolsHost.ts",
