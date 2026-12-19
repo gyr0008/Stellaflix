@@ -1008,8 +1008,10 @@ function createTorrserverKernel(cfg) {
       e.detail = diag;
       throw e;
     }
-    try { fs.mkdirSync(ts.dataDir, { recursive: true }); }
-    catch (_) { throw new Error('TORRSERVER_DATA_DIR_FAILED: ' + ts.dataDir); }
+    // 统一为绝对路径：spawn 会切换 cwd，相对 --path 会叠加解析导致引擎找不到数据目录。
+    const dataDir = path.resolve(ts.dataDir);
+    try { fs.mkdirSync(dataDir, { recursive: true }); }
+    catch (_) { throw new Error('TORRSERVER_DATA_DIR_FAILED: ' + dataDir); }
 
     const apiPort = ts.port > 0 ? ts.port : await pickFreePort();
     const password = ts.authPassword || randomPassword();
@@ -1031,11 +1033,11 @@ function createTorrserverKernel(cfg) {
     state.startedAt = Date.now();
 
     const args = buildTorrserverLaunchArgs({
-      apiPort, listenIp: ts.listenIp, dataDir: ts.dataDir, httpAuth: ts.httpAuth,
+      apiPort, listenIp: ts.listenIp, dataDir, httpAuth: ts.httpAuth,
     });
 
     // accs.db 必须在 spawn 前落好，否则 --httpauth 无账户可读（源码行为）。
-    if (ts.httpAuth) writeAccsDb(ts.dataDir, ts.authUser, password);
+    if (ts.httpAuth) writeAccsDb(dataDir, ts.authUser, password);
 
     // 环境：复制后清掉所有 TS_*（TorrServer 官方环境变量），避免外部干扰绑定/认证。
     const env = Object.assign({}, process.env);
@@ -1047,7 +1049,7 @@ function createTorrserverKernel(cfg) {
     try {
       proc = spawn(diag.found, args, {
         windowsHide: true,
-        cwd: ts.dataDir,
+        cwd: dataDir,
         detached: false,
         stdio: ['ignore', 'ignore', 'ignore'],
         env,
