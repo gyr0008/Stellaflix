@@ -60,6 +60,11 @@ const CHANNELS = {
   streamConfigGet: 'stellaflix-video:stream-config-get',
   streamConfigSet: 'stellaflix-video:stream-config-set',
   streamStatus: 'stellaflix-video:stream-status',
+  // 六期 B4：Torznab 发现层（索引器配置读写 + 搜索聚合）。
+  // 只解析种子元数据；不做内容站导航。错误为固定码，不含 URL/apikey。
+  torznabConfigGet: 'stellaflix-video:torznab-config-get',
+  torznabConfigSet: 'stellaflix-video:torznab-config-set',
+  torznabSearch: 'stellaflix-video:torznab-search',
 };
 
 const player = {
@@ -136,6 +141,14 @@ const stream = {
   status: () => ipcRenderer.invoke(CHANNELS.streamStatus),
 };
 
+// 六期 B4：Torznab 发现层白名单。主进程统一搜索与聚合（单一网络边界），
+// 渲染层只读取配置、提交编辑与展示归一结果；不接触 apikey 之外的任何上游细节。
+const torznab = {
+  getConfig: () => ipcRenderer.invoke(CHANNELS.torznabConfigGet),
+  setConfig: (indexers) => ipcRenderer.invoke(CHANNELS.torznabConfigSet, { indexers }),
+  search: (query) => ipcRenderer.invoke(CHANNELS.torznabSearch, { query }),
+};
+
 contextBridge.exposeInMainWorld('stellaflixVideo', {
-  player, protocol, download, ffmpeg, stream, quality,
+  player, protocol, download, ffmpeg, stream, quality, torznab,
 });

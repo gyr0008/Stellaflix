@@ -108,6 +108,11 @@
 
     var local = readLocal();
     var b = bridge();
+    // 六期 B4：发现层桥（缺桥时仅禁用该区，不影响内核设置）
+    var tb = (global.stellaflixVideo && global.stellaflixVideo.torznab
+      && typeof global.stellaflixVideo.torznab.getConfig === 'function') ? global.stellaflixVideo.torznab : null;
+    var tzList = [];
+    var tzEditingId = null;
 
     var overlay = el('div', 'sfv-tmdb-settings-overlay');
     // 用 setAttribute 而非 .id：与仓库假 DOM 测试约定一致（id 属性才可被 getElementById 命中）
@@ -364,6 +369,190 @@
       '「不做种」：正常播毕（eof）或手动删除时经内核移除任务（保留本地文件），非常驻做种；'
       + '异常中断不摘任务。「保留文件」计入缓存总量，超过缓存上限时按最旧优先被自动清理。'
       + '设置仅在本机生效。'));
+
+    // ---- 六期 B4：种子索引器（Torznab / Jackett）----
+    // 只做种子元数据检索（标题/体积/做种数/magnet），不提供内容站导航/分类浏览入口；
+    // 地址与密钥由用户自行填写并自审合规与可用性，预置条目默认全部关闭。
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      '种子索引器（Torznab / Jackett）：仅用于检索种子元数据（标题/体积/做种数/磁力），'
+      + '不提供任何影视内容导航或分类浏览。'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      '合规提示：索引器地址与 API 密钥由你自行填写，请自行审阅其合规性与可用性；'
+      + '预置条目默认关闭，只有勾选「启用」后才会向对应地址发起请求。'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      '密钥以明文保存在本机应用数据目录（torznab-indexers.json），仅本机生效；'
+      + '请勿填入你不愿在本机留存站外凭据。'));
+    var tzListEl = el('div', 'sfv-torznab-list');
+    tzListEl.setAttribute('data-role', 'torznab-list');
+    card.appendChild(tzListEl);
+
+    var tzForm = el('div', 'sfv-torznab-form');
+    tzForm.setAttribute('data-role', 'torznab-form');
+    tzForm.style.display = 'none';
+    var tzName = el('input', 'sfv-torznab-input');
+    tzName.type = 'text'; tzName.spellcheck = false; tzName.autocomplete = 'off';
+    tzName.setAttribute('data-role', 'torznab-name'); tzName.placeholder = '名称（必填）';
+    var tzUrl = el('input', 'sfv-torznab-input');
+    tzUrl.type = 'text'; tzUrl.spellcheck = false; tzUrl.autocomplete = 'off';
+    tzUrl.setAttribute('data-role', 'torznab-url'); tzUrl.placeholder = 'http(s)://…（留空表示暂不启用）';
+    var tzKey = el('input', 'sfv-torznab-input');
+    tzKey.type = 'password'; tzKey.spellcheck = false; tzKey.autocomplete = 'off';
+    tzKey.setAttribute('data-role', 'torznab-key'); tzKey.placeholder = 'API 密钥（可留空）';
+    var tzCats = el('input', 'sfv-torznab-input');
+    tzCats.type = 'text'; tzCats.spellcheck = false; tzCats.autocomplete = 'off';
+    tzCats.setAttribute('data-role', 'torznab-cats'); tzCats.placeholder = '分类（如 2000,5000，可留空）';
+    var tzEnabled = el('input', 'sfv-torznab-input');
+    tzEnabled.type = 'checkbox'; tzEnabled.setAttribute('data-role', 'torznab-enabled');
+    tzForm.appendChild(tzName);
+    tzForm.appendChild(tzUrl);
+    tzForm.appendChild(tzKey);
+    tzForm.appendChild(tzCats);
+    tzForm.appendChild(tzEnabled);
+    var tzSaveBtn = el('button', 'sfv-torznab-btn', '保存索引器');
+    tzSaveBtn.type = 'button';
+    tzSaveBtn.setAttribute('data-role', 'torznab-save');
+    var tzCancelBtn = el('button', 'sfv-torznab-btn', '取消');
+    tzCancelBtn.type = 'button';
+    tzCancelBtn.setAttribute('data-role', 'torznab-cancel');
+    tzForm.appendChild(tzSaveBtn);
+    tzForm.appendChild(tzCancelBtn);
+    card.appendChild(tzForm);
+
+    var tzAddBtn = el('button', 'sfv-torznab-btn', '新增索引器');
+    tzAddBtn.type = 'button';
+    tzAddBtn.setAttribute('data-role', 'torznab-add');
+    card.appendChild(tzAddBtn);
+    var tzErrEl = el('div', 'sfv-tmdb-settings-err');
+    tzErrEl.setAttribute('data-role', 'torznab-error');
+    tzErrEl.style.display = 'none';
+    card.appendChild(tzErrEl);
+    var tzHint = el('div', 'sfv-tmdb-settings-note', tb ? '' : '发现层桥不可用（仅桌面版可用）。');
+    tzHint.setAttribute('data-role', 'torznab-bridge-hint');
+    card.appendChild(tzHint);
+
+    function tzShowErr(msg) { tzErrEl.textContent = msg || ''; tzErrEl.style.display = msg ? 'block' : 'none'; }
+
+    function tzRender() {
+      tzListEl.innerHTML = '';
+      if (!tzList.length) {
+        tzListEl.appendChild(el('div', 'sfv-tmdb-settings-note', '暂无索引器（可点「新增索引器」，或使用预置模板）。'));
+        return;
+      }
+      for (var i = 0; i < tzList.length; i++) {
+        (function (item) {
+          var row = el('div', 'sfv-torznab-row');
+          row.setAttribute('data-id', item.id);
+          var head = el('div', 'sfv-torznab-head');
+          head.appendChild(el('span', 'sfv-torznab-name', item.name + (item.preset ? '（预置）' : '')));
+          var toggle = el('input', '');
+          toggle.type = 'checkbox';
+          toggle.checked = item.enabled === true;
+          toggle.setAttribute('data-role', 'torznab-toggle');
+          toggle.setAttribute('data-id', item.id);
+          toggle.setAttribute('aria-label', '启用 ' + item.name);
+          var editBtn = el('button', 'sfv-torznab-btn', '编辑');
+          editBtn.type = 'button';
+          editBtn.setAttribute('data-role', 'torznab-edit');
+          editBtn.setAttribute('data-id', item.id);
+          var delBtn = el('button', 'sfv-torznab-btn', '删除');
+          delBtn.type = 'button';
+          delBtn.setAttribute('data-role', 'torznab-del');
+          delBtn.setAttribute('data-id', item.id);
+          head.appendChild(toggle);
+          head.appendChild(editBtn);
+          head.appendChild(delBtn);
+          var meta = el('div', 'sfv-torznab-meta',
+            (item.url || '（未填写地址）') + (item.categories ? ' · 分类 ' + item.categories : '')
+            + (item.apiKey ? ' · 已填密钥' : ''));
+          row.appendChild(head);
+          row.appendChild(meta);
+          tzListEl.appendChild(row);
+        }(tzList[i]));
+      }
+    }
+
+    function tzPersist() {
+      if (!tb) { tzShowErr('发现层桥不可用，无法保存。'); return; }
+      Promise.resolve(tb.setConfig(tzList)).then(function (res) {
+        if (!res || !res.ok) { tzShowErr('保存失败：' + ((res && res.error) || '未知错误')); return; }
+        tzList = (res.data && res.data.indexers) || tzList;
+        tzShowErr('');
+        tzRender();
+        toast('种子索引器已保存');
+      }).catch(function (err) { tzShowErr('保存失败：' + String((err && err.message) || err)); });
+    }
+
+    function tzFind(id) {
+      for (var i = 0; i < tzList.length; i++) if (tzList[i].id === id) return tzList[i];
+      return null;
+    }
+
+    function tzOpenForm(item) {
+      tzEditingId = item ? item.id : null;
+      tzName.value = item ? item.name : '';
+      tzUrl.value = item ? (item.url || '') : '';
+      tzKey.value = item ? (item.apiKey || '') : '';
+      tzCats.value = item ? (item.categories || '') : '';
+      tzEnabled.checked = item ? item.enabled === true : false;
+      tzForm.style.display = 'block';
+    }
+
+    tzAddBtn.addEventListener('click', function () { tzShowErr(''); tzOpenForm(null); });
+
+    tzSaveBtn.addEventListener('click', function () {
+      var name = String(tzName.value || '').trim();
+      var url = String(tzUrl.value || '').trim();
+      var key = String(tzKey.value || '');
+      var cats = String(tzCats.value || '').trim();
+      if (!name) { tzShowErr('名称不得为空。'); return; }
+      if (url && !/^https?:\/\//i.test(url)) { tzShowErr('地址须为 http(s):// 开头，或留空。'); return; }
+      var patch = { name: name, url: url, apiKey: key, categories: cats, enabled: tzEnabled.checked === true };
+      if (tzEditingId) {
+        var cur = tzFind(tzEditingId);
+        if (cur) tzList[tzList.indexOf(cur)] = Object.assign({}, cur, patch, { id: cur.id });
+      } else {
+        patch.id = 'idx-' + Date.now().toString(36);
+        patch.preset = false;
+        tzList.push(patch);
+      }
+      tzForm.style.display = 'none';
+      tzPersist();
+    });
+
+    tzCancelBtn.addEventListener('click', function () { tzForm.style.display = 'none'; });
+
+    tzListEl.addEventListener('click', function (ev) {
+      var t = ev && ev.target;
+      var id = t && t.getAttribute ? t.getAttribute('data-id') : null;
+      var role = t && t.getAttribute ? t.getAttribute('data-role') : '';
+      if (!id) return;
+      var item = tzFind(id);
+      if (!item) return;
+      if (role === 'torznab-edit') { tzShowErr(''); tzOpenForm(item); return; }
+      if (role === 'torznab-del') {
+        tzList = tzList.filter(function (x) { return x.id !== id; });
+        tzForm.style.display = 'none';
+        tzPersist();
+      }
+    });
+    tzListEl.addEventListener('change', function (ev) {
+      var t = ev && ev.target;
+      var id = t && t.getAttribute ? t.getAttribute('data-id') : null;
+      if (!id || !t || t.getAttribute('data-role') !== 'torznab-toggle') return;
+      var item = tzFind(id);
+      if (!item) return;
+      item.enabled = t.checked === true;
+      tzPersist();
+    });
+
+    tzRender();
+    if (tb) {
+      Promise.resolve(tb.getConfig()).then(function (res) {
+        if (!res || !res.ok) return;
+        tzList = (res.data && res.data.indexers) || [];
+        tzRender();
+      }).catch(function () {});
+    }
 
     overlay.appendChild(card);
     overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });

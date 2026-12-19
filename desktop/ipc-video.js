@@ -118,6 +118,40 @@ const STREAM_CHANNELS = Object.freeze({
   status: 'stellaflix-video:stream-status',
 });
 
+// -----------------------------------------------------------------------
+//  六期 B4：Torznab 发现层（索引器配置读写 + 搜索聚合）
+// -----------------------------------------------------------------------
+// 通道：config-get / config-set / search。全部经 handle() 注册，带发送方校验；
+// 返回形状一律 {ok:true,data} / {ok:false,error}，error 为固定英文串——
+// 索引器 URL / apikey / 上游响应细节一律不外泄（见 service/client 的错误归一）。
+// 合规边界：只解析种子元数据（标题/体积/做种数/magnet），不做内容站导航/分类浏览入口；
+// 未启用任何索引器时不会发起外部请求。
+const TORZNAB_CHANNELS = Object.freeze({
+  configGet: 'stellaflix-video:torznab-config-get',
+  configSet: 'stellaflix-video:torznab-config-set',
+  search: 'stellaflix-video:torznab-search',
+});
+
+const TORZNAB_ERR = Object.freeze({
+  INVALID_CONFIG: 'TORZNAB_INVALID_CONFIG',
+  CONFIG_IO: 'TORZNAB_CONFIG_IO',
+  NOT_FOUND: 'TORZNAB_NOT_FOUND',
+  SEARCH_FAILED: 'TORZNAB_SEARCH_FAILED',
+  INTERNAL: 'TORZNAB_INTERNAL',
+});
+
+const TORZNAB_KNOWN = new Set(Object.keys(TORZNAB_ERR).map((k) => TORZNAB_ERR[k]));
+
+/** 服务层错误码归一：只回固定码，service 的原始 message/URL 绝不回传渲染层。 */
+function normalizeTorznabError(err) {
+  const raw = err && typeof err.code === 'string' ? err.code : '';
+  if (raw === 'TORZNAB_CONFIG_IO' || raw === TORZNAB_ERR.CONFIG_IO) return TORZNAB_ERR.CONFIG_IO;
+  if (raw === 'TORZNAB_INVALID_CONFIG') return TORZNAB_ERR.INVALID_CONFIG;
+  if (raw === 'TORZNAB_NOT_FOUND') return TORZNAB_ERR.NOT_FOUND;
+  if (TORZNAB_KNOWN.has(raw)) return raw;
+  return TORZNAB_ERR.INTERNAL;
+}
+
 const STREAM_ERR = Object.freeze({
   INVALID_MAGNET: 'STREAM_INVALID_MAGNET',
   UNSUPPORTED_V2: 'STREAM_UNSUPPORTED_V2',
@@ -594,6 +628,47 @@ function readStreamUserSettings() {
     return store.readOverrides(streamSettingsPath());
   } catch (_) { return {}; }
 }
+
+// -----------------------------------------------------------------------
+//  六期 B4：Torznab 服务装配（延迟 require，缺依赖时降级为不可用）
+// -----------------------------------------------------------------------
+let _torznabService = null;
+let _torznabConfigPathOverride = null;
+
+/** 索引器配置落盘目录：与流式设置共用 userDataPath 注入口径。 */
+function torznabConfigPath() {
+  if (_torznabConfigPathOverride) return _torznabConfigPathOverride;
+  let dir = _streamUserDataPath;
+  if (!dir) {
+    try {
+      const { app } = require('electron');
+      dir = app && typeof app.getPath === 'function' ? app.getPath('userData') : '';
+    } catch (_) { dir = ''; }
+  }
+  try {
+    const store = require('./torznab/config-store');
+    return store.resolveConfigPath(dir);
+  } catch (_) { return null; }
+}
+
+function getTorznabService() {
+  if (_torznabService) return _torznabService;
+  let svcMod = null;
+  try { svcMod = require('./torznab/service'); } catch (_) { svcMod = null; }
+  if (!svcMod || typeof svcMod.createTorznabService !== 'function') return null;
+  try {
+    _torznabService = svcMod.createTorznabService({
+      configPath: _torznabConfigPathOverride || undefined,
+      logger: (...a) => _log('torznab', ...a),
+    });
+  } catch (_) { _torznabService = null; }
+  return _torznabService;
+}
+
+/** 测试缝：注入假服务 / 落盘路径；避免装配真实网络与 electron。 */
+function _setTorznabServiceForTest(svc) { _torznabService = svc || null; }
+function _clearTorznabServiceForTest() { _torznabService = null; }
+function _setTorznabConfigPathForTest(p) { _torznabConfigPathOverride = p || null; }
 
 /** 测试缝：注入假运行时（结构 {store,kernel,metadataTimeoutMs,...}），避免装配真实内核。 */
 function _setStreamRuntimeForTest(rt) { _streamRt = rt; }
@@ -1203,6 +1278,46 @@ function initIpc(options) {
     }
   });
 
+  // ---- 六期 B4：Torznab 发现层（配置读写 + 搜索聚合）----
+  handle(TORZNAB_CHANNELS.configGet, async () => {
+    try {
+      const svc = getTorznabService();
+      if (!svc) return { ok: false, error: TORZNAB_ERR.INTERNAL };
+      return { ok: true, data: svc.getConfig() };
+    } catch (err) {
+      return { ok: false, error: normalizeTorznabError(err) };
+    }
+  });
+
+  handle(TORZNAB_CHANNELS.configSet, async (patch) => {
+    try {
+      const svc = getTorznabService();
+      if (!svc) return { ok: false, error: TORZNAB_ERR.INTERNAL };
+      if (!patch || typeof patch !== 'object' || !Array.isArray(patch.indexers)) {
+        return { ok: false, error: TORZNAB_ERR.INVALID_CONFIG };
+      }
+      return { ok: true, data: svc.setConfig(patch) };
+    } catch (err) {
+      return { ok: false, error: normalizeTorznabError(err) };
+    }
+  });
+
+  handle(TORZNAB_CHANNELS.search, async ({ query } = {}) => {
+    try {
+      const svc = getTorznabService();
+      if (!svc) return { ok: false, error: TORZNAB_ERR.INTERNAL };
+      if (typeof query !== 'string') return { ok: false, error: TORZNAB_ERR.SEARCH_FAILED };
+      const r = await svc.search({ query });
+      if (!r || !r.ok) {
+        const code = r && typeof r.error === 'string' ? r.error : '';
+        return { ok: false, error: code || TORZNAB_ERR.SEARCH_FAILED };
+      }
+      return { ok: true, data: r.data };
+    } catch (err) {
+      return { ok: false, error: normalizeTorznabError(err) };
+    }
+  });
+
   // ---- ffmpeg ----
   handle('stellaflix-video:ffprobe-probe', async ({ input }) => {
     try { const r = await ffprobe.probe(input); return { ok: true, data: r }; }
@@ -1233,6 +1348,10 @@ module.exports = {
   // B2/B3 stream-kernel 桥接（通道/错误码/超时供 preload 与单测对齐）
   STREAM_CHANNELS,
   STREAM_ERR,
+  // B4 Torznab 发现层（通道/错误码/归一供 preload 与单测对齐）
+  TORZNAB_CHANNELS,
+  TORZNAB_ERR,
+  normalizeTorznabError,
   STREAM_METADATA_TIMEOUT_MS,
   STREAM_STALL_TIMEOUT_MS,
   STREAM_ADD_METADATA_TIMEOUT_MS,
@@ -1245,6 +1364,10 @@ module.exports = {
   // B3 设置持久化测试缝
   _setStreamUserDataPathForTest(p) { _streamUserDataPath = p; },
   _getStreamRtForTest() { return _streamRt; },
+  // B4 Torznab 服务装配测试缝（注入假服务 / 落盘路径）
+  _setTorznabServiceForTest,
+  _clearTorznabServiceForTest,
+  _setTorznabConfigPathForTest,
   // A3 质量探测桥接（通道/错误码供 preload 与渲染层客户端对齐）
   QUALITY_PROBE_CHANNEL,
   QUALITY_PROBE_ERR,

@@ -213,7 +213,8 @@ test('A3 preload：既有 ffmpeg.probe 语义不变，且不暴露 fs/child_proc
   const bridge = exposed.stellaflixVideo;
   assert.strictEqual(
     JSON.stringify(Object.keys(bridge).sort()),
-    JSON.stringify(['download', 'ffmpeg', 'player', 'protocol', 'quality', 'stream']),
+    // 六期 B4：新增 torznab 发现层命名空间（仅配置读写/搜索三个函数）
+    JSON.stringify(['download', 'ffmpeg', 'player', 'protocol', 'quality', 'stream', 'torznab']),
   );
   await bridge.ffmpeg.probe('https://cdn/raw.mp4');
   assert.strictEqual(
