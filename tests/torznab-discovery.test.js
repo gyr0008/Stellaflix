@@ -589,6 +589,124 @@ test('B4-preload：白名单暴露 torznab.getConfig/setConfig/search 与三通�
 });
 
 // ===========================================================================
+//  六点五、B4 评审返修：响应体上限 / XML 形态覆盖 / 缓存淘汰
+// ===========================================================================
+
+test('B4-fix：传输层响应体超上限立即断连并归一固定码（无未捕获异常）', async () => {
+  const http = require('node:http');
+  const server = http.createServer((req, res) => {
+    req.on('error', () => {});
+    res.on('error', () => {});
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    // 直接回超过默认上限的响应体，客户端应在累积超限时 destroy。
+    res.end('x'.repeat(client.DEFAULT_MAX_RESPONSE_BYTES + 4096));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  try {
+    const indexer = { id: 'big', name: 'Big', url: 'http://127.0.0.1:' + port + '/api', apiKey: 'SK' };
+    const r = await client.createTorznabClient({ indexer, maxAttempts: 1, timeoutMs: 5000 }).search('q');
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.error, client.ERR.RESPONSE_TOO_LARGE);
+    const blob = JSON.stringify(r);
+    assert.strictEqual(blob.indexOf('127.0.0.1') < 0, true, '错误不得含 URL');
+    assert.strictEqual(blob.indexOf('SK') < 0, true, '错误不得含密钥');
+  } finally {
+    if (server.closeAllConnections) server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('B4-fix：解析入口先判大小（parseFeed 对 XML/JSON 一致生效）', () => {
+  const big = 'x'.repeat(xml.MAX_FEED_BYTES);
+  assert.deepStrictEqual(norm(xml.parseFeed('{' + '"pad":"' + big + '"}')), { ok: false, reason: 'TOO_LARGE' });
+  assert.deepStrictEqual(norm(xml.parseFeed('<rss>' + big + '</rss>')), { ok: false, reason: 'TOO_LARGE' });
+  assert.deepStrictEqual(norm(xml.parseTorznabJson('[' + '"pad":"' + big + '"]')), { ok: false, reason: 'TOO_LARGE' });
+  assert.strictEqual(xml.MAX_FEED_BYTES, 2 * 1024 * 1024, '上限口径对齐 protocol-adapters 默认 2 MiB');
+});
+
+test('B4-fix：自闭合 link / newznab:attr / magneturl、downloadurl 回退', () => {
+  const hex = '43519d14444904f6015e1a0d92018068fb0a49fa';
+  const magnet = 'magnet:?xt=urn:btih:' + hex + '&tr=https%3A%2F%2Fa';
+  const wrap = (items) => '<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://newznab.com/schemas"><channel>' + items + '</channel></rss>';
+
+  // 形态 1：自闭合 <link href="magnet:…"/>
+  let parsed = xml.parseTorznabXml(wrap(
+    '<item><title>SelfLink 1080p</title><link href="' + magnet + '"/><size>5</size></item>'));
+  assert.strictEqual(parsed.ok, true);
+  assert.strictEqual(parsed.items[0].link, magnet, '自闭合 link 的 href 应被提取');
+  let item = normalize.normalizeEntry(parsed.items[0]);
+  assert.strictEqual(item.infoHash, hex);
+  assert.strictEqual(item.magnet, magnet);
+
+  // 形态 2：仅 <newznab:attr name="magneturl">（无 link/enclosure/infohash）
+  parsed = xml.parseTorznabXml(wrap(
+    '<item><title>AttrMag 1080p</title>'
+    + '<newznab:attr name="magneturl" value="' + magnet + '"/>'
+    + '<newznab:attr name="seeders" value="7"/></item>'));
+  assert.strictEqual(parsed.items[0].attrs.magneturl, magnet, 'newznab:attr 前缀应被识别');
+  item = normalize.normalizeEntry(parsed.items[0]);
+  assert.strictEqual(item.infoHash, hex);
+  assert.strictEqual(item.magnet, magnet);
+  assert.strictEqual(item.seeders, 7);
+
+  // 形态 3：downloadurl 回退
+  parsed = xml.parseTorznabXml(wrap(
+    '<item><title>DlUrl 1080p</title>'
+    + '<torznab:attr name="downloadurl" value="' + magnet + '"/></item>'));
+  item = normalize.normalizeEntry(parsed.items[0]);
+  assert.strictEqual(item.infoHash, hex);
+  assert.strictEqual(item.magnet, magnet);
+
+  // readAttr 精确匹配：filename 不得被误当作 name
+  parsed = xml.parseTorznabXml(wrap(
+    '<item><title>Exact 1080p</title>'
+    + '<torznab:attr filename="must-not-match" name="magneturl" value="' + magnet + '"/></item>'));
+  assert.strictEqual(parsed.items[0].attrs.magneturl, magnet, 'name 应精确命中，不被 filename 干扰');
+  assert.strictEqual(parsed.items[0].attrs['must-not-match'], undefined,
+    '旧实现会把 filename 的值误当 name，修复后不应存在该键');
+});
+
+test('B4-fix：服务缓存条目数有上限（超出淘汰最旧）', async () => {
+  const dir = tmpDir('svccache');
+  try {
+    const file = configStore.resolveConfigPath(dir);
+    configStore.replaceIndexers(file, [{ id: 'c1', name: 'C1', url: 'https://c1.test/api', enabled: true }]);
+    let now = 1000000;
+    const svc = service.createTorznabService({
+      configPath: file, now: () => now, minIntervalMs: 0, cacheTtlMs: 100000,
+      clientOpts: {
+        transport: async () => ({ status: 200, headers: {}, body: atom([{ title: 'S 1080p', size: '1' }]) }),
+      },
+    });
+    for (let i = 0; i < service.MAX_CACHE_ENTRIES + 5; i++) {
+      now += 10;
+      const r = await svc.search({ query: 'q' + i });
+      assert.strictEqual(r.ok, true);
+    }
+    assert.ok(svc._cacheSize() <= service.MAX_CACHE_ENTRIES,
+      '缓存应受上限约束，实得 ' + svc._cacheSize());
+    assert.strictEqual(service.MAX_CACHE_ENTRIES, 32);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('B4-fix：service/client 固定码纳入 TORZNAB_KNOWN 白名单', () => {
+  const env = loadIpc();
+  for (const code of [
+    'TORZNAB_INVALID_QUERY', 'TORZNAB_NO_INDEXERS', 'TORZNAB_RATE_LIMITED', 'TORZNAB_RESPONSE_TOO_LARGE',
+  ]) {
+    const e = new Error('x');
+    e.code = code;
+    assert.strictEqual(env.mod.normalizeTorznabError(e), code, '白名单应放行 ' + code);
+  }
+  const unknown = new Error('x');
+  unknown.code = 'TORZNAB_WHATEVER';
+  assert.strictEqual(env.mod.normalizeTorznabError(unknown), 'TORZNAB_INTERNAL');
+});
+
+// ===========================================================================
 //  七、设置面板「种子索引器」区（渲染层展示与保存）
 // ===========================================================================
 

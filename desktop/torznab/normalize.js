@@ -52,18 +52,24 @@ function normalizeEntry(raw) {
   const seeders = attrStr('seeders') !== '' ? toInt(attrStr('seeders')) : null;
   const leechers = attrStr('leechers') !== '' ? toInt(attrStr('leechers')) : null;
 
-  // info-hash 来源优先级：显式 infohash > magnet/enclosure > 链接里的 btih
+  // info-hash 来源优先级：显式 infohash > magnet/enclosure > 链接里的 btih >
+  // magneturl/downloadurl 回退（实测部分索引器只给该 attr）。
   let infoHash = pickInfoHash(attrStr('infohash'));
   if (!infoHash) infoHash = pickInfoHash(raw.enclosureUrl);
   if (!infoHash) infoHash = pickInfoHash(raw.link);
   if (!infoHash) infoHash = pickInfoHash(raw.guid);
+  if (!infoHash) infoHash = pickInfoHash(attrStr('magneturl'));
+  if (!infoHash) infoHash = pickInfoHash(attrStr('downloadurl'));
 
   const enclosure = typeof raw.enclosureUrl === 'string' ? raw.enclosureUrl.trim() : '';
   const linkRaw = typeof raw.link === 'string' ? raw.link.trim() : '';
+  // magneturl/downloadurl 回退串（可能直接是 magnet:，也可能是裸 hash）。
+  const magFallback = attrStr('magneturl') || attrStr('downloadurl');
 
   let magnet = '';
   if (enclosure.toLowerCase().indexOf('magnet:') === 0) magnet = enclosure;
   else if (linkRaw.toLowerCase().indexOf('magnet:') === 0) magnet = linkRaw;
+  else if (magFallback.toLowerCase().indexOf('magnet:') === 0) magnet = magFallback;
   else if (infoHash) magnet = 'magnet:?xt=urn:btih:' + infoHash;
 
   const link = /^https?:\/\//i.test(linkRaw) ? linkRaw : '';

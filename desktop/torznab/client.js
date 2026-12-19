@@ -28,6 +28,9 @@ const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_ATTEMPTS = 2;
 const CONCURRENCY_CAP = 3;
 const RETRY_BASE_DELAY_MS = 200;
+// 响应体上限：对齐 desktop/protocol-adapters.js 的 network.maxResponseBytes 默认口径（2 MiB），
+// 防慢速/放大响应打爆主进程内存；传输层与解析层（xml.MAX_FEED_BYTES）共用同一数值。
+const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 const ERR = Object.freeze({
   INVALID_CONFIG: 'TORZNAB_INVALID_CONFIG',
@@ -36,6 +39,7 @@ const ERR = Object.freeze({
   HTTP: 'TORZNAB_HTTP_ERROR',
   FORBIDDEN: 'TORZNAB_FORBIDDEN',
   RATE_LIMITED: 'TORZNAB_RATE_LIMITED',
+  RESPONSE_TOO_LARGE: 'TORZNAB_RESPONSE_TOO_LARGE',
   PARSE: 'TORZNAB_PARSE_ERROR',
   INTERNAL: 'TORZNAB_INTERNAL',
 });
@@ -46,6 +50,7 @@ function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function classifyError(err) {
   const e = err || {};
   const msg = String(e.message || '');
+  if (e.code === ERR.RESPONSE_TOO_LARGE) return ERR.RESPONSE_TOO_LARGE;
   if (e.code === 'ETIMEDOUT' || e.code === 'ESOCKETTIMEDOUT' || /timeout/i.test(msg)) return ERR.TIMEOUT;
   if (e.code === 'ECONNREFUSED' || e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN'
     || e.code === 'ECONNRESET' || e.code === 'EHOSTUNREACH') return ERR.CONNECT;
@@ -67,20 +72,38 @@ function buildSearchUrl(indexer, query) {
   return u.toString();
 }
 
-/** 默认传输层（node:http/https），带超时。 */
+/** 默认传输层（node:http/https），带超时与响应体上限。 */
 function httpTransport(opts) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let timer = null;
     const done = (fn, v) => { if (!settled) { settled = true; if (timer) clearTimeout(timer); fn(v); } };
+    const maxBytes = Number.isFinite(Number(opts.maxResponseBytes)) && Number(opts.maxResponseBytes) > 0
+      ? Math.floor(Number(opts.maxResponseBytes)) : DEFAULT_MAX_RESPONSE_BYTES;
     let req;
     try {
       const mod = /^https:/i.test(opts.href) ? https : http;
       req = mod.request(opts.href, { method: opts.method || 'GET', headers: opts.headers || {} }, (res) => {
         let data = '';
+        let receivedBytes = 0;
+        let aborted = false;
         res.setEncoding('utf8');
-        res.on('data', (chunk) => { data += chunk; });
-        res.on('end', () => done(resolve, { status: res.statusCode, headers: res.headers, body: data }));
+        res.on('data', (chunk) => {
+          if (aborted) return;
+          // 按 UTF-8 字节累计（分块可能截断多字节字符，略高估属保守方向）。
+          receivedBytes += Buffer.byteLength(chunk, 'utf8');
+          if (receivedBytes > maxBytes) {
+            aborted = true;
+            try { req.destroy(); } catch (_) {}
+            done(reject, Object.assign(new Error('response too large'), { code: ERR.RESPONSE_TOO_LARGE }));
+            return;
+          }
+          data += chunk;
+        });
+        res.on('end', () => {
+          if (aborted) return;
+          done(resolve, { status: res.statusCode, headers: res.headers, body: data });
+        });
       });
     } catch (err) {
       done(reject, err);
@@ -112,13 +135,15 @@ function createTorznabClient(cfg) {
     ? Number(c.timeoutMs) : DEFAULT_TIMEOUT_MS;
   const maxAttempts = Number.isInteger(Number(c.maxAttempts)) && Number(c.maxAttempts) >= 1
     ? Math.min(Number(c.maxAttempts), 4) : DEFAULT_MAX_ATTEMPTS;
+  const maxResponseBytes = Number.isFinite(Number(c.maxResponseBytes)) && Number(c.maxResponseBytes) > 0
+    ? Math.floor(Number(c.maxResponseBytes)) : DEFAULT_MAX_RESPONSE_BYTES;
   const transport = typeof c.transport === 'function' ? c.transport : httpTransport;
   const sleep = typeof c.sleep === 'function' ? c.sleep : (ms) => new Promise((r) => setTimeout(r, ms));
   const log = typeof c.logger === 'function' ? c.logger : () => {};
 
   async function once(query) {
     const href = buildSearchUrl(indexer, query); // 可能抛 INVALID_CONFIG
-    return await transport({ method: 'GET', href, headers: {}, body: null, timeoutMs });
+    return await transport({ method: 'GET', href, headers: {}, body: null, timeoutMs, maxResponseBytes });
   }
 
   async function search(query) {
@@ -229,6 +254,7 @@ module.exports = {
   ERR,
   DEFAULT_TIMEOUT_MS,
   DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_MAX_RESPONSE_BYTES,
   CONCURRENCY_CAP,
   buildSearchUrl,
   classifyError,

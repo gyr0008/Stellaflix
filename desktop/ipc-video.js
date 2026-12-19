@@ -136,6 +136,11 @@ const TORZNAB_ERR = Object.freeze({
   INVALID_CONFIG: 'TORZNAB_INVALID_CONFIG',
   CONFIG_IO: 'TORZNAB_CONFIG_IO',
   NOT_FOUND: 'TORZNAB_NOT_FOUND',
+  // service/client 层固定码一并纳入白名单，避免被归一成 INTERNAL（B4 评审返修）。
+  INVALID_QUERY: 'TORZNAB_INVALID_QUERY',
+  NO_INDEXERS: 'TORZNAB_NO_INDEXERS',
+  RATE_LIMITED: 'TORZNAB_RATE_LIMITED',
+  RESPONSE_TOO_LARGE: 'TORZNAB_RESPONSE_TOO_LARGE',
   SEARCH_FAILED: 'TORZNAB_SEARCH_FAILED',
   INTERNAL: 'TORZNAB_INTERNAL',
 });
@@ -635,30 +640,17 @@ function readStreamUserSettings() {
 let _torznabService = null;
 let _torznabConfigPathOverride = null;
 
-/** 索引器配置落盘目录：与流式设置共用 userDataPath 注入口径。 */
-function torznabConfigPath() {
-  if (_torznabConfigPathOverride) return _torznabConfigPathOverride;
-  let dir = _streamUserDataPath;
-  if (!dir) {
-    try {
-      const { app } = require('electron');
-      dir = app && typeof app.getPath === 'function' ? app.getPath('userData') : '';
-    } catch (_) { dir = ''; }
-  }
-  try {
-    const store = require('./torznab/config-store');
-    return store.resolveConfigPath(dir);
-  } catch (_) { return null; }
-}
-
 function getTorznabService() {
   if (_torznabService) return _torznabService;
   let svcMod = null;
   try { svcMod = require('./torznab/service'); } catch (_) { svcMod = null; }
   if (!svcMod || typeof svcMod.createTorznabService !== 'function') return null;
   try {
+    // B4 评审返修：把 initIpc 注入的 userDataPath 透传给 service，配置落盘目录口径
+    // 与流式设置一致；显式 configPath 覆盖（测试缝）优先。
     _torznabService = svcMod.createTorznabService({
       configPath: _torznabConfigPathOverride || undefined,
+      userDataPath: _streamUserDataPath || undefined,
       logger: (...a) => _log('torznab', ...a),
     });
   } catch (_) { _torznabService = null; }

@@ -23,6 +23,8 @@ const torznabClient = require('./client');
 
 const CACHE_TTL_MS = 20 * 1000;
 const MIN_INTERVAL_MS = 1500;
+// 缓存条目上限：防止长期运行下 Map 无界增长（超出按插入序淘汰最旧）。
+const MAX_CACHE_ENTRIES = 32;
 const ERR = Object.freeze({
   INVALID_QUERY: 'TORZNAB_INVALID_QUERY',
   NO_INDEXERS: 'TORZNAB_NO_INDEXERS',
@@ -66,6 +68,15 @@ function createTorznabService(opts) {
 
   const cache = new Map(); // query -> {ts, data}
   let lastRequestAt = 0;
+
+  /** 写缓存并执行条目上限淘汰（Map 插入序＝最旧在前）。 */
+  function cacheSet(key, val) {
+    if (!cache.has(key) && cache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = cache.keys().next();
+      if (!oldest.done) cache.delete(oldest.value);
+    }
+    cache.set(key, val);
+  }
 
   function readConfig() {
     if (!configPath) return { version: configStore.CONFIG_VERSION, indexers: configStore.PRESET_INDEXERS.map((x) => Object.assign({}, x)) };
@@ -150,7 +161,7 @@ function createTorznabService(opts) {
         stats: r.stats,
         cached: false,
       };
-      cache.set(key, { ts: now(), data });
+      cacheSet(key, { ts: now(), data });
       return { ok: true, data };
     } catch (err) {
       log('torznab search failed: ' + ((err && err.code) || 'INTERNAL'));
@@ -169,6 +180,7 @@ function createTorznabService(opts) {
     updateIndexer,
     search,
     clearCache,
+    _cacheSize: () => cache.size,
     _configPath: configPath,
   };
 }
@@ -177,5 +189,6 @@ module.exports = {
   createTorznabService,
   CACHE_TTL_MS,
   MIN_INTERVAL_MS,
+  MAX_CACHE_ENTRIES,
   ERR,
 };

@@ -379,6 +379,11 @@
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
       '合规提示：索引器地址与 API 密钥由你自行填写，请自行审阅其合规性与可用性；'
       + '预置条目默认关闭，只有勾选「启用」后才会向对应地址发起请求。'));
+    // B4 评审返修登记：主进程按用户 URL 直连（仅 http/https），不做内网/回环拦截
+    // （与既有协议适配器取舍一致）——用户自助配置、自担风险。
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      '网络提示：程序会按你填写的地址直接发起请求（含本机/内网地址，不做拦截），'
+      + '请仅填写你信任的索引器；请求失败或超时会以固定错误码提示，不会重试到无限。'));
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
       '密钥以明文保存在本机应用数据目录（torznab-indexers.json），仅本机生效；'
       + '请勿填入你不愿在本机留存站外凭据。'));

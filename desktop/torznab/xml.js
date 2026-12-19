@@ -12,16 +12,24 @@
  *
  * 安全边界（重要）：
  *   - 输入必须是字符串；超过 MAX_FEED_BYTES 直接判解析失败（防超大响应打爆内存）；
+ *     上限与 `desktop/protocol-adapters.js` 的 `network.maxResponseBytes` 默认口径一致（2 MiB），
+ *     `client.js` 传输层用同一数值做断连护栏；
  *   - 最多取 MAX_ITEMS 条（超出截断，超量在 stats 里如实标注 truncated）；
  *   - 只提取元数据字段；不执行/不加载响应里的任何 URL（URL 由后续客户端按需使用）；
  *   - 实体只做有限解码（&amp; &lt; &gt; &quot; &apos; 与十进制/十六进制数字实体），
- *     不递归展开自定义实体（不存在的 DTD/外部实体一律忽略）。
+ *     不递归展开自定义实体（不存在的 DTD/外部实体一律忽略）；
+ *   - 命名空间前缀放宽到 `(?:torznab|newznab):`；`<link>`/`<enclosure>` 同时支持成对标签与
+ *     自闭合 `href`/`url` 提取（实测部分索引器只给自闭合 link）。
  *
  * 依赖：零依赖（纯字符串处理），可被 node:test + vm 沙盒直接加载。
  */
 
-const MAX_FEED_BYTES = 4 * 1024 * 1024; // 4 MiB 响应上限
+// 响应体上限：对齐 desktop/protocol-adapters.js DEFAULT_MAX_RESPONSE_BYTES（2 MiB）。
+const MAX_FEED_BYTES = 2 * 1024 * 1024;
 const MAX_ITEMS = 200;
+
+/** 有限命名空间前缀：Torznab 规范为 torznab:，Newznab 系实现常见 newznab:。 */
+const NS_PREFIX = '(?:(?:torznab|newznab):)?';
 
 /** 去掉 CDATA 包裹；非字符串返回 ''。 */
 function stripCdata(s) {
@@ -56,13 +64,14 @@ function matchTag(block, tag) {
 
 /** 从标签属性串里取属性值（支持双引号/单引号/无引号）。 */
 function readAttr(tagText, name) {
-  const re = new RegExp(name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))', 'i');
+  // 精确属性名匹配：负向环视排除 filename= / data-name= 之类的子串误命中。
+  const re = new RegExp('(?<![A-Za-z0-9_.:-])' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'>]+))', 'i');
   const m = re.exec(tagText);
   if (!m) return '';
   return decodeXmlEntities(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3]));
 }
 
-/** 提取所有 <enclosure .../> 或 <attr .../> 形态的标签属性串。 */
+/** 提取所有 `<enclosure .../>` / `<attr .../>` 形态的标签属性串（含成对开标签，容错）。 */
 function collectSelfClosing(block, tag) {
   const out = [];
   const re = new RegExp('<' + tag + '\\b([^>]*?)\\/?>', 'gi');
@@ -87,21 +96,28 @@ function parseTorznabXml(text) {
     if (items.length >= MAX_ITEMS) { truncated = true; break; }
     const block = m[1];
     const attrs = {};
-    const attrTags = collectSelfClosing(block, '(?:torznab:)?attr');
+    const attrTags = collectSelfClosing(block, NS_PREFIX + 'attr');
     for (let i = 0; i < attrTags.length; i++) {
       const name = readAttr(attrTags[i], 'name');
       if (name) attrs[name.toLowerCase()] = readAttr(attrTags[i], 'value');
     }
+    // enclosure：成对或自闭合；命名空间前缀一并容错。
     let enclosureUrl = '';
     let enclosureType = '';
-    const encTags = collectSelfClosing(block, 'enclosure');
+    const encTags = collectSelfClosing(block, NS_PREFIX + 'enclosure');
     if (encTags.length) {
       enclosureUrl = readAttr(encTags[0], 'url');
       enclosureType = readAttr(encTags[0], 'type');
     }
+    // link：优先成对标签文本；缺失时回退自闭合 `<link href="..."/>`（实测形态）。
+    let linkVal = matchTag(block, 'link');
+    if (!linkVal) {
+      const linkTags = collectSelfClosing(block, NS_PREFIX + 'link');
+      if (linkTags.length) linkVal = readAttr(linkTags[0], 'href');
+    }
     items.push({
       title: matchTag(block, 'title'),
-      link: matchTag(block, 'link'),
+      link: linkVal,
       guid: matchTag(block, 'guid'),
       size: matchTag(block, 'size'),
       pubDate: matchTag(block, 'pubDate'),
@@ -120,6 +136,8 @@ function parseTorznabXml(text) {
  */
 function parseTorznabJson(text) {
   if (typeof text !== 'string' || text === '') return { ok: false, reason: 'EMPTY' };
+  // 先判大小再解析：JSON.parse 对超大输入同样会打爆内存。
+  if (Buffer.byteLength(text, 'utf8') > MAX_FEED_BYTES) return { ok: false, reason: 'TOO_LARGE' };
   let data = null;
   try { data = JSON.parse(text); } catch (_) { return { ok: false, reason: 'BAD_JSON' }; }
   const list = Array.isArray(data) ? data
@@ -166,6 +184,8 @@ function parseTorznabJson(text) {
 /** 按内容形态自动选择解析器（XML 优先，其次 JSON）。 */
 function parseFeed(text) {
   if (typeof text !== 'string' || text === '') return { ok: false, reason: 'EMPTY' };
+  // 大小护栏前置：无论 XML/JSON，超限一律不进入解析。
+  if (Buffer.byteLength(text, 'utf8') > MAX_FEED_BYTES) return { ok: false, reason: 'TOO_LARGE' };
   const head = text.slice(0, 200).trim().toLowerCase();
   if (head.startsWith('{') || head.startsWith('[')) {
     const j = parseTorznabJson(text);
