@@ -103,13 +103,22 @@ test('C1-ipc：overlay destroy/set-bounds 失败只回固定码，绝对路径�
 function fakeRt(overrides) {
   const entries = new Map();
   const calls = { addMagnet: [], remove: [] };
+  // B3 评审返修：forget 后按 infoHash 对账，夹具需反映「remove 成功 → list 不再命中」。
+  const removedIds = new Set();
   const client = {
     addMagnet: (magnet, opts) => { calls.addMagnet.push([magnet, opts]); return Promise.resolve({ ok: true, data: 'task-1' }); },
     info: () => Promise.resolve({ ok: true, data: { name: '演示电影', files: [{ name: 'a.mkv', size: 1, included: true }] } }),
     stats: () => Promise.resolve({ ok: true, data: { progressBytes: 1, finished: false } }),
-    list: () => Promise.resolve({ ok: true, data: [{ id: 'task-1', infoHash: BTIH, name: '演示电影' }] }),
+    list: () => Promise.resolve({
+      ok: true,
+      data: removedIds.has('task-1') ? [] : [{ id: 'task-1', infoHash: BTIH, name: '演示电影' }],
+    }),
     updateOnlyFiles: () => Promise.resolve({ ok: true, data: {} }),
-    remove: (id, opts) => { calls.remove.push([id, opts]); return Promise.resolve({ ok: true, data: {} }); },
+    remove: (id, opts) => {
+      calls.remove.push([id, opts]);
+      removedIds.add(String(id));
+      return Promise.resolve({ ok: true, data: {} });
+    },
     redactedStreamUrl: (id, idx) => 'http://127.0.0.1:9/torrents/' + id + '/stream/' + idx,
   };
   const store = {

@@ -94,6 +94,9 @@ function loadIpc(cfg) {
 function fakeRuntime(overrides) {
   const entries = new Map();
   const calls = { addMagnet: [], remove: [], info: [], stats: [], streamUrl: [], updateOnlyFiles: [], touch: [] };
+  // B3 评审返修：forget 后按 infoHash 对账，夹具需真实反映「remove 成功 → list 不再命中」，
+  // 否则对账会把夹具误判为「未销账」。
+  const removedIds = new Set();
   const client = {
     addMagnet: (magnet, opts) => { calls.addMagnet.push([magnet, opts]); return Promise.resolve({ ok: true, data: 'task-1' }); },
     info: () => Promise.resolve({
@@ -101,9 +104,16 @@ function fakeRuntime(overrides) {
       data: { name: '演示电影', files: [{ name: 'a.mkv', size: 1048576, included: true }] },
     }),
     stats: () => Promise.resolve({ ok: true, data: { progressBytes: 1, finished: false } }),
-    list: () => Promise.resolve({ ok: true, data: [{ id: 'task-1', infoHash: BTIH, name: '演示电影' }] }),
+    list: () => Promise.resolve({
+      ok: true,
+      data: removedIds.has('task-1') ? [] : [{ id: 'task-1', infoHash: BTIH, name: '演示电影' }],
+    }),
     updateOnlyFiles: (id, sel) => { calls.updateOnlyFiles.push([id, sel]); return Promise.resolve({ ok: true, data: {} }); },
-    remove: (id, opts) => { calls.remove.push([id, opts]); return Promise.resolve({ ok: true, data: {} }); },
+    remove: (id, opts) => {
+      calls.remove.push([id, opts]);
+      removedIds.add(String(id));
+      return Promise.resolve({ ok: true, data: {} });
+    },
     streamUrl: (id, idx) => { calls.streamUrl.push([id, idx]); return 'http://user:pw@127.0.0.1:9/torrents/' + id + '/stream/' + idx; },
     // 真实 rqbit-client：渲染层只拿脱敏 URL，凭据头仅主进程持有
     redactedStreamUrl: (id, idx) => 'http://127.0.0.1:9/torrents/' + id + '/stream/' + idx,

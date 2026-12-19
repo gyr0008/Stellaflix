@@ -98,6 +98,9 @@ function resolveStreamRoute(input) {
  * 可回落错误码集合：出现这些码时调用方应改用 qBt 重试（对齐 §3.7 分级超时）。
  * B3：纳入 TorrServer 的「不可用/启动失败/瞬时」族——内核拉不起来、连不上、
  * 元数据/请求超时、分发包缺失或校验不过时，交回 qBt 兜底（qBt 通道永不删除）。
+ * B3 评审返修：补 TORRSERVER_SIZE_MISMATCH / TORRSERVER_UNREADABLE——二者由
+ * torrserver-dist.js 产出（体积不符/清单不可读），同属「分发包不可用」，漏配会
+ * 被归一为 STREAM_INTERNAL 而失去回落（内核根本起不来时必须转 qBt）。
  * 刻意**不纳入** TORRSERVER_INVALID_JSON / INVALID_ARGUMENT / INVALID_LINK /
  * INVALID_RANGE：那类是输入/协议编程错误，回落 qBt 只会掩盖缺陷。
  */
@@ -124,6 +127,8 @@ const FALLBACK_ERRORS = Object.freeze([
   'TORRSERVER_ACCS_DB_FAILED',
   'TORRSERVER_DIST_MANIFEST_INVALID',
   'TORRSERVER_CHECKSUM_MISMATCH',
+  'TORRSERVER_SIZE_MISMATCH',
+  'TORRSERVER_UNREADABLE',
 ]);
 
 function isFallbackError(code) {

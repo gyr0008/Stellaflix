@@ -100,15 +100,22 @@ test('B3-ts-client：addMagnet 返回任务主键（hash）', async () => {
   assert.strictEqual(calls[0].body, JSON.stringify({ action: 'add', link: MAGNET }));
 });
 
-test('B3-ts-client：remove 接受 deleteFiles 参数（引擎无对应语义，忽略并留档）', async () => {
+test('B3-ts-client：remove 按 deleteFiles 参数化映射 action（rem/drop）', async () => {
   const calls = [];
   const transport = async (opts) => { calls.push(opts); return jsonRes(200, {}); };
   const c = tsMod.createTorrserverClient({
     baseUrl: 'http://127.0.0.1:45678', authUser: 'u', authPassword: 'p', transport,
   });
-  const r = await c.remove('ab'.repeat(20), { deleteFiles: true });
-  assert.strictEqual(r.ok, true);
-  assert.strictEqual(calls[0].body, JSON.stringify({ action: 'rem', hash: 'ab'.repeat(20) }));
+  const hash = 'ab'.repeat(20);
+  const keep = await c.remove(hash, { deleteFiles: false });
+  assert.strictEqual(keep.ok, true);
+  assert.strictEqual(calls[0].body, JSON.stringify({ action: 'drop', hash }));
+  const del = await c.remove(hash, { deleteFiles: true });
+  assert.strictEqual(del.ok, true);
+  assert.strictEqual(calls[1].body, JSON.stringify({ action: 'rem', hash }));
+  // 缺省等同 forget（保留本地数据）→ drop
+  await c.remove(hash);
+  assert.strictEqual(calls[2].body, JSON.stringify({ action: 'drop', hash }));
 });
 
 test('B3-ts-client：prefetch 走 /stream?...&play + 显式 Range，收到字节即断', async () => {
@@ -219,6 +226,7 @@ function loadIpc(cfg, userDataPath) {
 function fakeTorrserverRuntime(overrides) {
   const entries = new Map();
   const calls = { add: [], remove: [], prefetch: [] };
+  const removed = new Set();
   const files = [
     { index: 1, name: 'ep01.mkv', size: 1048576 },
     { index: 2, name: 'ep02.mkv', size: 2097152 },
@@ -240,7 +248,8 @@ function fakeTorrserverRuntime(overrides) {
     redactedStreamUrl: (hash, idx) => 'http://127.0.0.1:9/stream?link=' + hash + '&index=' + idx + '&play=1',
     authHeader: () => 'Basic dGVzdDp0ZXN0',
   };
-  const removed = new Set();
+  // B3 评审返修：允许用例覆盖 remove/list/info，构造「清理失败 / 对账残留」路径。
+  if (overrides && overrides.clientPatch) Object.assign(client, overrides.clientPatch);
   const store = {
     storePath: (b) => '/fake/torrserver/' + b,
     get: (b) => entries.get(b) || null,
@@ -334,13 +343,75 @@ test('B3-ipc-ts：客户端瞬时错误归一为 TorrServer 固定串', () => {
   assert.strictEqual(route.isFallbackError('TORRSERVER_TIMEOUT'), true);
 });
 
+// B3 评审返修：认领失败后的 forget 必须收口——remove 失败或按 infoHash 对账仍命中，
+// 一律报不可回落的 STREAM_CLEANUP_FAILED，避免渲染层回落 qBt 与残留任务形成双下载。
+test('B3-ipc-ts：元数据失败 + remove 抛异常 → STREAM_CLEANUP_FAILED（不可回落）', async () => {
+  const seen = [];
+  const s = setup({
+    clientPatch: {
+      info: () => Promise.resolve({ ok: false, error: 'TORRSERVER_CONNECT_REFUSED' }),
+      remove: (hash, opts) => { seen.push([hash, opts]); return Promise.reject(new Error('boom')); },
+    },
+  });
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.deepStrictEqual(norm(r), { ok: false, error: 'STREAM_CLEANUP_FAILED' });
+  assert.strictEqual(seen.length, 1, '应调用一次 remove');
+  assert.deepStrictEqual(norm(seen[0][1]), { deleteFiles: false }, 'forget 意图保留本地数据');
+  assert.strictEqual(route.isFallbackError(r.error), false, '清理失败不可回落');
+});
+
+test('B3-ipc-ts：元数据失败 + remove 静默未销账 → STREAM_CLEANUP_FAILED（不可回落）', async () => {
+  const s = setup({
+    clientPatch: {
+      info: () => Promise.resolve({ ok: false, error: 'TORRSERVER_CONNECT_REFUSED' }),
+      // remove 报成功但内核 list 仍命中同 infoHash：视为未销账
+      remove: () => Promise.resolve({ ok: true, data: {} }),
+      list: () => Promise.resolve({ ok: true, data: [{ id: BTIH, infoHash: BTIH, name: '剧集A' }] }),
+    },
+  });
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.deepStrictEqual(norm(r), { ok: false, error: 'STREAM_CLEANUP_FAILED' });
+  assert.strictEqual(route.isFallbackError(r.error), false, '清理失败不可回落');
+});
+
+test('B3-ipc-ts：元数据失败 + forget 成功 → 返回原可回落错误码', async () => {
+  const s = setup({
+    clientPatch: {
+      info: () => Promise.resolve({ ok: false, error: 'TORRSERVER_CONNECT_REFUSED' }),
+    },
+  });
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.deepStrictEqual(norm(r), { ok: false, error: 'STREAM_NOT_AVAILABLE' });
+  assert.strictEqual(route.isFallbackError(r.error), true, '清理成功仍按原失败回落');
+});
+
 test('B3-route：FALLBACK_ERRORS 纳入 TorrServer 不可用族，排除输入类错误', () => {
   const fallback = ['TORRSERVER_NOT_FOUND', 'TORRSERVER_READY_TIMEOUT', 'TORRSERVER_CONNECT_REFUSED',
-    'TORRSERVER_TIMEOUT', 'TORRSERVER_CHECKSUM_MISMATCH'];
+    'TORRSERVER_TIMEOUT', 'TORRSERVER_CHECKSUM_MISMATCH',
+    // B3 评审返修：分发包体积不符 / 清单不可读同属「内核起不来」，必须可回落
+    'TORRSERVER_SIZE_MISMATCH', 'TORRSERVER_UNREADABLE'];
   for (const c of fallback) assert.strictEqual(route.isFallbackError(c), true, c);
   for (const c of ['TORRSERVER_INVALID_JSON', 'TORRSERVER_INVALID_ARGUMENT', 'TORRSERVER_INVALID_LINK']) {
     assert.strictEqual(route.isFallbackError(c), false, c + ' 不应自动回落');
   }
+  // 清理失败刻意不可回落（回落会与残留任务形成双下载）
+  assert.strictEqual(route.isFallbackError('STREAM_CLEANUP_FAILED'), false);
+});
+
+test('B3-route：渲染层回落表与 route.FALLBACK_ERRORS 逐项相等', () => {
+  const fs2 = require('node:fs');
+  const vm2 = require('node:vm');
+  const sandbox = { window: {}, URL: require('node:url').URL };
+  sandbox.global = sandbox;
+  vm2.createContext(sandbox);
+  vm2.runInContext(fs2.readFileSync(path.join(ROOT, 'public', 'video', 'huilian-queue.js'), 'utf8'),
+    sandbox, { filename: 'huilian-queue.js' });
+  const q = sandbox.window.StellaflixVideo.huilianQueue;
+  assert.deepStrictEqual(norm(q.STREAM_FALLBACK_ERRORS), norm(route.FALLBACK_ERRORS),
+    '两处回落表必须逐项相等，避免主进程/渲染层判定漂移');
+  assert.strictEqual(q.isStreamFallbackError('TORRSERVER_SIZE_MISMATCH'), true);
+  assert.strictEqual(q.isStreamFallbackError('TORRSERVER_UNREADABLE'), true);
+  assert.strictEqual(q.isStreamFallbackError('STREAM_CLEANUP_FAILED'), false);
 });
 
 // ===========================================================================

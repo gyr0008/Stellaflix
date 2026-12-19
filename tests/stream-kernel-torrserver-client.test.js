@@ -191,7 +191,9 @@ test('B1-ts-client：set/rem/drop/wipe/settings 端点映射', async () => {
     baseUrl: BASE, authUser: USER, authPassword: PASS, transport: rec.transport,
   });
   await c.set('h1', { title: 'n', poster: 'p', category: 'movie', data: 'd' });
-  await c.remove('h1');
+  // B3 评审返修：remove 按 deleteFiles 映射 action——true→rem，false/缺省→drop
+  await c.remove('h1', { deleteFiles: true });
+  await c.remove('h1', { deleteFiles: false });
   await c.drop('h1');
   await c.wipe();
   await c.settingsGet();
@@ -200,12 +202,13 @@ test('B1-ts-client：set/rem/drop/wipe/settings 端点映射', async () => {
   assert.strictEqual(bodies[0], JSON.stringify({ action: 'set', hash: 'h1', title: 'n', poster: 'p', category: 'movie', data: 'd' }));
   assert.strictEqual(bodies[1], JSON.stringify({ action: 'rem', hash: 'h1' }));
   assert.strictEqual(bodies[2], JSON.stringify({ action: 'drop', hash: 'h1' }));
-  assert.strictEqual(bodies[3], JSON.stringify({ action: 'wipe' }));
-  assert.strictEqual(bodies[4], JSON.stringify({ action: 'get' }));
-  // 实测 MatriX.152 设置为整体替换，客户端默认先 GET 合并再写回
+  assert.strictEqual(bodies[3], JSON.stringify({ action: 'drop', hash: 'h1' }));
+  assert.strictEqual(bodies[4], JSON.stringify({ action: 'wipe' }));
   assert.strictEqual(bodies[5], JSON.stringify({ action: 'get' }));
-  assert.strictEqual(bodies[6], JSON.stringify({ action: 'set', sets: { DisableUpload: false, CacheSize: 1 } }));
-  assert.strictEqual(rec.calls[6].method, 'POST');
+  // 实测 MatriX.152 设置为整体替换，客户端默认先 GET 合并再写回
+  assert.strictEqual(bodies[6], JSON.stringify({ action: 'get' }));
+  assert.strictEqual(bodies[7], JSON.stringify({ action: 'set', sets: { DisableUpload: false, CacheSize: 1 } }));
+  assert.strictEqual(rec.calls[7].method, 'POST');
   const bad = await c.settingsSet(null);
   assert.deepStrictEqual(plain(bad), { ok: false, error: 'TORRSERVER_INVALID_ARGUMENT' });
   // replace:true 直接整体写，不做读-合并

@@ -23,7 +23,9 @@
  *   POST /torrents {action:get,hash}  → TorrentStatus / 404             [源码核实]
  *   POST /torrents {action:list}      → TorrentStatus[]                 [源码核实]
  *   POST /torrents {action:set,hash,...} → 200                          [源码核实]
- *   POST /torrents {action:rem|drop,hash} / {action:wipe} → 200         [源码核实]
+ *   POST /torrents {action:rem,hash} → 移任务+DB（UseDisk 时删缓存）    [源码核实]
+ *   POST /torrents {action:drop,hash} → 仅移内存任务（留 DB/盘）        [源码核实]
+ *   POST /torrents {action:wipe} → 逐个 RemTorrent（清空全部）          [源码核实]
  *   GET  /stream?link=&index=&play[&preload][&fromlast] → octet-stream  [源码核实]
  *   GET  /stream?link=&stat       → TorrentStatus JSON                  [源码核实]
  *   GET  /shutdown                → 优雅关闭（需认证）                   [源码核实]
@@ -42,10 +44,21 @@
  * 六期 B3（起播闭环）：为打通 ipc-video 桥接层，本客户端补齐与 rqbit-client 同构的
  *   provider 契约——`__provider='torrserver'`、`addMagnet(link,opts)`（返回 taskId）、
  *   `prefetch(hash,{fileIndex,start,maxBytes,timeoutMs})`（首片显式 Range 暖内核）、
- *   `remove(hash,opts)`（deleteFiles 语义差异按引擎能力忽略并留档）、
+ *   `remove(hash,opts)`（deleteFiles 二分按引擎 action 映射，依据见下）、
  *   归一字段 id/infoHash/state/progressBytes/totalBytes/finished/peers。
  *   选择性下载仍无 API（MatriX.152 set 仅 title/poster/category/data），多文件任务
  *   只能整种下载、按 index 取流；剧集选集经「文件索引选择」落地（B3）。
+ *
+ * B3 评审返修（remove 语义参数化）：官方源码 server/torr/apihelper.go +
+ * server/web/api/torrents.go + server/torr/storage/torrstor/cache.go 核实：
+ *   - action:'rem' → RemTorrent：删内存任务 + DB 记录；当 UseDisk=true 时连带
+ *     删除 <TorrentsSavePath>/<hash> 缓存目录（不看 RemoveCacheOnDrop）；
+ *   - action:'drop' → DropTorrent：仅从内存关闭任务，保留 DB 记录与磁盘缓存；
+ *     磁盘分片是否删取决于 RemoveCacheOnDrop（true 时 Cache.Close 才删）。
+ * 因此映射：deleteFiles=true → 'rem'；deleteFiles=false/缺省 → 'drop'（rqbit
+ * forget 的「保文件」意图）。注意两条残留不确定（UseDisk=true 时 false 分支仍
+ * 可能因 RemoveCacheOnDrop 删盘；false 分支会留 DB 行，list 仍可见）——已登记
+ * 计划 §3/§4.1，待 B8 真机复核。`wipe` 是逐 hash RemTorrent，不用于单任务 remove。
  *
  * 可测性：constructor 支持注入 transport({method,href,path,headers,body,timeoutMs})
  * => Promise<{status,headers,body}> 与 openStream({href,method,headers,timeoutMs})
@@ -395,20 +408,26 @@ function createTorrserverClient(cfg) {
     return { ok: true, data: { hash: String(hash) } };
   }
 
-  /** 移除任务（保留缓存/文件语义由 RemoveCacheOnDrop 决定，待实测）。 */
+  /**
+   * 移除任务（rqbit forget/delete 同构）。B3 评审返修：deleteFiles 不再被忽略。
+   * 映射依据见文件头「remove 语义参数化」：
+   *   - deleteFiles === true  → action:'rem'（删内存 + DB；UseDisk=true 时删缓存）
+   *   - 其余（false/缺省）    → action:'drop'（仅关内存任务，保留 DB/磁盘）
+   * 待 B8 真机复核项：UseDisk=true 时 drop 分支仍可能因 RemoveCacheOnDrop 删盘；
+   * drop 会留 DB 行（list 可见），本仓不传 save_to_db/save，正常使用不产生该行。
+   */
   async function remove(hash, options) {
     if (hash === undefined || hash === null || hash === '') return { ok: false, error: ERR.ARG };
-    // B3：rqbit 的 deleteFiles 二分在 TorrServer 无对应参数（rem/drop 的落盘语义
-    // 由引擎设置决定），此处显式忽略并留档，保持桥接层调用形态一致。
-    void options;
+    const del = !!(options && options.deleteFiles === true);
+    const action = del ? 'rem' : 'drop';
     const r = await requestJson('POST', '/torrents', {
-      body: JSON.stringify({ action: 'rem', hash: String(hash) }), contentType: 'application/json',
+      body: JSON.stringify({ action, hash: String(hash) }), contentType: 'application/json',
     });
     if (!r.ok) return r;
-    return { ok: true, data: { id: String(hash), deleted: true } };
+    return { ok: true, data: { id: String(hash), deleted: true, action } };
   }
 
-  /** 丢弃任务（不保留，语义待实测）。 */
+  /** 丢弃任务（DropTorrent：仅关内存任务，保留 DB/磁盘；磁盘分片视 RemoveCacheOnDrop）。 */
   async function drop(hash) {
     if (hash === undefined || hash === null || hash === '') return { ok: false, error: ERR.ARG };
     const r = await requestJson('POST', '/torrents', {

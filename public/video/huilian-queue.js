@@ -102,6 +102,8 @@
    * B3：流式内核失败后应回落 qBt 的错误码（与 desktop/stream-kernel/route.js 的
    * FALLBACK_ERRORS 逐项对齐）。渲染层据此在提交/起播失败时自动或手动改走完整下载。
    * B3 起纳入 TorrServer 的「不可用/启动失败/瞬时」族；内核输入类错误不参与回落。
+   * B3 评审返修：补 TORRSERVER_SIZE_MISMATCH / TORRSERVER_UNREADABLE（与 route.js
+   * 同步，保持两表逐项相等）。
    */
   var STREAM_FALLBACK_ERRORS = [
     'STREAM_METADATA_TIMEOUT',
@@ -125,6 +127,8 @@
     'TORRSERVER_ACCS_DB_FAILED',
     'TORRSERVER_DIST_MANIFEST_INVALID',
     'TORRSERVER_CHECKSUM_MISMATCH',
+    'TORRSERVER_SIZE_MISMATCH',
+    'TORRSERVER_UNREADABLE',
   ];
   function isStreamFallbackError(code) {
     return STREAM_FALLBACK_ERRORS.indexOf(code) >= 0;

@@ -132,6 +132,10 @@ const STREAM_ERR = Object.freeze({
   NOT_FRIENDLY: 'STREAM_NOT_FRIENDLY',
   SETTINGS_FAILED: 'STREAM_SETTINGS_FAILED',
   INTERNAL: 'STREAM_INTERNAL',
+  // B3 评审返修：内核侧清理（forget）失败——remove 报错或按 infoHash 对账仍命中，
+  // 说明同 infoHash 任务可能残留。此时**不可回落**（回落会再拉一份，变双下载），
+  // 直接提示用户；刻意不纳入 route.FALLBACK_ERRORS / 渲染层回落表。
+  CLEANUP_FAILED: 'STREAM_CLEANUP_FAILED',
 });
 
 // 超时依据（对齐上游设计 §3.7，均为流式内核等待上限，非 mpv 起播参数）：
@@ -173,10 +177,13 @@ const STREAM_TORRSERVER_KNOWN_ERRORS = new Set([
 
 // B3：TorrServer 托管层（index.js）启动/就绪/分发校验固定码。这类错误多带
 // 「候选路径」等明细文本，归一时只取前缀固定串，明细绝不回传渲染层。
+// B3 评审返修：补 TORRSERVER_SIZE_MISMATCH（体积不符，torrserver-dist.js 产出），
+// 与 route.FALLBACK_ERRORS 的 TorrServer 子集对齐；UNREADABLE 原已在表内。
 const STREAM_TORRSERVER_HOST_ERRORS = new Set([
   'TORRSERVER_NOT_FOUND',
   'TORRSERVER_DIST_MANIFEST_INVALID',
   'TORRSERVER_CHECKSUM_MISMATCH',
+  'TORRSERVER_SIZE_MISMATCH',
   'TORRSERVER_UNREADABLE',
   'TORRSERVER_DATA_DIR_FAILED',
   'TORRSERVER_ACCS_DB_FAILED',
@@ -240,6 +247,48 @@ function resolveMetadataBudgetMs(rt) {
 }
 
 function streamSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+/**
+ * B3 评审返修：认领失败后的「forget」收口——remove 后按任务主键/infoHash 对账，
+ * 确认内核侧任务确已消失，避免「remove 静默失败（异常或 !ok）」导致同 infoHash
+ * 残留：随后渲染层回落 qBt 或用户重试会再拉一份 → 双行/双下载。
+ *
+ * 语义：
+ *   - remove 抛异常 / 返回 !ok → {ok:false,error:CLEANUP_FAILED}；
+ *   - remove ok 但 list() 仍命中同 id/infoHash → {ok:false,error:CLEANUP_FAILED}；
+ *   - list() 本身查询失败属「不可判」——remove 已 ok，不额外误判为清理失败。
+ * deleteFiles 恒传 false（forget 意图＝保留本地数据），与 rqbit forget 对齐。
+ */
+async function forgetStreamTask(client, taskId) {
+  const id = String(taskId === undefined || taskId === null ? '' : taskId);
+  if (!client || typeof client.remove !== 'function' || !id) {
+    return { ok: false, error: STREAM_ERR.CLEANUP_FAILED };
+  }
+  let removed = false;
+  try {
+    const rr = await client.remove(id, { deleteFiles: false });
+    removed = !!(rr && rr.ok);
+  } catch (_) {
+    removed = false;
+  }
+  if (!removed) return { ok: false, error: STREAM_ERR.CLEANUP_FAILED };
+  // 对账：TorrServer 归一后 id=hash、infoHash=hash；rqbit 主键为 id。
+  try {
+    const lr = await client.list();
+    const rows = (lr && lr.ok && Array.isArray(lr.data)) ? lr.data : null;
+    if (rows) {
+      const key = id.toLowerCase();
+      const still = rows.some((t) => {
+        if (!t) return false;
+        const rid = String(t.id !== undefined && t.id !== null ? t.id : (t.hash || '')).toLowerCase();
+        const rih = String(t.infoHash || '').toLowerCase();
+        return rid === key || (!!rih && rih === key);
+      });
+      if (still) return { ok: false, error: STREAM_ERR.CLEANUP_FAILED };
+    }
+  } catch (_) { /* 对账查询失败：remove 已 ok，按成功处理 */ }
+  return { ok: true };
+}
 
 /** 选目标文件下标（数组位置）：显式请求优先；否则第一个 included 的视频文件；再否则第一个 included；最后 0。 */
 function pickStreamFileIndex(files, requested) {
@@ -820,8 +869,11 @@ function initIpc(options) {
       const taskId = String(added.data);
       const meta = await waitForStreamMetadata(client, taskId, rt);
       if (!meta.ok) {
-        // 认领失败即 forget（不删文件），避免内核残留孤儿任务
-        try { await client.remove(taskId, { deleteFiles: false }); } catch (_) {}
+        // 认领失败即 forget（保留本地数据），避免内核残留孤儿任务。
+        // B3 评审返修：remove 失败/对账仍命中 → 不可回落错误码，提示用户，
+        // 避免渲染层回落 qBt 后与残留内核任务形成双下载。
+        const forgotten = await forgetStreamTask(client, taskId);
+        if (!forgotten.ok) return { ok: false, error: STREAM_ERR.CLEANUP_FAILED };
         return { ok: false, error: meta.error };
       }
       // B3 gray 复判：多文件种子不属于「流式友好」范畴，forget 后交回 qBt
@@ -831,7 +883,10 @@ function initIpc(options) {
         mode: rt.mode, defaultKernel: rt.defaultKernel,
       });
       if (postRoute.decision === 'qbt') {
-        try { await client.remove(taskId, { deleteFiles: false }); } catch (_) {}
+        // B3 评审返修：gray 多文件 forget 同样收口——清理失败即报不可回落码，
+        // 不静默交回 qBt（否则内核残留 + qBt 重下 = 双份）。
+        const forgotten = await forgetStreamTask(client, taskId);
+        if (!forgotten.ok) return { ok: false, error: STREAM_ERR.CLEANUP_FAILED };
         return { ok: false, error: STREAM_ERR.NOT_FRIENDLY };
       }
       const chosen = pickStreamFileIndex(meta.files, fileIndex);
