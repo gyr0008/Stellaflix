@@ -35,6 +35,7 @@
   var activeKey = null;   // 当前激活源 Tab 的 sourceKey
   var groupRefs = {};     // sourceKey -> 源单元 ref（含 ruleName/id，供验证码弹窗取规则名，B1）
   var aliasesByKey = {};  // sourceKey -> [string] 该源累积别名（B2 别名/手动检索）
+  var notesByKey = {};    // sourceKey -> 错误态自定义中文提示（六期 B5：Torznab 固定码转中文）
   var currentTitle = '';  // 当前影片标题（B1 验证码搜索页 URL 用）
   var pillEls = {};       // sourceKey -> Tab DOM
   var sectionEls = {};    // sourceKey -> 源内条目容器 DOM
@@ -62,7 +63,7 @@
     if (root && root.parentNode) root.parentNode.removeChild(root);
     backdrop = null; root = null; onPick = null; current = null;
     groups = []; statusMap = {}; activeKey = null; pillEls = {}; sectionEls = {};
-    groupRefs = {}; aliasesByKey = {}; currentTitle = '';
+    groupRefs = {}; aliasesByKey = {}; notesByKey = {}; currentTitle = '';
     filterBoxEl = null; // 筛选状态本体保留（跨次打开沿用用户选择）
     if (onEsc && global.document) {
       try { global.document.removeEventListener('keydown', onEsc, true); } catch (e) {}
@@ -312,8 +313,14 @@
     onPick = opt.onPick || null;
     statusMap = opt.statusMap || {};
     // B1/B2：缓存源 ref（含规则名）与标题，供错误态动作按钮取用。
-    groupRefs = {}; aliasesByKey = {};
-    (opt.groups || []).forEach(function (g) { if (g && g.sourceKey) groupRefs[g.sourceKey] = g.ref || null; });
+    groupRefs = {}; aliasesByKey = {}; notesByKey = {};
+    (opt.groups || []).forEach(function (g) {
+      if (g && g.sourceKey) {
+        groupRefs[g.sourceKey] = g.ref || null;
+        // 六期 B5：调用方预置错误态提示（如 Torznab 固定码转中文），setStatus 亦可覆盖。
+        if (g.note) notesByKey[g.sourceKey] = String(g.note);
+      }
+    });
     currentTitle = opt.title || '';
     // A4：用调用方状态播种面板筛选（缺省沿用上次选择；resetFilter() 可清空）
     seedFilterState(opt.filterState);
@@ -468,7 +475,9 @@
     ic.textContent = (c.kind === 'kazumi') ? '🛰' : '📡';
     var badge = doc.createElement('span');
     badge.className = 'sfv-picker-row-badge ' + (c.isEmbed ? 'sfv-picker-badge-embed' : 'sfv-picker-badge-direct');
-    badge.textContent = c.isEmbed ? '内嵌' : '直链';
+    // 六期 B5：BT 种子候选展示「BT」语义，不再误称「直链」（无 http 直链可播）。
+    var isBtCandidate = (c.kind === 'torznab') || c.siteKind === 'torznab';
+    badge.textContent = isBtCandidate ? 'BT' : (c.isEmbed ? '内嵌' : '直链');
     // A4 画质徽章：读取 enrich 产出的事实字段（resolutionClass/sourceQuality/bitrateKbps/
     // hdr/dolbyVision/containerFormat）。铁律不变：无事实不渲染，绝不出现「未知」。
     // mode=text（文本推断）与 probe/manifest（实测/清单）以 data-mode + 样式区分；
@@ -534,9 +543,13 @@
    * @param {string} sourceKey
    * @param {string} status  'ok'|'none'|'captcha'|'error'|'wait'
    */
-  function setStatus(sourceKey, status) {
+  function setStatus(sourceKey, status, note) {
     if (!sourceKey || !pillEls[sourceKey]) return;
     statusMap[sourceKey] = status;
+    // 六期 B5：可选第三条参数携带自定义中文提示（错误态展示用）。
+    // 非错误态清空旧提示，避免「上次失败原因」污染本次的「无结果」。
+    if (status === 'error' && typeof note === 'string' && note) notesByKey[sourceKey] = note;
+    else if (status !== 'error') delete notesByKey[sourceKey];
     var pill = pillEls[sourceKey];
     var dot = pill.querySelector('.sfv-picker-dot');
     if (dot) dot.className = 'sfv-picker-dot ' + statusToDot(status);
@@ -593,11 +606,19 @@
         if (SFV.detailSource && SFV.detailSource.retrySource) SFV.detailSource.retrySource(sourceKey);
       }));
     } else if (status === 'none') {
-      msg.textContent = name + ' 无结果 使用别名或左右滑动以切换到其他视频来源';
-      actions.appendChild(makeBtn('别名检索', '', function () { showAliasDialog(sourceKey, name); }));
+      var noneBt = groupRefs[sourceKey] && groupRefs[sourceKey].kind === 'torznab';
+      msg.textContent = notesByKey[sourceKey]
+        ? (name + ' ' + notesByKey[sourceKey])
+        : (name + ' 无结果 使用别名或左右滑动以切换到其他视频来源');
+      // 六期 B5：种子检索无「别名」概念，只给手动关键词检索（复用 queryOneUnit 重查链）。
+      if (!noneBt) {
+        actions.appendChild(makeBtn('别名检索', '', function () { showAliasDialog(sourceKey, name); }));
+      }
       actions.appendChild(makeBtn('手动检索', '', function () { showManualDialog(sourceKey, name); }));
     } else { // error
-      msg.textContent = name + ' 检索失败 重试或左右滑动以切换到其他视频来源';
+      msg.textContent = notesByKey[sourceKey]
+        ? (name + ' ' + notesByKey[sourceKey])
+        : (name + ' 检索失败 重试或左右滑动以切换到其他视频来源');
       actions.appendChild(makeBtn('重试', 'sfv-picker-ebtn--primary', function () {
         if (SFV.detailSource && SFV.detailSource.retrySource) SFV.detailSource.retrySource(sourceKey);
       }));

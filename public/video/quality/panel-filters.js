@@ -53,8 +53,8 @@
 
   var CONFIDENCE_RANK = Object.freeze({ text: 0, manifest: 1, probe: 2 });
 
-  var SOURCE_KINDS = Object.freeze(['cms', 'kazumi', 'drpy']);
-  var SOURCE_KIND_LABELS = Object.freeze({ cms: 'CMS', kazumi: 'Kazumi', drpy: 'drpy' });
+  var SOURCE_KINDS = Object.freeze(['cms', 'kazumi', 'drpy', 'torznab']);
+  var SOURCE_KIND_LABELS = Object.freeze({ cms: 'CMS', kazumi: 'Kazumi', drpy: 'drpy', torznab: '种子' });
 
   /* ------------------------------------------------------------------
    * 工具
@@ -143,9 +143,11 @@
    */
   function sourceSiteKind(c, ref) {
     if (!c || typeof c !== 'object') return 'unknown';
-    if (c.siteKind === 'cms' || c.siteKind === 'kazumi' || c.siteKind === 'drpy') return c.siteKind;
+    if (c.siteKind === 'cms' || c.siteKind === 'kazumi' ||
+        c.siteKind === 'drpy' || c.siteKind === 'torznab') return c.siteKind;
     var key = typeof c.sourceKey === 'string' ? c.sourceKey : '';
     if (c.kind === 'kazumi' || /^kazumi:/.test(key)) return 'kazumi';
+    if (c.kind === 'torznab' || /^torznab/.test(key)) return 'torznab';
     var r = ref || c.sourceRef || c._ref;
     if (r && typeof r === 'object') {
       if (r.type === 'drpy' || r.sourceType === 'drpy' || r.drpyModule) return 'drpy';

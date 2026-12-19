@@ -4442,3 +4442,37 @@ body.video-space-active.sfv-home-boot #empty-home .home-grid .home-card-art {
 body.video-space-active #empty-home .home-grid .home-card-label {
   color: #fff;
 }
+
+/* ===== 六期 B5：BT 候选起播层（torrent-playback.js）===== */
+.sfv-torrent-layer {
+  position: fixed; inset: 0; z-index: 2147483700;
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 24px; box-sizing: border-box;
+  background: rgba(8, 10, 14, .94);
+}
+.sfv-torrent-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sfv-torrent-title { font-size: 15px; font-weight: 600; color: var(--fc-ink, #e8ecef); overflow-wrap: anywhere; }
+.sfv-torrent-close {
+  flex: 0 0 auto; width: 34px; height: 34px; border-radius: 8px; cursor: pointer;
+  border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.07);
+  color: var(--fc-ink, #e8ecef); font-size: 18px; line-height: 1;
+}
+.sfv-torrent-close:hover { background: rgba(255,255,255,.16); }
+.sfv-torrent-stage { width: min(100%, 1100px); margin: 0 auto; }
+.sfv-torrent-status { font-size: 12.5px; line-height: 1.6; color: rgba(232,236,239,.75); text-align: center; }
+.sfv-torrent-panel-host:empty { display: none; }
+.sfv-torrent-panel {
+  margin: 0 auto; padding: 14px 16px; max-width: 720px;
+  border-radius: 12px; background: rgba(255,255,255,.06);
+  border: 1px solid rgba(255,255,255,.1);
+}
+.sfv-torrent-panel-tip { font-size: 13.5px; line-height: 1.7; color: #ffd7d7; }
+.sfv-torrent-panel-actions { margin-top: 10px; display: flex; gap: 10px; flex-wrap: wrap; }
+.sfv-torrent-btn {
+  padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 12.5px; font-weight: 600;
+  border: 1px solid rgba(255,255,255,.14); color: var(--fc-ink, #e8ecef);
+  background: rgba(255,255,255,.09);
+}
+.sfv-torrent-btn:hover { background: rgba(255,255,255,.17); }
+.sfv-torrent-btn--primary { background: rgba(var(--fc-accent-rgb, 60,120,220), .28); border-color: rgba(var(--fc-accent-rgb, 60,120,220), .5); }
+.sfv-torrent-btn--primary:hover { background: rgba(var(--fc-accent-rgb, 60,120,220), .42); }

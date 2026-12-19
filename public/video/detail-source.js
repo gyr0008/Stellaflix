@@ -135,6 +135,14 @@
    */
   function switchPlaybackSource(c) {
     if (!c || !playbackSession) { toast('当前无法切换片源'); return; }
+    // 六期 B5：BT 候选切源直接复用闭环控制器（入队/起播/失败换源语义一致）。
+    if (c.kind === 'torznab') {
+      var tzCtrl = SFV.torrentPlayback;
+      if (!tzCtrl || typeof tzCtrl.start !== 'function') { toast('BT 播放模块未加载'); return; }
+      var tzPool = (playbackSession.candidates || []).filter(function (x) { return x && x.kind === 'torznab'; });
+      tzCtrl.start({ candidate: c, candidates: tzPool.length ? tzPool : [c], view: playbackSession.view });
+      return;
+    }
     var key = candKeyOf(c);
     if (key && playbackSession.currentKey === key) return;
     var prevKey = playbackSession.currentKey;
@@ -390,7 +398,10 @@
     runState = {
       units: units, view: view, sections: sections, title: title,
       candidates: candidates, idxByKey: idxByKey,
-      settledKeys: {}, fallbackDone: false, everHasResult: false
+      settledKeys: {}, fallbackDone: false, everHasResult: false,
+      // 六期 B5：仅 Torznab 可用时（无任何 CMS/Kazumi 源）不做「自带源兜底」，
+      // 避免对纯 BT 场景误弹「未找到可用播放源」（种子检索自己的错误部件已给中文提示）。
+      hasLegacyUnit: units.some(function (x) { return x.kind === 'cms' || x.kind === 'kazumi'; })
     };
 
     // A3：开启新一轮质量探测预算——按「整轮搜索」全局发放 K 个名额，跨源共享不叠加；
@@ -425,6 +436,54 @@
   }
 
   /**
+   * 单源命中 → 归一 /（按需）相关性过滤 / 增量入池（CMS/Kazumi 既有链与 B5 Torznab 共用）。
+   * opts.filter=false：跳过硬核相关性过滤——Torznab 标题常为英文/原版名，
+   *   按中文片名过滤会误杀全部结果（B4 聚合已按清晰度/做种/体积排序，无需再过滤）。
+   * opts.enrich=false：跳过 probe 入队——BT 候选无 http 直链可探测。
+   */
+  function appendUnitCandidates(u, items, rs, kw, opts) {
+    var o = opts || {};
+    // 归一化为带 sourceKey 的扁平候选（对齐 buildCandidates 单源形态）
+    var srcCands = normalizeUnitItems(u, items, rs.view);
+    // B（2026-10-04 站点搜索退化事故）：流式路径与 hall.js 同尺子过相关性过滤。
+    // 站点搜索口失效返回整站目录时，score 0 的无关标题被剔除、该源落橙点，而非刷屏垃圾。
+    // 尺子取本轮实际检索词 kw：别名重查命中的译名得以保留，退化目录仍被剔除。
+    if (o.filter !== false && SFV.SearchFilterCore &&
+        typeof SFV.SearchFilterCore.filterCandidatesForQuery === 'function' && kw) {
+      srcCands = SFV.SearchFilterCore.filterCandidatesForQuery(srcCands, kw, { topN: 8 });
+    }
+    // P1-2：重查（别名/手动检索）命中可能与已入池条目重叠，按候选 id 去重，
+    // 防止同 (sourceId, vodId) 重复渲染 + 重复进播放会话池。
+    var seenIds = {};
+    rs.idxByKey[u.key].forEach(function (e) { seenIds[e.c.id] = true; });
+    srcCands.forEach(function (c) {
+      if (seenIds[c.id]) return;
+      seenIds[c.id] = true;
+      var i = rs.candidates.length;
+      rs.candidates.push(c);
+      rs.idxByKey[u.key].push({ i: i, c: c });
+    });
+    if (rs.idxByKey[u.key].length) rs.everHasResult = true;
+    // 增量填充该源卡片 + 状态点
+    if (SFV.sourcePicker && SFV.sourcePicker.appendSource) {
+      SFV.sourcePicker.appendSource(u.key, rs.idxByKey[u.key]);
+    }
+    // A3：质量证据增强（并行增强点——不改归一链主体、不参与自动选源）。
+    // 探测预算由 searchAndPick 入口的 beginRound() 按「整轮搜索」发放，跨源共享；
+    // 有直链则异步 enrich 并回填展示字段，晚到结果由会话 stale 守卫丢弃。
+    if (o.enrich !== false && SFV.candidateEnrich &&
+        typeof SFV.candidateEnrich.getDefaultSession === 'function') {
+      try {
+        SFV.candidateEnrich.getDefaultSession()
+          .enqueue(rs.idxByKey[u.key].map(function (e) { return e.c; }));
+      } catch (e) { /* 增强失败绝不影响面板渲染与起播 */ }
+    }
+    if (SFV.sourcePicker && SFV.sourcePicker.setSourceWaiting) {
+      SFV.sourcePicker.setSourceWaiting(u.key, false);
+    }
+  }
+
+  /**
    * 单源搜索 + 增量填充（searchAndPick 与 B2 重查共用，单一真相源）。
    * @param {Object} u       源单元 { kind, key, sourceName, ref }
    * @param {string} kw      搜索关键词（初始=影片标题；重查=别名/自定义词）
@@ -438,7 +497,18 @@
     var gen = genByKey[u.key] || 0;
     function stale() { return token !== searchToken || gen !== (genByKey[u.key] || 0); }
     var p;
-    if (u.kind === 'cms') {
+    if (u.kind === 'torznab') {
+      // 六期 B5：Torznab 发现层（主进程统一搜索聚合）；失败带固定错误码，由面板给中文提示。
+      var tz = torznabBridge();
+      p = tz ? tz.search(kw).then(function (res) {
+        return {
+          torznab: true,
+          ok: !!(res && res.ok),
+          results: (res && res.data && res.data.results) || [],
+          error: (res && res.error) || ''
+        };
+      }) : Promise.resolve({ torznab: true, ok: false, results: [], error: 'TORZNAB_UNAVAILABLE' });
+    } else if (u.kind === 'cms') {
       p = (SFV.sources && SFV.sources.search)
         ? SFV.sources.search(kw, { sources: [u.ref], timeout: 12000 })
             .then(function (res) { return { items: (res && res.items) || [], errors: (res && res.errors) || [] }; })
@@ -460,6 +530,19 @@
     }
     p.then(function (res) {
       if (stale()) return; // F2/P1-1：换轮或该源已被重试过 → 陈旧回调整段丢弃，不写入当前面板
+      if (res && res.torznab) {
+        if (!res.ok) {
+          if (SFV.sourcePicker && SFV.sourcePicker.setStatus) {
+            SFV.sourcePicker.setStatus(u.key, 'error', torznabErrorNote(res.error));
+          }
+          if (SFV.sourcePicker && SFV.sourcePicker.setSourceWaiting) {
+            SFV.sourcePicker.setSourceWaiting(u.key, false);
+          }
+          return;
+        }
+        appendUnitCandidates(u, res.results || [], rs, kw, { filter: false, enrich: false });
+        return;
+      }
       // B1：桥接层已把 CaptchaRequiredException 透传为 res.errors[].captcha，
       // 命中即点亮 captcha 蓝点（对齐 Kazumi captcha 态），不走 ok/none。
       var capErr = (res && res.errors || []).filter(function (e) { return e && e.captcha; })[0];
@@ -491,43 +574,7 @@
         }
         return;
       }
-      var items = (res && res.items) || [];
-      // 归一化为带 sourceKey 的扁平候选（对齐 buildCandidates 单源形态）
-      var srcCands = normalizeUnitItems(u, items, rs.view);
-      // B（2026-10-04 站点搜索退化事故）：流式路径与 hall.js 同尺子过相关性过滤。
-      // 站点搜索口失效返回整站目录时，score 0 的无关标题被剔除、该源落橙点，而非刷屏垃圾。
-      // 尺子取本轮实际检索词 kw：别名重查命中的译名得以保留，退化目录仍被剔除。
-      if (SFV.SearchFilterCore && typeof SFV.SearchFilterCore.filterCandidatesForQuery === 'function' && kw) {
-        srcCands = SFV.SearchFilterCore.filterCandidatesForQuery(srcCands, kw, { topN: 8 });
-      }
-      // P1-2：重查（别名/手动检索）命中可能与已入池条目重叠，按候选 id 去重，
-      // 防止同 (sourceId, vodId) 重复渲染 + 重复进播放会话池。
-      var seenIds = {};
-      rs.idxByKey[u.key].forEach(function (e) { seenIds[e.c.id] = true; });
-      srcCands.forEach(function (c) {
-        if (seenIds[c.id]) return;
-        seenIds[c.id] = true;
-        var i = rs.candidates.length;
-        rs.candidates.push(c);
-        rs.idxByKey[u.key].push({ i: i, c: c });
-      });
-      if (rs.idxByKey[u.key].length) rs.everHasResult = true;
-      // 增量填充该源卡片 + 状态点
-      if (SFV.sourcePicker && SFV.sourcePicker.appendSource) {
-        SFV.sourcePicker.appendSource(u.key, rs.idxByKey[u.key]);
-      }
-      // A3：质量证据增强（并行增强点——不改归一链主体、不参与自动选源）。
-      // 探测预算由 searchAndPick 入口的 beginRound() 按「整轮搜索」发放，跨源共享；
-      // 有直链则异步 enrich 并回填展示字段，晚到结果由会话 stale 守卫丢弃。
-      if (SFV.candidateEnrich && typeof SFV.candidateEnrich.getDefaultSession === 'function') {
-        try {
-          SFV.candidateEnrich.getDefaultSession()
-            .enqueue(rs.idxByKey[u.key].map(function (e) { return e.c; }));
-        } catch (e) { /* 增强失败绝不影响面板渲染与起播 */ }
-      }
-      if (SFV.sourcePicker && SFV.sourcePicker.setSourceWaiting) {
-        SFV.sourcePicker.setSourceWaiting(u.key, false);
-      }
+      appendUnitCandidates(u, (res && res.items) || [], rs, kw, {});
     }).catch(function (e) {
       if (stale()) return; // F2/P1-1：陈旧回调整段丢弃
       // 单源失败 → 状态点红（error），不阻断其他源
@@ -601,14 +648,32 @@
   }
 
   /**
-   * 枚举参与搜索的源单元（CMS 启用源 + Kazumi 启用规则）。
-   * 每个单元带稳定隔离键 sourceKey（cms:<id> / kazumi:<ruleName>）。
+   * 六期 B5：Torznab 发现层桥（主进程统一搜索聚合，desktop/torznab/service.js）。
+   * 缺席（非桌面/旧桥）返回 null，单元集退化为原有 CMS/Kazumi，行为逐字节不变。
+   */
+  function torznabBridge() {
+    var b = global.stellaflixVideo;
+    return (b && b.torznab && typeof b.torznab.search === 'function') ? b.torznab : null;
+  }
+
+  /**
+   * 枚举参与搜索的源单元（BT 种子检索 + CMS 启用源 + Kazumi 启用规则）。
+   * 每个单元带稳定隔离键 sourceKey（torznab / cms:<id> / kazumi:<ruleName>）。
+   *
+   * 六期 B5：BT 种子为第一源——发现层桥可用时「种子检索」恒参与（不依赖 CMS/Kazumi
+   * 是否配置），使用户在未导入任何片源时也能经索引器看片。
    *
    * A7：产出后叠加注册表投影——按 registry.list() 的 priority 降序排列，
    * 并跳过 registry.enabled===false 的源。注册表缺席/未加载时原样返回（见 projectUnitsByRegistry）。
    */
   function collectSourceUnits() {
     var units = [];
+    if (torznabBridge()) {
+      units.push({
+        kind: 'torznab', key: 'torznab', sourceName: '种子检索',
+        ref: { kind: 'torznab', name: '种子检索' }
+      });
+    }
     var cmsList = (SFV.sources && SFV.sources.getEnabledSources) ? SFV.sources.getEnabledSources() : [];
     cmsList.forEach(function (s) {
       units.push({ kind: 'cms', key: 'cms:' + s.id, sourceName: s.name, ref: s });
@@ -711,6 +776,70 @@
     return (C && typeof C.qualityTagFromText === 'function') ? C.qualityTagFromText(text) : null;
   }
 
+  /** 体积展示（MiB/GiB 制，与队列/设置口径一致；缺失返回 --）。 */
+  function formatSizeText(n) {
+    var v = Number(n);
+    if (!isFinite(v) || v <= 0) return '--';
+    if (v >= 1073741824) return (v / 1073741824).toFixed(1) + ' GiB';
+    if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MiB';
+    if (v >= 1024) return Math.round(v / 1024) + ' KiB';
+    return Math.round(v) + ' B';
+  }
+
+  /**
+   * 六期 B5：Torznab 候选唯一键。优先归一 info-hash；无 hash 条目保留但用
+   * 「标题+体积」稳定散列（同轮重查/增量去重不串号），下标仅作最终兜底防碰撞。
+   */
+  function btCandidateId(item, idx) {
+    if (item.infoHash) return 'bt:' + String(item.infoHash).toLowerCase();
+    var s = String(item.title || '') + '|' + (item.sizeBytes || 0);
+    var h = 0;
+    for (var k = 0; k < s.length; k++) { h = (h * 31 + s.charCodeAt(k)) | 0; }
+    return 'bt:x:' + (h >>> 0).toString(36) + ':' + idx;
+  }
+
+  /**
+   * Torznab 归一条目 → 面板候选。远端标题为不可信文本：全程 textContent 渲染（本仓红线）。
+   * 只解析元数据（标题/体积/做种数/magnet），不做任何内容站导航。
+   */
+  function normalizeTorznabItem(u, it, idx) {
+    if (!it || !it.title) return null;
+    var subParts = [formatSizeText(it.sizeBytes)];
+    if (typeof it.seeders === 'number' && isFinite(it.seeders)) subParts.push('做种 ' + it.seeders);
+    if (typeof it.leechers === 'number' && isFinite(it.leechers)) subParts.push('下载 ' + it.leechers);
+    return {
+      id: btCandidateId(it, idx),
+      label: String(it.title),
+      sub: subParts.join(' · '),
+      title: String(it.title),
+      quality: qualityTagOf(it.title),
+      kind: 'torznab', group: '种子检索', siteKind: 'torznab',
+      isEmbed: false,
+      sizeBytes: it.sizeBytes || 0,
+      seeders: (typeof it.seeders === 'number') ? it.seeders : null,
+      leechers: (typeof it.leechers === 'number') ? it.leechers : null,
+      magnet: it.magnet || '',
+      infoHash: it.infoHash || '',
+      _ref: it,
+      sourceKey: u.key
+    };
+  }
+
+  /**
+   * Torznab 固定错误码 → 面板提示（中文；码为固定英文串，不含 URL/密钥）。
+   */
+  function torznabErrorNote(code) {
+    var map = {
+      TORZNAB_UNAVAILABLE: '种子检索桥不可用（需桌面版并重启）',
+      TORZNAB_NO_INDEXERS: '未启用索引器：请在「流式设置 → 种子索引器」配置后再试',
+      TORZNAB_INVALID_QUERY: '搜索关键词无效',
+      TORZNAB_RATE_LIMITED: '搜索过于频繁，请稍后再试',
+      TORZNAB_RESPONSE_TOO_LARGE: '索引器响应过大，已中止',
+      TORZNAB_SEARCH_FAILED: '种子检索失败，请检查索引器网络/密钥'
+    };
+    return map[String(code || '')] || ('种子检索失败（' + String(code || 'UNKNOWN') + '）');
+  }
+
   /**
    * 把单源搜索到的 items 归一化为带 sourceKey 的扁平候选（形态对齐 buildCandidates 单源结果）。
    * 复用 SFV.detail.classifyCandidateEmbed 判定 isEmbed。
@@ -718,7 +847,10 @@
   function normalizeUnitItems(u, items, view) {
     var out = [];
     (items || []).forEach(function (it) {
-      if (u.kind === 'cms') {
+      if (u.kind === 'torznab') {
+        var cn = normalizeTorznabItem(u, it, out.length);
+        if (cn) out.push(cn);
+      } else if (u.kind === 'cms') {
         var v = (it && it.variants && it.variants.length) ? it.variants[0] : it;
         if (!v) return;
         var c = {
@@ -762,6 +894,18 @@
     var myPick = ++pickSeq;
     var myIntent = ++playIntentSeq; // Batch 8：新意图使旧选择/回退/续播在途回调失效
     function stale() { return myPick !== pickSeq || myIntent !== playIntentSeq; }
+    // 六期 B5：BT 候选不走 CMS/Kazumi 解析链，直接交闭环控制器
+    //（入队 TorrServer → 取流 URL → mpv 起播；失败可在其面板内换源重试）。
+    // 不写 playbackSession：BT 任务由独立播放层承载，与详情页「选集→片源」热切换语义隔离。
+    if (c.kind === 'torznab') {
+      var ctrl = SFV.torrentPlayback;
+      if (!ctrl || typeof ctrl.start !== 'function') { toast('BT 播放模块未加载'); return; }
+      var pool = (runState && Array.isArray(runState.candidates))
+        ? runState.candidates.filter(function (x) { return x && x.kind === 'torznab'; })
+        : [c];
+      ctrl.start({ candidate: c, candidates: pool.length ? pool : [c], view: view });
+      return;
+    }
     // Batch 8：首次选源不再提前写 currentKey（原实现解析前即写高亮，失败无法回滚）。
     // 会话建立时 currentKey 置空；解析成功起播前才武装，由 confirmPlaybackSwitch 提交。
     var key = candKeyOf(c);
@@ -1087,6 +1231,8 @@
     opts = opts || {};
     var units = collectSourceUnits();
     if (opts.skipCms) units = units.filter(function (u) { return u.kind !== 'cms'; });
+    // 六期 B5：续播池只服务 CMS/Kazumi 既有链；BT 候选的续播走详情页候选面板（本批不并轨）。
+    units = units.filter(function (u) { return u.kind !== 'torznab'; });
     if (!units.length) return Promise.resolve([]);
     var jobs = units.map(function (u) {
       var p;

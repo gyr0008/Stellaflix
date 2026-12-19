@@ -456,3 +456,26 @@ test('R2-2：预热失败不得拖累加任务；缓存命中路径同样预热'
   await new Promise((r3) => setTimeout(r3, 30));
   assert.strictEqual(pre.length, 2, '新加与缓存命中各预热一次');
 });
+
+// ---------------------------------------------------------------- 六期 B5：续播 fromlast
+
+test('B5-ipc：url 续播口径——fromlast 透传内核流 URL（rqbit 忽略，TorrServer 生效）', async () => {
+  const seen = [];
+  const s = setup({
+    client: {
+      redactedStreamUrl: (id, idx, opts) => { seen.push([id, idx, opts]); return 'http://127.0.0.1:9/stream/' + id + '/' + idx; },
+    },
+  });
+  await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  const r = await s.handlers[CH.url](s.env.trusted(), { btih: BTIH, fromlast: true });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.deepStrictEqual(norm(seen), [['task-1', 0, { fromlast: true }]], '显式续播应透传 fromlast');
+
+  await s.handlers[CH.url](s.env.trusted(), { btih: BTIH });
+  assert.deepStrictEqual(norm(seen[1]), ['task-1', 0, { fromlast: false }], '缺省不得带 fromlast');
+});
+
+test('B5-preload：getUrl 白名单签名携带可选 fromlast', () => {
+  assert.match(PRELOAD_SRC, /getUrl:\s*\(btih,\s*fileIndex,\s*opts\)/, 'getUrl 应接受第三参 opts');
+  assert.match(PRELOAD_SRC, /fromlast:\s*!!\(opts\s*&&\s*opts\.fromlast\)/, '应透传 fromlast 布尔');
+});

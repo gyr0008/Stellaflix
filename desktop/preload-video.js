@@ -131,7 +131,10 @@ const stream = {
   ),
   list: () => ipcRenderer.invoke(CHANNELS.streamList),
   remove: (btih, deleteFiles) => ipcRenderer.invoke(CHANNELS.streamDelete, { btih, deleteFiles }),
-  getUrl: (btih, fileIndex) => ipcRenderer.invoke(CHANNELS.streamUrl, { btih, fileIndex }),
+  getUrl: (btih, fileIndex, opts) => ipcRenderer.invoke(
+    CHANNELS.streamUrl,
+    { btih, fileIndex, fromlast: !!(opts && opts.fromlast) },
+  ),
   // B3：灰度路由判定（渲染层 submitParams 分叉点）
   route: (magnet) => ipcRenderer.invoke(CHANNELS.streamRoute, { magnet }),
   // B3：设置读写（主进程落 <userData>/stream-kernel-settings.json，白名单字段）

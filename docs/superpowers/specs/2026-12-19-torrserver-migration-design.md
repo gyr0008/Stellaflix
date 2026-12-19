@@ -161,6 +161,13 @@
 
 ---
 
+### 4.4 B5 落地补充（2026-12-19）
+
+- **发现层接入（F1/P1 落地）**：`detail-source.collectSourceUnits` 增 `kind:'torznab'` 单元（BT 第一源，桥可用即参与）；`queryOneUnit` 经 preload `stellaflixVideo.torznab.search` 走主进程聚合（B4 移交契约不变）。Torznab 结果跳过硬核相关性过滤与 probe 入队：索引器标题常为英文/原版名，按中文片名过滤会误杀；BT 候选无 http 直链可探测。
+- **`fromlast` 续播桥接（P5 部分落地）**：`stream.getUrl(btih,index,{fromlast})` 增可选参数——preload 白名单透传布尔，`ipc-video` 传给内核 `redactedStreamUrl(taskId,kernelIdx,{fromlast})`（TorrServer `/stream?...&fromlast` 原生支持；rqbit 客户端忽略该参，行为不变）。口径＝命中既有任务（`cached:true`）时带 `fromlast`；引擎侧真实语义（引擎内记 vs 外部传入）与断点精度仍待 B8 真机复核。
+- **起播面**：新增 `public/video/torrent-playback.js` 只做「候选 → 任务 → 起播」编排，媒体控制/seek/停种/删除复用 `huilian-player-bar.js`（汇联页同款），不新造播放器生命周期。失败面板给换源重试/转完整下载/关闭。
+- **未并轨项（登记）**：多文件种子的「选集」未在新播放层暴露（add 默认取内核选定索引）；既有汇联队列的展开选集能力在 B7 删页前需迁移或另行批次。失败转 qBt 后内核残留任务可能与 qBt 并存（与既有回落同口径）。
+
 ## 5. 打包与合规
 
 - **体积与投放**：`TorrServer-windows-amd64.exe` ≈ **60.6 MB**（gst 变体 94.2 MB，旧 spec §1.4:52）→ `_up_/resources/torrserver/`。`*.exe` 已被 `.gitignore:15` 全局忽略，**二进制不入库**口径天然成立；入库的只有校验清单与许可文本。

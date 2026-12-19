@@ -1120,7 +1120,7 @@ function initIpc(options) {
     }
   });
 
-  handle(STREAM_CHANNELS.url, async ({ btih, fileIndex } = {}) => {
+  handle(STREAM_CHANNELS.url, async ({ btih, fileIndex, fromlast } = {}) => {
     try {
       const rt = getStreamRuntime(cfg);
       const normalized = streamBtih.normalizeBtih(btih);
@@ -1164,8 +1164,10 @@ function initIpc(options) {
           btih: normalized,
           taskId: entry.taskId,
           fileIndex: pos,
+          // 六期 B5：续播口径——fromlast 透传给内核（TorrServer `/stream?...&fromlast`；
+          // rqbit 客户端忽略该可选参数，行为不变）。
           url: typeof client.redactedStreamUrl === 'function'
-            ? client.redactedStreamUrl(entry.taskId, kernelIdx)
+            ? client.redactedStreamUrl(entry.taskId, kernelIdx, { fromlast: !!fromlast })
             : client.streamUrl(entry.taskId, kernelIdx),
         },
       };
