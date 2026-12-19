@@ -235,6 +235,15 @@
 - **peers**（8×10s 采样，`_scratch/r2-2/peers-evidence.json`）：公网 swarm 稳定连入；热态 `live_tcp` 15~17、`live_seeders` 14~15、`seen` 340→426、`known` ≈428~434、`dead` ~320、`queued` 0~21；下行 0.33~0.69 MiB/s，任务从 initializing（103MB）走到 live 且进度持续推进到 50.3%（2.93Gi/5.82Gi），ETA 收敛。协议面与采样前一次试探（live_tcp 峰值 5、0.03~0.2 MiB/s）差异为并发实例清理前后对比，以此段为准。
 - 未决风险（登记，不在本批修）：① `--listen-ip 127.0.0.1` 只出不进，未开端口映射时 swarm 入站受限、吞吐偏低；② suffix range 不受支持需在起播/seek 参数构造处保证显式起点；③ 冷启动后首次随机区间可能因校验阻塞数十秒，起播前应预热/预取。
 
+### R2-2 应用内 ±60s seek（PASS）
+
+- 场景：隔离 QA 实例（`outputs/r2-2-seek-qa/qa-userdata`，`stream-kernel-settings.json` 预置 `mode=on`），本地 swarm＝tracker(`127.0.0.1:39300`) + rqbit seeder(`39311`/`39312`)，样本为 ffmpeg 生成的 **300s** `testsrc2`+正弦音轨 MP4（4,055,582 B，btih `d6f686bb018852480266d5cb1f02e5257e73407a`）。完整链路：splash→Video→汇联页→粘贴 magnet→元数据→展开→点可播文件→overlay 起播。
+- 判据口径：seek 后位置会随播放继续前进，故取「首次进入目标 ±2s 的时刻」并要求 ≤5s，再检查其后 2s 窗内最大偏差 ≤3s（对应计划判据「±60s seek 后 5s 内 time-pos 落在目标 ±2s」）。
+- 结果：起点 time-pos 4.8s；`player.seek(id, 65)` → **首次落入 ±2s 用时 4ms**，其后 2s 窗最大偏差 **1.8s**；随后 `player.seek(id, 7)`（即 −60s 量级）→ **2ms** 落入、窗内最大偏差 **1.8s**。判定 `SEEK_VERDICT PASS`。
+- 取样轨迹（`_scratch/r2-4-seek/qa6-steps.json` 的 `seek_plus60`/`seek_minus60.samples`）：plus60 从 65.0 匀速走到 67.0（2s），minus60 从 7.0 走到 9.0，说明 seek 命中且播放连续、无卡顿回退。
+- 证据截图：`outputs/r2-2-seek-qa/shots/`（k01 进入 → k06 起播 → k07 起播稳定 → k08-seek-plus60 / k08-seek-minus60 跳转瞬间 → k10 跳后 → k11 离开后）。离开页面后 players=0 / overlays=0 / topWindows=0，无残留。
+- 备注（如实登记）：本地 swarm 秒级完成下载（stats `finished=true`），本次验证的是**渲染层 seek → IPC → mpv → rqbit Range** 链路的时序与落点，不等价于公网弱网下的 seek 冷启动；冷启动预取风险仍按上文未决风险③登记。
+
 ### R2-3：GUI 安装向导 + SmartScreen + 杀软实扫（PASS）
 
 - 对象：R1 保留包 `dist\Stellaflix-0.1.4-Setup.exe`（SHA256 `8224B8AA…79246`），Windows 11 专业版 x64，本机 Windows。
