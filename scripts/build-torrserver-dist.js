@@ -41,7 +41,7 @@ const META = Object.freeze({
   fileName: 'TorrServer-windows-amd64.exe',
   sourceUrl: 'https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-windows-amd64.exe',
   license: 'GPL-3.0',
-  authenticode: 'Unknown',
+  authenticode: 'NotSigned',
 });
 
 /** 本地时区当天日期（YYYY-MM-DD）；可注入 Date 便于测试。 */

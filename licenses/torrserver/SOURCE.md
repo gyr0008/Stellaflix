@@ -11,7 +11,7 @@
 - SHA256：`aaedd084184a25356f2c2b8aaaff411a3106f63919c8ff3203dd4b52a12b3d74`
   （B1 已本地下载复算，与 GitHub Releases API 的 asset `digest` 一致；取证见
   `_scratch/b1-torrserver/verify.json`）
-- Authenticode：`Unknown`（未验证）
+- Authenticode：`NotSigned`（B1 已用 `Get-AuthenticodeSignature` 核实；FileVersion / ProductName 均为空）
 - 源码包获取途径：<https://github.com/YouROK/TorrServer/archive/cfefc6c99699471d96d781fe3a3e30f300fc56a5.tar.gz>
   （源码包 SHA256 未能在沙箱内计算——大文件下载被阻断；发版环境应补记）
 - 打包：由 `package.json` / `electron-builder.internal-beta.json` 的 `build.extraResources`
