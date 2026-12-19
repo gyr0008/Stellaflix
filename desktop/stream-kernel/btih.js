@@ -70,9 +70,41 @@ function normalizeBtih(input) {
   return null;
 }
 
-/** 是否为 v2/hybrid magnet（urn:btmh）——供上层路由到 qBt 兜底。 */
+/** 是否为 v2/hybrid magnet（urn:btmh）——供上层路由判别。 */
 function isV2Magnet(input) {
   return !!(input && typeof input === 'string' && BTMH_MAGNET_RE.test(input));
 }
 
-module.exports = { normalizeBtih, base32ToHex, extractRawHash, isV2Magnet };
+/**
+ * 磁力种子类型（B2 路由用）：
+ *   - 'v1'     仅含 urn:btih；
+ *   - 'hybrid' 同时含 urn:btih 与 urn:btmh（双 hash）；
+ *   - 'v2'     仅含 urn:btmh；
+ *   - 'unknown' 空值/非法输入。
+ * 说明：BTIH_MAGNET_RE/BTMH_MAGNET_RE 匹配标准 magnet 的 xt=urn:... 形态。
+ */
+function magnetKind(input) {
+  if (!input || typeof input !== 'string') return 'unknown';
+  if (!BTMH_MAGNET_RE.test(input)) return 'v1';
+  return BTIH_MAGNET_RE.test(input) ? 'hybrid' : 'v2';
+}
+
+/** 纯 v2 磁力（仅 urn:btmh，无 btih）——TorrServer MatriX.152 实测 add 即 400。 */
+function isV2OnlyMagnet(input) {
+  return magnetKind(input) === 'v2';
+}
+
+/** hybrid 磁力（btih + btmh）——TorrServer MatriX.152 实测可正常 add/metadata/Range。 */
+function isHybridMagnet(input) {
+  return magnetKind(input) === 'hybrid';
+}
+
+module.exports = {
+  normalizeBtih,
+  base32ToHex,
+  extractRawHash,
+  isV2Magnet,
+  magnetKind,
+  isV2OnlyMagnet,
+  isHybridMagnet,
+};

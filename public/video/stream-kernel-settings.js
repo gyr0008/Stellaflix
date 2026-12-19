@@ -1,18 +1,26 @@
 /*
- * Stellaflix 影视模块 — 流式内核（rqbit）灰度与设置弹窗
+ * Stellaflix 影视模块 — 流式内核（TorrServer / rqbit）灰度与设置弹窗
  * ----------------------------------------------------------------------------
- * 「视频功能深度改革」方向 B · Batch B3 新增。
+ * 「视频功能深度改革」方向 B · Batch B3 新增；六期 B2（TorrServer 引擎切换）扩展。
  *
  * 复用既有设置页风格（tmdb-settings.js 的模态 + localStorage 镜像 + toast）：
- *   - 内核开关 mode：off（默认，完全走旧 qBt）/ gray（仅流式友好任务）/ on（默认流式，失败回落）；
- *   - rqbit 可执行文件路径（可改）；dataDir 只读展示（由主进程解析，含 __appData__ 占位）；
- *   - 缓存上限（GiB，写入 streamKernel.maxCacheBytes，立即并入 LRU 判定）；
+ *   - 内核选择 defaultKernel：torrserver（六期默认，推荐）/ rqbit（旧内核，待退役）/
+ *     qbt（不走流式内核）；
+ *   - 内核开关 mode：on（默认，内核优先，失败回落 qBt）/ gray（仅流式友好任务）/
+ *     off（完全走旧 qBt）；
+ *   - 可执行文件路径（可改）；dataDir 只读展示（由主进程解析，含 __appData__ 占位）；
+ *   - 缓存上限（GiB，本仓 LRU 口径）与 TorrServer 缓存（MiB，引擎内滚动窗口）；
+ *   - 上传/做种开关（默认关闭，对应 TorrServer DisableUpload=true）；
+ *   - 监听地址（默认 127.0.0.1，回环是硬需求）与 API 端口（0=托管层随机选口）；
  *   - 内核状态/缓存统计（诊断数据源，不含凭据）。
  *
  * 持久化口径：写操作经 window.stellaflixVideo.stream.setConfig 交主进程落盘
  * （<userData>/stream-kernel-settings.json，白名单字段），渲染层 localStorage 仅作
  * 断网/桥异常时的即时回显镜像，不是第二数据源（下次打开以主进程 getConfig 为准）。
- * 默认 off；桥缺失时按钮禁用并提示。
+ * TorrServer 侧设置写为「整体替换」语义，故本面板保存时提交其管理的全部字段
+ * （读-合并-写：先由 getConfig 回填，再整份提交），避免只带部分字段导致引擎侧
+ * 未携带项被默认值回填。
+ * 默认 on + torrserver；桥缺失时按钮禁用并提示。
  */
 (function (global) {
   'use strict';
@@ -20,12 +28,29 @@
 
   var LS_KEY = 'stellaflix-stream-kernel-settings';
   var GIB = 1024 * 1024 * 1024;
+  var MIB = 1024 * 1024;
   var DEFAULT_CACHE_BYTES = 10 * GIB;
+  var DEFAULT_TS_CACHE_BYTES = 64 * MIB;
   var MODE_OPTIONS = [
     { value: 'off', label: '关闭（完全使用 qBt）' },
     { value: 'gray', label: '灰度（仅流式友好任务走内核）' },
     { value: 'on', label: '开启（默认流式，失败回落 qBt）' },
   ];
+  var KERNEL_OPTIONS = [
+    { value: 'torrserver', label: 'TorrServer（推荐，六期新内核）' },
+    { value: 'rqbit', label: 'rqbit（旧内核，后续退役）' },
+    { value: 'qbt', label: 'qBt（不走流式内核）' },
+  ];
+  var DEFAULTS = {
+    mode: 'on',
+    defaultKernel: 'torrserver',
+    executable: '',
+    maxCacheBytes: DEFAULT_CACHE_BYTES,
+    port: 0,
+    cacheSizeBytes: DEFAULT_TS_CACHE_BYTES,
+    disableUpload: true,
+    listenIp: '127.0.0.1',
+  };
 
   function toast(msg) {
     if (SFV.ui && SFV.ui.toast) { SFV.ui.toast(msg); return; }
@@ -58,6 +83,16 @@
     var g = n / GIB;
     return (Math.round(g * 100) / 100).toString();
   }
+  function fmtMiB(bytes) {
+    var n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '0';
+    var m = n / MIB;
+    return String(Math.round(m));
+  }
+  function numOr(v, d) {
+    var n = Number(v);
+    return Number.isFinite(n) ? n : d;
+  }
 
   function el(tag, cls, text) {
     var n = global.document.createElement(tag);
@@ -82,10 +117,23 @@
     overlay.setAttribute('aria-label', '流式内核设置');
 
     var card = el('div', 'sfv-tmdb-settings-card');
-    card.appendChild(el('div', 'sfv-tmdb-settings-title', '流式内核设置（rqbit）'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-title', '流式内核设置'));
+
+    // ---- 内核选择 ----
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核选择（默认 TorrServer，失败自动回落 qBt）'));
+    var kernelSel = el('select', 'sfv-tmdb-settings-input');
+    kernelSel.setAttribute('data-role', 'stream-kernel');
+    for (var k = 0; k < KERNEL_OPTIONS.length; k++) {
+      var kopt = el('option');
+      kopt.value = KERNEL_OPTIONS[k].value;
+      kopt.textContent = KERNEL_OPTIONS[k].label;
+      kernelSel.appendChild(kopt);
+    }
+    kernelSel.value = local.defaultKernel || DEFAULTS.defaultKernel;
+    card.appendChild(kernelSel);
 
     // ---- 模式开关 ----
-    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核模式（默认关闭，行为与旧版一致）'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核模式（默认开启，失败自动回落 qBt）'));
     var modeSel = el('select', 'sfv-tmdb-settings-input');
     for (var i = 0; i < MODE_OPTIONS.length; i++) {
       var opt = el('option');
@@ -93,18 +141,29 @@
       opt.textContent = MODE_OPTIONS[i].label;
       modeSel.appendChild(opt);
     }
-    modeSel.value = local.mode || 'off';
+    modeSel.value = local.mode || DEFAULTS.mode;
     card.appendChild(modeSel);
 
     // ---- 可执行文件路径 ----
-    card.appendChild(el('div', 'sfv-tmdb-settings-note', 'rqbit 可执行文件（留空使用随包默认位置）'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核可执行文件（留空使用随包默认位置）'));
     var exeInput = el('input', 'sfv-tmdb-settings-input');
     exeInput.type = 'text';
     exeInput.spellcheck = false;
     exeInput.autocomplete = 'off';
     exeInput.value = local.executable || '';
-    exeInput.placeholder = '_up_/resources/rqbit/rqbit.exe';
+    exeInput.placeholder = '_up_/resources/torrserver/TorrServer-windows-amd64.exe';
     card.appendChild(exeInput);
+
+    // ---- API 端口 ----
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', 'API 端口（0＝自动随机；改动后下次启动内核生效）'));
+    var portInput = el('input', 'sfv-tmdb-settings-input');
+    portInput.type = 'number';
+    portInput.min = '0';
+    portInput.max = '65535';
+    portInput.step = '1';
+    portInput.setAttribute('data-role', 'stream-port');
+    portInput.value = String(numOr(local.port, DEFAULTS.port));
+    card.appendChild(portInput);
 
     // ---- dataDir（只读展示）----
     card.appendChild(el('div', 'sfv-tmdb-settings-note', '数据目录（只读，由主进程解析）'));
@@ -112,14 +171,42 @@
     dirEl.setAttribute('data-role', 'stream-datadir'); // 测试/自动化可定位；展示口径不变
     card.appendChild(dirEl);
 
-    // ---- 缓存上限 ----
-    card.appendChild(el('div', 'sfv-tmdb-settings-note', '缓存上限（GiB，立即生效）'));
+    // ---- 本仓缓存上限 ----
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '缓存上限（GiB，本仓索引/LRU 口径，立即生效）'));
     var cacheInput = el('input', 'sfv-tmdb-settings-input');
     cacheInput.type = 'number';
     cacheInput.min = '0';
     cacheInput.step = '1';
     cacheInput.value = fmtGiB(Number(local.maxCacheBytes) || DEFAULT_CACHE_BYTES);
     card.appendChild(cacheInput);
+
+    // ---- TorrServer 引擎缓存 ----
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', 'TorrServer 缓存（MiB，引擎内滚动窗口，默认 64）'));
+    var tsCacheInput = el('input', 'sfv-tmdb-settings-input');
+    tsCacheInput.type = 'number';
+    tsCacheInput.min = '1';
+    tsCacheInput.step = '1';
+    tsCacheInput.setAttribute('data-role', 'stream-ts-cache');
+    tsCacheInput.value = fmtMiB(Number(local.cacheSizeBytes) || DEFAULT_TS_CACHE_BYTES);
+    card.appendChild(tsCacheInput);
+
+    // ---- 上传/做种开关 ----
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '允许上传/做种（默认关闭，开启后会持续对外上传）'));
+    var uploadChk = el('input', 'sfv-tmdb-settings-input');
+    uploadChk.type = 'checkbox';
+    uploadChk.setAttribute('data-role', 'stream-upload');
+    uploadChk.checked = local.disableUpload === false; // 默认 disableUpload=true → 不勾选
+    card.appendChild(uploadChk);
+
+    // ---- 监听地址 ----
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '监听地址（默认 127.0.0.1，仅本机可访问）'));
+    var listenInput = el('input', 'sfv-tmdb-settings-input');
+    listenInput.type = 'text';
+    listenInput.spellcheck = false;
+    listenInput.autocomplete = 'off';
+    listenInput.setAttribute('data-role', 'stream-listen');
+    listenInput.value = local.listenIp || DEFAULTS.listenIp;
+    card.appendChild(listenInput);
 
     // ---- 内核状态 ----
     var statusEl = el('div', 'sfv-tmdb-settings-note', '内核状态：读取中…');
@@ -131,6 +218,12 @@
       + '改善入站的首选是路由器端口映射（UPnP 已禁用）。也可在受信网络把配置 '
       + 'streamKernel.listenIp 改为 0.0.0.0／局域网 IP 并放行防火墙——只做这一步而不做 '
       + '端口映射/NAT，公网 peer 仍连不进来，且监听口会暴露到所在网络，风险自负。'));
+
+    // B1 登记的事实口径：TorrServer 的 BasicAuth 账户必须落盘。
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      '凭据说明：TorrServer 官方 --httpauth 要求把账户写入数据目录下的 accs.db'
+      + '（明文 JSON），该文件持久保留、Windows 无 0600 权限保证；'
+      + '默认仅绑回环 127.0.0.1 收敛暴露面。'));
 
     var errEl = el('div', 'sfv-tmdb-settings-err');
     errEl.style.display = 'none';
@@ -149,21 +242,46 @@
       }
     }
 
+    function buildPatch() {
+      var cacheGiB = Number(cacheInput.value);
+      var tsCacheMiB = Number(tsCacheInput.value);
+      var port = Number(portInput.value);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        showErr('API 端口须为 0～65535 的整数（0＝随机）。');
+        return null;
+      }
+      if (!Number.isFinite(cacheGiB) || cacheGiB < 0) {
+        showErr('缓存上限须为 ≥0 的数字。');
+        return null;
+      }
+      if (!Number.isFinite(tsCacheMiB) || tsCacheMiB < 1) {
+        showErr('TorrServer 缓存须为 ≥1 的整数（MiB）。');
+        return null;
+      }
+      var listen = String(listenInput.value || '').trim();
+      if (!listen) {
+        showErr('监听地址不得为空（默认 127.0.0.1）。');
+        return null;
+      }
+      return {
+        mode: modeSel.value,
+        defaultKernel: kernelSel.value,
+        executable: String(exeInput.value || '').trim(),
+        maxCacheBytes: Math.round(cacheGiB * GIB),
+        port: port,
+        cacheSizeBytes: Math.round(tsCacheMiB * MIB),
+        disableUpload: !uploadChk.checked,
+        listenIp: listen,
+      };
+    }
+
     var btnRow = el('div', 'sfv-tmdb-settings-btns');
 
     var saveBtn = el('button', 'sfv-tmdb-settings-btn primary', '保存');
     saveBtn.type = 'button';
     saveBtn.addEventListener('click', function () {
-      var cacheGiB = Number(cacheInput.value);
-      if (!Number.isFinite(cacheGiB) || cacheGiB < 0) {
-        showErr('缓存上限须为 ≥0 的数字。');
-        return;
-      }
-      var patch = {
-        mode: modeSel.value,
-        executable: String(exeInput.value || '').trim(),
-        maxCacheBytes: Math.round(cacheGiB * GIB),
-      };
+      var patch = buildPatch();
+      if (!patch) return;
       if (!b) { showErr('流式桥不可用，无法保存。'); return; }
       Promise.resolve(b.stream.setConfig(patch)).then(function (res) {
         if (!res || !res.ok) { showErr('保存失败：' + ((res && res.error) || '未知错误')); return; }
@@ -177,16 +295,30 @@
     var resetBtn = el('button', 'sfv-tmdb-settings-btn', '恢复默认');
     resetBtn.type = 'button';
     resetBtn.addEventListener('click', function () {
-      modeSel.value = 'off';
+      modeSel.value = DEFAULTS.mode;
+      kernelSel.value = DEFAULTS.defaultKernel;
       exeInput.value = '';
-      cacheInput.value = fmtGiB(DEFAULT_CACHE_BYTES);
+      portInput.value = String(DEFAULTS.port);
+      cacheInput.value = fmtGiB(DEFAULTS.maxCacheBytes);
+      tsCacheInput.value = fmtMiB(DEFAULTS.cacheSizeBytes);
+      uploadChk.checked = !DEFAULTS.disableUpload;
+      listenInput.value = DEFAULTS.listenIp;
       if (!b) { showErr('流式桥不可用，无法保存。'); return; }
-      var patch = { mode: 'off', executable: '', maxCacheBytes: DEFAULT_CACHE_BYTES };
+      var patch = {
+        mode: DEFAULTS.mode,
+        defaultKernel: DEFAULTS.defaultKernel,
+        executable: '',
+        maxCacheBytes: DEFAULTS.maxCacheBytes,
+        port: DEFAULTS.port,
+        cacheSizeBytes: DEFAULTS.cacheSizeBytes,
+        disableUpload: DEFAULTS.disableUpload,
+        listenIp: DEFAULTS.listenIp,
+      };
       Promise.resolve(b.stream.setConfig(patch)).then(function (res) {
         if (!res || !res.ok) { showErr('恢复默认失败：' + ((res && res.error) || '未知错误')); return; }
         writeLocal(patch);
         showErr('');
-        toast('已恢复默认（关闭内核）');
+        toast('已恢复默认（TorrServer + 开启内核）');
         refreshStatus();
       }).catch(function (err) { showErr('恢复默认失败：' + String((err && err.message) || err)); });
     });
@@ -201,8 +333,9 @@
     card.appendChild(btnRow);
 
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
-      '「不做种」：正常播毕（eof）或手动删除时经内核移除任务（保留本地文件），非常驻做种；异常中断不摘任务。'
-      + '「保留文件」计入缓存总量，超过缓存上限时按最旧优先被自动清理。设置仅在本机生效。'));
+      '「不做种」：正常播毕（eof）或手动删除时经内核移除任务（保留本地文件），非常驻做种；'
+      + '异常中断不摘任务。「保留文件」计入缓存总量，超过缓存上限时按最旧优先被自动清理。'
+      + '设置仅在本机生效。'));
 
     overlay.appendChild(card);
     overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
@@ -227,9 +360,14 @@
         if (!res || !res.ok) return;
         var d = res.data || {};
         if (d.mode) modeSel.value = d.mode;
+        if (d.defaultKernel) kernelSel.value = d.defaultKernel;
         if (typeof d.executable === 'string') exeInput.value = d.executable;
         if (d.dataDir) dirEl.textContent = d.dataDir;
         if (Number.isFinite(Number(d.maxCacheBytes))) cacheInput.value = fmtGiB(Number(d.maxCacheBytes));
+        if (Number.isFinite(Number(d.port))) portInput.value = String(Number(d.port));
+        if (Number.isFinite(Number(d.cacheSizeBytes))) tsCacheInput.value = fmtMiB(Number(d.cacheSizeBytes));
+        if (typeof d.disableUpload === 'boolean') uploadChk.checked = !d.disableUpload;
+        if (d.listenIp) listenInput.value = d.listenIp;
         refreshStatus();
       }).catch(function () { refreshStatus(); });
     } else {

@@ -353,6 +353,8 @@ function getStreamRuntime(cfg) {
     store,
     kernel,
     mode: streamRoute.normalizeMode(sk.mode),
+    // B2：路由目标内核（torrserver/rqbit/qbt），缺省/非法由 route 归一到 torrserver
+    defaultKernel: streamRoute.normalizeKernel(sk.defaultKernel),
     maxCacheBytes,
     metadataTimeoutMs,
     // C1：addMagnet 自身请求超时不低于「元数据等待预算」，且不低于 30s 下限，
@@ -644,7 +646,9 @@ function initIpc(options) {
       const rt = getStreamRuntime(cfg);
       // B3 灰度路由：mode=off 一律 qBt（行为与旧链路等价）；v2/hybrid 亦直接 qBt。
       // gray 的多文件判定需 metadata，放到下方拿到 files 后复判。
-      const preRoute = streamRoute.resolveStreamRoute({ magnet, mode: rt.mode });
+      const preRoute = streamRoute.resolveStreamRoute({
+        magnet, mode: rt.mode, defaultKernel: rt.defaultKernel,
+      });
       if (preRoute.decision === 'qbt') {
         return {
           ok: false,
@@ -657,9 +661,9 @@ function initIpc(options) {
       if (typeof magnet !== 'string' || !STREAM_SOURCE_RE.test(magnet.trim())) {
         return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
       }
-      // v2/hybrid 无 BEP-52 支持，直接让调用方走 qBt 兜底（本层不做伪装成功）；
-      // 判定须先于 normalizeBtih——后者按设计对 urn:btmh 返回 null。
-      if (streamBtih.isV2Magnet(magnet)) return { ok: false, error: STREAM_ERR.UNSUPPORTED_V2 };
+      // v2/hybrid 是否可走内核由 route 按 defaultKernel 判定（B2 实测：torrserver 放行
+      // hybrid、纯 v2 不支持；rqbit 均不支持）。route 已给出 qbt 时在上方直接返回，
+      // 本层不再重复一刀切——否则会绕过 route 的 hybrid 放行结论。
       const btih = streamBtih.normalizeBtih(magnet);
       if (!btih) return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
       const existing = rt.store.get(btih);
@@ -701,7 +705,8 @@ function initIpc(options) {
       // B3 gray 复判：多文件种子不属于「流式友好」范畴，forget 后交回 qBt
       // （其 filePrio 批量能力更完整）；on 模式不受限，由内核选择性下载兜住。
       const postRoute = streamRoute.resolveStreamRoute({
-        magnet, fileCount: Array.isArray(meta.files) ? meta.files.length : 0, mode: rt.mode,
+        magnet, fileCount: Array.isArray(meta.files) ? meta.files.length : 0,
+        mode: rt.mode, defaultKernel: rt.defaultKernel,
       });
       if (postRoute.decision === 'qbt') {
         try { await client.remove(taskId, { deleteFiles: false }); } catch (_) {}
@@ -912,8 +917,17 @@ function initIpc(options) {
       if (typeof magnet !== 'string' || !streamBtih.normalizeBtih(magnet)) {
         return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
       }
-      const r = streamRoute.resolveStreamRoute({ magnet, mode: rt.mode });
-      return { ok: true, data: { mode: r.mode, decision: r.decision, reason: r.reason } };
+      const r = streamRoute.resolveStreamRoute({
+        magnet, mode: rt.mode, defaultKernel: rt.defaultKernel,
+      });
+      // 追加 defaultKernel/kernel 字段（渲染层只判 decision，兼容性不受影响）
+      return {
+        ok: true,
+        data: {
+          mode: r.mode, defaultKernel: r.defaultKernel, kernel: r.kernel,
+          decision: r.decision, reason: r.reason,
+        },
+      };
     } catch (err) {
       return { ok: false, error: normalizeStreamError(err) };
     }
@@ -929,12 +943,18 @@ function initIpc(options) {
         ok: true,
         data: {
           mode: rt.mode,
-          defaultKernel: sk.defaultKernel || 'rqbit',
+          // B2：默认内核缺省 torrserver（设置页与路由共用同一归一口径）
+          defaultKernel: sk.defaultKernel || 'torrserver',
           executable: sk.executable || '',
           dataDir: sk.dataDir || '',
           maxCacheBytes: rt.maxCacheBytes,
           metadataTimeoutMs: rt.metadataTimeoutMs,
           stallTimeoutMs: rt.stallTimeoutMs,
+          // B2：TorrServer 运行期设置回显（端口 0=随机、缓存字节、上传开关、监听地址）
+          port: Number.isInteger(sk.port) ? sk.port : 0,
+          cacheSizeBytes: Number.isFinite(Number(sk.cacheSizeBytes)) ? Number(sk.cacheSizeBytes) : 64 * 1024 * 1024,
+          disableUpload: sk.disableUpload !== false,
+          listenIp: sk.listenIp || '127.0.0.1',
           overrides: readStreamUserSettings(),
         },
       };

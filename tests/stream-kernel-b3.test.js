@@ -42,26 +42,54 @@ const norm = (v) => JSON.parse(JSON.stringify(v));
 //  一、route 纯函数
 // ===========================================================================
 
-test('B3-route：mode 归一——非法/缺省一律 off（灰度安全默认）', () => {
-  assert.equal(route.normalizeMode(undefined), 'off');
+test('P1-route：mode 归一——缺省/未传按新默认 on，显式非法值保守回退 off', () => {
+  assert.equal(route.normalizeMode(undefined), 'on');
+  assert.equal(route.normalizeMode(null), 'on');
+  assert.equal(route.normalizeMode(''), 'on');
   assert.equal(route.normalizeMode('bogus'), 'off');
+  assert.equal(route.normalizeMode('OFF'), 'off');
   assert.equal(route.normalizeMode('gray'), 'gray');
   assert.equal(route.normalizeMode('on'), 'on');
 });
 
-test('B3-route：三态判定——off 全 qBt；v2 任何模式都 qBt；gray 仅单文件走内核', () => {
-  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: MAGNET, mode: 'off' })),
-    { mode: 'off', decision: 'qbt', reason: 'MODE_OFF' });
-  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: V2_MAGNET, mode: 'on' })),
-    { mode: 'on', decision: 'qbt', reason: 'V2_UNSUPPORTED' });
-  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: MAGNET, fileCount: 2, mode: 'gray' })),
-    { mode: 'gray', decision: 'qbt', reason: 'GRAY_MULTI_FILE' });
-  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: MAGNET, fileCount: 1, mode: 'gray' })),
-    { mode: 'gray', decision: 'kernel', reason: 'OK' });
-  assert.deepEqual(norm(route.resolveStreamRoute({ magnet: MAGNET, fileCount: 9, mode: 'on' })),
-    { mode: 'on', decision: 'kernel', reason: 'OK' });
-  // fileCount 未知（提交阶段）时 gray 先放行，由 add 拿到 metadata 后复判
-  assert.equal(route.resolveStreamRoute({ magnet: MAGNET, mode: 'gray' }).decision, 'kernel');
+test('P1-route：三态 × v2 × 文件数兜底矩阵（多文件仅 gray 拦；on 单/多文件均 kernel）', () => {
+  const cases = [
+    // [mode, magnet, fileCount, decision, reason]
+    ['off', MAGNET, undefined, 'qbt', 'MODE_OFF'],
+    ['off', MAGNET, 1, 'qbt', 'MODE_OFF'],
+    ['off', MAGNET, 2, 'qbt', 'MODE_OFF'],
+    ['off', V2_MAGNET, 1, 'qbt', 'MODE_OFF'],
+    ['gray', MAGNET, 1, 'kernel', 'OK'],
+    ['gray', MAGNET, 2, 'qbt', 'GRAY_MULTI_FILE'],
+    ['gray', MAGNET, 9, 'qbt', 'GRAY_MULTI_FILE'],
+    // fileCount 未知（提交阶段）gray 先放行，由 add 拿到 metadata 后复判
+    ['gray', MAGNET, undefined, 'kernel', 'OK'],
+    ['gray', V2_MAGNET, 1, 'qbt', 'V2_UNSUPPORTED'],
+    ['gray', V2_MAGNET, undefined, 'qbt', 'V2_UNSUPPORTED'],
+    ['on', MAGNET, 1, 'kernel', 'OK'],
+    ['on', MAGNET, 2, 'kernel', 'OK'],
+    ['on', MAGNET, 9, 'kernel', 'OK'],
+    ['on', MAGNET, undefined, 'kernel', 'OK'],
+    ['on', V2_MAGNET, 1, 'qbt', 'V2_UNSUPPORTED'],
+    ['on', V2_MAGNET, undefined, 'qbt', 'V2_UNSUPPORTED'],
+    [undefined, MAGNET, 2, 'kernel', 'OK'],   // 缺省=新默认 on
+    ['bogus', MAGNET, 1, 'qbt', 'MODE_OFF'],  // 显式非法保守回退 off
+  ];
+  for (const c of cases) {
+    const input = { magnet: c[1], mode: c[0] };
+    if (c[2] !== undefined) input.fileCount = c[2];
+    assert.deepEqual(
+      norm(route.resolveStreamRoute(input)),
+      {
+        mode: route.normalizeMode(c[0]),
+        defaultKernel: 'torrserver',
+        kernel: c[3] === 'kernel' ? 'torrserver' : null,
+        decision: c[3],
+        reason: c[4],
+      },
+      '用例 ' + JSON.stringify([c[0], c[2]])
+    );
+  }
 });
 
 test('B3-route：可回落错误码集合与 isFallbackError', () => {
@@ -155,15 +183,15 @@ test('B3-store：建库后下调 setMaxCacheBytes 立即淘汰到新上限（P2-
 //  三、video-config：streamKernel 段真实产出 + 覆盖层合并
 // ===========================================================================
 
-test('B3-config：init 产出 streamKernel 默认段（mode=off），并合并 userData 覆盖层', () => {
+test('B3-config：init 产出 streamKernel 默认段（P1 起缺省 mode=on），并合并 userData 覆盖层', () => {
   const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-vc-'));
   try {
     const appPaths = { appData, exeDir: path.join(appData, 'exe') };
     videoConfig.init(appPaths);
     const sk = videoConfig.get().streamKernel;
     assert.ok(sk, 'streamKernel 段必须存在（修复 getStreamRuntime 死路径）');
-    assert.equal(sk.mode, 'off', '默认 off');
-    assert.equal(sk.defaultKernel, 'rqbit');
+  assert.equal(sk.mode, 'on', '缺省 on（P1/D1）');
+  assert.equal(sk.defaultKernel, 'torrserver', '六期 B2：缺省内核切到 torrserver');
     assert.equal(sk.metadataTimeoutMs, 60000);
     assert.equal(sk.stallTimeoutMs, 90000);
     assert.equal(sk.maxCacheBytes, 10737418240);
@@ -276,7 +304,7 @@ function fakeRuntime(overrides) {
     info: () => Promise.resolve({ ok: true, data: { name: '演示电影', files } }),
     stats: (id) => { calls.stats.push(id); return Promise.resolve({ ok: true, data: {
       progressBytes: 262144, totalBytes: 1048576, finished: false,
-      dlRateMbps: 2, ulRateMbps: 0.5, peers: { live: 7 },
+      dlRateMbps: 2, ulRateMbps: 0.5, peers: { live: 7, liveSeeders: 2 },
     } }); },
     list: () => Promise.resolve({ ok: true, data: removed.has('task-1') ? [] : [liveTask] }),
     updateOnlyFiles: () => Promise.resolve({ ok: true, data: {} }),
@@ -372,6 +400,7 @@ test('B3-ipc：list 用实时 stats 修正进度/连接数/速率，finished 落
   assert.ok(row);
   assert.ok(Math.abs(row.progress - 0.25) < 1e-9, 'progress=progressBytes/totalBytes，实际 ' + row.progress);
   assert.equal(row.peers, 7);
+  assert.equal(row.seeders, 2, 'list 行应转发 stats/v1 的 live_seeders');
   assert.equal(row.dlRate, 2);
   assert.equal(row.ulRate, 0.5);
   assert.ok(typeof row.eta === 'number' && row.eta >= 0, '应给出非负 ETA（秒）');
@@ -420,10 +449,14 @@ test('B3-ipc：route 通道随设置变化（off→qbt / on→kernel）', async 
   const s = setup(null, { streamKernel: { mode: 'off' } });
   s.rt.mode = 'off';
   const a = await s.handlers[CH.route](s.env.trusted(), { magnet: MAGNET });
-  assert.deepEqual(norm(a.data), { mode: 'off', decision: 'qbt', reason: 'MODE_OFF' });
+  assert.deepEqual(norm(a.data), {
+    mode: 'off', defaultKernel: 'torrserver', kernel: null, decision: 'qbt', reason: 'MODE_OFF',
+  });
   await s.handlers[CH.cs](s.env.trusted(), { mode: 'on' });
   const b = await s.handlers[CH.route](s.env.trusted(), { magnet: MAGNET });
-  assert.deepEqual(norm(b.data), { mode: 'on', decision: 'kernel', reason: 'OK' });
+  assert.deepEqual(norm(b.data), {
+    mode: 'on', defaultKernel: 'torrserver', kernel: 'torrserver', decision: 'kernel', reason: 'OK',
+  });
   fs.rmSync(s.dir, { recursive: true, force: true });
 });
 
@@ -569,30 +602,58 @@ test('B3-ui：设置入口打开弹窗，保存写白名单字段并镜像 local
   await flush();
   const modal = t.doc.getElementById('sfv-stream-settings-modal');
   assert.ok(modal, '点击后应挂载设置弹窗');
-  const inputs = modal.querySelectorAll('.sfv-tmdb-settings-input');
-  assert.equal(inputs.length, 3, '模式(select)/可执行文件(input)/缓存上限(input)');
-  const dirEl = modal.querySelector('[data-role="stream-datadir"]');
-  assert.ok(dirEl, '应有 dataDir 只读展示位');
-  // 主进程真值回填（getConfig 异步）
-  await flush();
-  assert.equal(inputs[0].value, 'off', '默认 off');
-  assert.equal(inputs[1].value, 'C:\\rqbit\\rqbit.exe');
-  assert.ok(String(dirEl.textContent).indexOf('D:\\StellaMedia\\stream-kernel') >= 0, 'dataDir 只读展示');
+    const inputs = modal.querySelectorAll('.sfv-tmdb-settings-input');
+    // 内核选择 / 模式 / 可执行文件 / API 端口 / 缓存上限 / TorrServer 缓存 / 上传开关 / 监听地址
+    assert.equal(inputs.length, 8, '内核/模式/可执行文件/端口/两级缓存/上传/监听');
+    const dirEl = modal.querySelector('[data-role="stream-datadir"]');
+    assert.ok(dirEl, '应有 dataDir 只读展示位');
+    // 主进程真值回填（getConfig 异步）
+    await flush();
+    assert.equal(inputs[0].value, 'torrserver', '缺省内核为 torrserver');
+    assert.equal(inputs[1].value, 'off', 'getConfig 回填 mode');
+    assert.equal(inputs[2].value, 'C:\\rqbit\\rqbit.exe');
+    assert.equal(inputs[3].value, '0', '端口缺省 0（随机）');
+    assert.equal(inputs[5].value, '64', 'TorrServer 缓存缺省 64 MiB');
+    assert.equal(inputs[6].checked, false, '默认不允许上传');
+    assert.equal(inputs[7].value, '127.0.0.1', '默认仅回环监听');
+    assert.ok(String(dirEl.textContent).indexOf('D:\\StellaMedia\\stream-kernel') >= 0, 'dataDir 只读展示');
 
-  inputs[0].value = 'gray';
-  inputs[1].value = 'D:\\tools\\rqbit.exe';
-  inputs[2].value = '2';
-  // 假 DOM 选择器不支持 .a.b 复合形式，取按钮组第一个（保存）
-  const primary = modal.querySelectorAll('.sfv-tmdb-settings-btn')[0];
-  fire(primary, 'click');
-  await flush();
-  await flush();
-  assert.equal(t.calls.setConfig.length, 1);
-  assert.equal(t.calls.setConfig[0].mode, 'gray');
-  assert.equal(t.calls.setConfig[0].executable, 'D:\\tools\\rqbit.exe');
-  assert.equal(t.calls.setConfig[0].maxCacheBytes, 2 * 1024 * 1024 * 1024);
-  assert.equal(t.sandbox.localStorage.getItem('stellaflix-stream-kernel-settings').indexOf('"mode":"gray"') >= 0, true,
-    'localStorage 镜像应写入');
+    inputs[0].value = 'rqbit';
+    inputs[1].value = 'gray';
+    inputs[2].value = 'D:\\tools\\rqbit.exe';
+    inputs[3].value = '45678';
+    inputs[4].value = '2';
+    inputs[5].value = '128';
+    inputs[6].checked = true;
+    inputs[7].value = '0.0.0.0';
+    // 假 DOM 选择器不支持 .a.b 复合形式，取按钮组第一个（保存）
+    const primary = modal.querySelectorAll('.sfv-tmdb-settings-btn')[0];
+    fire(primary, 'click');
+    await flush();
+    await flush();
+    assert.equal(t.calls.setConfig.length, 1);
+    const saved = t.calls.setConfig[0];
+    assert.equal(saved.mode, 'gray');
+    assert.equal(saved.defaultKernel, 'rqbit', '面板应提交内核选择');
+    assert.equal(saved.executable, 'D:\\tools\\rqbit.exe');
+    assert.equal(saved.port, 45678);
+    assert.equal(saved.maxCacheBytes, 2 * 1024 * 1024 * 1024);
+    assert.equal(saved.cacheSizeBytes, 128 * 1024 * 1024);
+    assert.equal(saved.disableUpload, false, '勾选上传 → disableUpload=false');
+    assert.equal(saved.listenIp, '0.0.0.0');
+    assert.equal(t.sandbox.localStorage.getItem('stellaflix-stream-kernel-settings').indexOf('"mode":"gray"') >= 0, true,
+      'localStorage 镜像应写入');
+
+    // P1/D1：恢复默认应为 on + torrserver（内核优先），不再是 off/rqbit
+    const resetBtn = modal.querySelectorAll('.sfv-tmdb-settings-btn')[1];
+    fire(resetBtn, 'click');
+    await flush();
+    await flush();
+    assert.equal(t.calls.setConfig.length, 2);
+    assert.equal(t.calls.setConfig[1].mode, 'on', '恢复默认应提交 mode=on');
+    assert.equal(t.calls.setConfig[1].defaultKernel, 'torrserver', '恢复默认内核为 torrserver');
+    assert.equal(t.calls.setConfig[1].port, 0);
+    assert.equal(t.calls.setConfig[1].disableUpload, true);
 });
 
 test('B3-ui：stalled 事件弹面板，「转完整下载」回调页面回落动作', async () => {

@@ -28,16 +28,24 @@ const SETTINGS_VERSION = 1;
 
 /** 允许被用户覆盖的键与默认值（与 video-config.streamKernel 默认保持一致）。 */
 const DEFAULT_STREAM_KERNEL = Object.freeze({
-  mode: 'off',
-  defaultKernel: 'rqbit',
+  // 六期 B2：缺省 on + torrserver——内核优先，失败回落 qBt；off/gray/rqbit/qbt 仍可显式选择
+  mode: 'on',
+  defaultKernel: 'torrserver',
   executable: '',
   dataDir: '',
   metadataTimeoutMs: 60000,
   stallTimeoutMs: 90000,
   maxCacheBytes: 10 * 1024 * 1024 * 1024, // 10GiB，对齐 mediaLibrary.maxCacheSize
+  // B2：TorrServer 运行期设置。port=0 表示托管层随机选口；cacheSizeBytes 为引擎内缓存；
+  // disableUpload 默认 true（计划 §3「不上传/不做种」口径）；listenIp 仅回环是硬需求。
+  port: 0,
+  cacheSizeBytes: 64 * 1024 * 1024,
+  disableUpload: true,
+  listenIp: '127.0.0.1',
 });
 
 const MODES = new Set(['off', 'gray', 'on']);
+const KERNELS = new Set(['torrserver', 'rqbit', 'qbt']);
 
 function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 
@@ -50,9 +58,20 @@ function normalizeOverrides(raw) {
   const src = isObj(raw) ? raw : {};
   const out = {};
   if (typeof src.mode === 'string' && MODES.has(src.mode)) out.mode = src.mode;
-  if (typeof src.defaultKernel === 'string' && src.defaultKernel) out.defaultKernel = src.defaultKernel;
+  // B2：内核选择白名单校验（原先任意字符串原样收，脏值会静默生效）
+  if (typeof src.defaultKernel === 'string' && KERNELS.has(src.defaultKernel)) {
+    out.defaultKernel = src.defaultKernel;
+  }
   if (typeof src.executable === 'string') out.executable = src.executable;
   if (typeof src.dataDir === 'string') out.dataDir = src.dataDir;
+  // B2：TorrServer 运行期设置。port 允许 0（随机）~65535；缓存为正整数；
+  // 上传开关只认真布尔（禁止 "false" 字符串隐式强转）；监听地址去空白后非空即可。
+  if (Number.isInteger(src.port) && src.port >= 0 && src.port <= 65535) out.port = src.port;
+  if (typeof src.cacheSizeBytes === 'number' && Number.isFinite(src.cacheSizeBytes) && src.cacheSizeBytes > 0) {
+    out.cacheSizeBytes = Math.round(src.cacheSizeBytes);
+  }
+  if (typeof src.disableUpload === 'boolean') out.disableUpload = src.disableUpload;
+  if (typeof src.listenIp === 'string' && src.listenIp.trim()) out.listenIp = src.listenIp.trim();
   // 数值键先校类型：避免 true→1 / false→0 / "abc"→NaN 等隐式强转（B3 review）
   if (typeof src.metadataTimeoutMs === 'number' && Number.isFinite(src.metadataTimeoutMs) && src.metadataTimeoutMs > 0) {
     out.metadataTimeoutMs = Math.round(src.metadataTimeoutMs);
@@ -116,6 +135,7 @@ module.exports = {
   SETTINGS_VERSION,
   DEFAULT_STREAM_KERNEL,
   MODES,
+  KERNELS,
   normalizeOverrides,
   resolveSettingsPath,
   readOverrides,

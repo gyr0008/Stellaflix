@@ -139,7 +139,9 @@ function init(appPaths) {
         cacheEnabled: raw.quality?.probe?.cacheEnabled !== false,
       },
     },
-    // Batch B3：流式内核（rqbit sidecar）配置。默认 mode=off（完全走既有 qBt），
+    // Batch B3：流式内核（rqbit sidecar）配置。六期 B2 起缺省 mode=on +
+    // defaultKernel=torrserver：TorrServer 内核优先，失败由上层回落 qBt；
+    // 显式配 off/gray/rqbit/qbt 仍按原语义生效。
     // 修复 B2 遗留的「getStreamRuntime 读不到 cfg.streamKernel」死路径——本段现在
     // 在 init 时真实产出，package.json 未配置也有完整默认值。
     // 用户覆盖层（设置页）从 <appData>/stream-kernel-settings.json 合并，仅覆盖显式键。
@@ -155,8 +157,9 @@ function init(appPaths) {
 function resolveStreamKernelSection(raw, appPaths) {
   const sk = raw.streamKernel && typeof raw.streamKernel === 'object' ? raw.streamKernel : {};
   const base = {
-    mode: sk.mode || 'off',
-    defaultKernel: sk.defaultKernel || 'rqbit',
+    mode: sk.mode || 'on',
+    // B2：默认内核切到 torrserver（非法值在下方统一兜底）
+    defaultKernel: sk.defaultKernel || 'torrserver',
     executable: resolvePlaceholders(sk.executable || '', appPaths),
     // 默认数据目录收敛到 appData（B1 的 tmpdir 仅为内核模块无配置时的兜底）
     dataDir: resolvePlaceholders(sk.dataDir || '__appData__/StellaMedia/stream-kernel', appPaths),
@@ -164,6 +167,14 @@ function resolveStreamKernelSection(raw, appPaths) {
     stallTimeoutMs: sk.stallTimeoutMs || 90000,
     // 复用 mediaLibrary.maxCacheSize 语义（默认 10GiB），流式缓存计入其中
     maxCacheBytes: sk.maxCacheBytes || raw.mediaLibrary?.maxCacheSize || 10737418240,
+    // B2：TorrServer 运行期设置（与 settings-store.DEFAULT_STREAM_KERNEL 对齐）。
+    // port=0 表示托管层随机选口；listenIp 仅回环是硬需求（HTTP API 存在 no-auth 直通）。
+    port: Number.isInteger(Number(sk.port)) && Number(sk.port) >= 0 && Number(sk.port) <= 65535
+      ? Number(sk.port) : 0,
+    cacheSizeBytes: Number.isFinite(Number(sk.cacheSizeBytes)) && Number(sk.cacheSizeBytes) > 0
+      ? Math.round(Number(sk.cacheSizeBytes)) : 64 * 1024 * 1024,
+    disableUpload: sk.disableUpload !== false,
+    listenIp: sk.listenIp || '127.0.0.1',
   };
   let overrides = {};
   try {
@@ -172,8 +183,14 @@ function resolveStreamKernelSection(raw, appPaths) {
     overrides = store.readOverrides(p);
   } catch (_) { /* 无覆盖层依赖/无 appData：按包配置默认 */ }
   const merged = Object.assign({}, base, overrides);
-  // mode 兜底：非法值一律回到 off（灰度安全默认）
+  // mode 兜底：缺省为 on（P1/D1）；显式非法值一律回退 off（保守，避免脏配置静默走内核）
   if (merged.mode !== 'gray' && merged.mode !== 'on') merged.mode = 'off';
+  // B2：内核标识白名单兜底——包配置/覆盖层若给出未知内核，回退本期默认 torrserver，
+  // 避免 route 收到脏值后静默选择旧 rqbit 或误开不存在的引擎。
+  if (merged.defaultKernel !== 'torrserver' && merged.defaultKernel !== 'rqbit'
+      && merged.defaultKernel !== 'qbt') {
+    merged.defaultKernel = 'torrserver';
+  }
   return merged;
 }
 
@@ -271,8 +288,14 @@ function applyStreamKernelOverrides(patch) {
   const store = require('./stream-kernel/settings-store');
   const normalized = store.normalizeOverrides(patch || {});
   Object.assign(_config.streamKernel, normalized);
+  // 与 resolveStreamKernelSection 同口径：缺省 on，显式非法值回退 off
   if (_config.streamKernel.mode !== 'gray' && _config.streamKernel.mode !== 'on') {
     _config.streamKernel.mode = 'off';
+  }
+  // B2：内核标识同口径白名单兜底
+  const k = _config.streamKernel.defaultKernel;
+  if (k !== 'torrserver' && k !== 'rqbit' && k !== 'qbt') {
+    _config.streamKernel.defaultKernel = 'torrserver';
   }
 }
 
