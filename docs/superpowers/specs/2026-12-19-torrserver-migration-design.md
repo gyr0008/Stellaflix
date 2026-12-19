@@ -115,7 +115,7 @@
 | `POST /torrents {action:'add', link}` | `client.addMagnet(magnet)` + `waitForStreamMetadata`（`ipc-video.js:278-299`） | add 返回 `{btih,taskId,name,cached,fileIndex,fileCount}` | **需改造**：内核侧任务标识改 `hash/link`（本仓 store 索引键仍 `btih/taskId`）；元数据等待改用 `action:'get'`/`list` |
 | `POST /torrents {action:'get', hash}` | `client.info(id)`（`rqbit-client.js:193-198`） | `files[]/index` | **需改造**：文件列表字段名待实测 |
 | `POST /torrents {action:'set', hash, ...}` | `updateOnlyFiles`（`rqbit-client.js:237-248`） | `selected` | **需实测**：选择性下载参数名与语义 |
-| `POST /torrents {action:'rem', hash}` | `client.remove(id,{deleteFiles:false})`（`rqbit-client.js:271-278`） | — | **需改造**：TorrServer 无 `deleteFiles` 二分，是否经 `RemoveCacheOnDrop`/单独端点待实测 |
+| `POST /torrents {action:'rem', hash}` | `client.remove(id,{deleteFiles:false})`（`rqbit-client.js:271-278`） | — | **需改造**：TorrServer 无 `deleteFiles` 二分。**B3 评审已定映射**：`deleteFiles:true→rem`（RemTorrent 删内存+DB，UseDisk 时删缓存）、`false/缺省→drop`（仅关内存，留 DB/盘）；残留不确定项见六期计划 §3，待 B8 真机复核 |
 | `POST /torrents {action:'list'}` | `client.list()`（`rqbit-client.js:185-190`） | list 行 `{state,progress,sizeBytes,peers,seeders,dlRate,ulRate,eta,...}`（`ipc-video.js:792-806`） | **需改造**：摘要字段映射待实测（含做种数 seeders） |
 | `POST /torrents {action:'drop'/'wipe'}` | 无 | — | **需新增（可降级）**：批量运维，非闭环必需 |
 | `GET /settings` / 设置写入 | 无 | `configGet/configSet` 字段 | **需新增**：**设置写入机制（GET 还是 POST、body 形状）待实测**；用户可见项进设置面板 |
