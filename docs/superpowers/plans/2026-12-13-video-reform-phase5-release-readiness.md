@@ -233,7 +233,7 @@
 - 证据：`_scratch/r2-2/`（magnet.json / swarm-probe.json / range-evidence.json / peers-evidence.json / rqbit-console.log）。
 - **Range 矩阵 PASS**：head/mid/tail/mid-again 均 `206` + 正确 `content-range` + 实收 4096B（热任务上 <10ms）；`suffix-control`（`bytes=-4096`）不受支持（客户端 45s 超时无响应）——与既有结论一致：**播放器必须使用显式起点区间**。首次 mid 请求在冷启动/校验期曾超时，属暂态；销项说明见下。
 - **peers**（8×10s 采样，`_scratch/r2-2/peers-evidence.json`）：公网 swarm 稳定连入；热态 `live_tcp` 15~17、`live_seeders` 14~15、`seen` 340→426、`known` ≈428~434、`dead` ~320、`queued` 0~21；下行 0.33~0.69 MiB/s，任务从 initializing（103MB）走到 live 且进度持续推进到 50.3%（2.93Gi/5.82Gi），ETA 收敛。协议面与采样前一次试探（live_tcp 峰值 5、0.03~0.2 MiB/s）差异为并发实例清理前后对比，以此段为准。
-- 未决风险（原始登记）：① `--listen-ip 127.0.0.1` 只出不进，未开端口映射时 swarm 入站受限、吞吐偏低；② suffix range 不受支持需在起播/seek 参数构造处保证显式起点；③ 冷启动后首次随机区间可能因校验阻塞数十秒，起播前应预热/预取。**处置见下节「R2-2 未决风险处置」**（①③已处置，②保持开放）。
+- 未决风险（原始登记）：① `--listen-ip 127.0.0.1` 只出不进，未开端口映射时 swarm 入站受限、吞吐偏低；② suffix range 不受支持需在起播/seek 参数构造处保证显式起点；③ 冷启动后首次随机区间可能因校验阻塞数十秒，起播前应预热/预取。**处置见下节「R2-2 未决风险处置」**（①②③均已缓解/加守卫，残余口径见各节限定）。
 
 ### R2-2 应用内 ±60s seek（PASS）
 
@@ -256,7 +256,10 @@
 - 用户侧：流式内核设置弹窗（`public/video/stream-kernel-settings.js`）新增「入站说明」常驻提示，避免用户误以为「开了内核就一定快」。
 - 未改动默认绑定（维持 127.0.0.1），因为放开监听面属于安全权衡，不应由本批替用户决定。
 
-**③ suffix range 不受支持**：维持开放。当前起播/seek 均构造显式起点区间，未见实际触发；若后续出现 suffix 用法需登记缺陷。
+**③ suffix range 不受支持——已加守卫（缓解）**
+- `rqbit-client` 新增纯函数 `streamRangeHeader(start,end)`：只接受**数字型**非负安全整数且 end≥start，构造 `bytes=a-b`；suffix / 负起点 / 逆序 / 类型不符一律抛固定错 `RQBIT_INVALID_RANGE`，prefetch 经它构造区间。
+- 新增静态守卫 `tests/stream-kernel-suffix-range.test.js`：以自研去注释扫描器（含字符串/模板感知与正向对照）扫 `desktop/stream-kernel/*.js`（目录全量）与渲染层取流/播放链路显式清单（huilian-page/player-bar、play-orchestrator、player-core/controller、source-adapter*），出现 `bytes=-…` 或模板负起点即失败；watched 文件缺失亦失败，防守卫空转。另断言 prefetch 实发 Range 为显式起点、构造器拒绝非法输入。
+- 口径限定：本批固化的是**应用自身不构造也不依赖 suffix range**；mpv/浏览器自发的 HTTP Range 不在我方代码控制面内，真机若发现播放器自发使用 suffix 导致挂起按缺陷升级。
 
 ### R2-3：GUI 安装向导 + SmartScreen + 杀软实扫（PASS）
 

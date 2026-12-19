@@ -56,6 +56,7 @@ const ERR = {
   BAD_JSON: 'RQBIT_INVALID_JSON',
   NO_ID: 'RQBIT_ADD_NO_ID',
   ARG: 'RQBIT_INVALID_ARGUMENT',
+  RANGE: 'RQBIT_INVALID_RANGE',
   MAGNET: 'RQBIT_INVALID_MAGNET',
 };
 
@@ -66,6 +67,26 @@ function classifyError(err) {
   if (e.code === 'ECONNREFUSED' || e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN') return ERR.REFUSED;
   if (e.code === 'ETIMEDOUT' || e.code === 'ESOCKETTIMEDOUT' || /timeout/i.test(msg)) return ERR.TIMEOUT;
   return ERR.REQUEST;
+}
+
+/**
+ * 构造**显式起点**的 Range 头（`bytes=<start>-<end>`）。
+ * rqbit v9.1.0 实测不支持 suffix range（`bytes=-N`，见 R2-2 登记），因此这里拒绝一切
+ * suffix / 负起点形态：调用方必须给出确定区间，避免把「静默失败」写进播放链路。
+ * 只接受**数字型**非负安全整数（不做字符串强制转换），且 end>=start、end 不溢出。
+ * @param {number} start 起始字节（含）
+ * @param {number} end   结束字节（含），必须 >= start
+ * @throws {Error} 'RQBIT_INVALID_RANGE'
+ */
+function streamRangeHeader(start, end) {
+  const s = start;
+  const e = end;
+  if (typeof s !== 'number' || typeof e !== 'number'
+      || !Number.isSafeInteger(s) || !Number.isSafeInteger(e)
+      || s < 0 || e < s) {
+    throw new Error('RQBIT_INVALID_RANGE');
+  }
+  return 'bytes=' + s + '-' + e;
 }
 
 /** pathname + query（键值均 encode；缺省 query 为空）。 */
@@ -262,6 +283,8 @@ function createRqbitClient(cfg) {
    * 语义是「暖内核」，不是下载：默认最多收 256KiB，且响应头与 body 两阶段都有超时
    * （默认各 20s）；一旦暖到字节即视为成功并主动断开，失败只返回固定错误串。
    * 调用方（主进程）只记日志、不影响加任务结果。
+   * 另：rqbit v9.1.0 实测不支持 suffix range（`bytes=-N`），故这里一律构造显式起点区间
+   * （经 streamRangeHeader 校验）。
    *
    * @param {string|number} id
    * @param {{fileIndex?:number, start?:number, maxBytes?:number, timeoutMs?:number}} [options]
@@ -278,8 +301,16 @@ function createRqbitClient(cfg) {
     const start = Number.isSafeInteger(startNum) && startNum >= 0 ? startNum : 0;
     const timeoutMs = Number.isFinite(Number(o.timeoutMs)) && Number(o.timeoutMs) > 0
       ? Number(o.timeoutMs) : DEFAULT_PREFETCH_TIMEOUT_MS;
+    let rangeHeader;
+    try {
+      // 预留 maxBytes-1 的终点空间，避免 start 接近安全整数上限时算出溢出终点
+      if (start > Number.MAX_SAFE_INTEGER - (maxBytes - 1)) return { ok: false, error: ERR.ARG };
+      rangeHeader = streamRangeHeader(start, start + maxBytes - 1);
+    } catch (_) {
+      return { ok: false, error: ERR.RANGE };
+    }
     const href = baseUrl + buildPath('/torrents/' + encodeURIComponent(id) + '/stream/' + idx);
-    const headers = { Authorization: authorization, Range: 'bytes=' + start + '-' + (start + maxBytes - 1) };
+    const headers = { Authorization: authorization, Range: rangeHeader };
 
     let opened;
     try {
@@ -493,6 +524,6 @@ function httpTransport(opts, timeoutMs) {
 }
 
 module.exports = {
-  createRqbitClient, buildPath, classifyError, ERR, DEFAULT_TIMEOUT_MS,
+  createRqbitClient, buildPath, streamRangeHeader, classifyError, ERR, DEFAULT_TIMEOUT_MS,
   DEFAULT_PREFETCH_BYTES, MAX_PREFETCH_BYTES, DEFAULT_PREFETCH_TIMEOUT_MS,
 };
