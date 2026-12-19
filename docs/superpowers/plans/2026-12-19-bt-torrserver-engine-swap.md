@@ -1,7 +1,7 @@
 # 视频功能深度改革 · 六期：BT 引擎切换（TorrServer）与全链路优化计划
 
 - 日期：2026-12-19
-- 状态：**已获主人批准，B0 完成（含返修），B1 完成（含真实二进制 spike 实测），B2 待派发**（Batch 清单按长城调度提示词格式编排）
+- 状态：**已获主人批准，B0 完成（含返修），B1 完成（含真实二进制 spike 实测），B2 完成（含评审返修）**（Batch 清单按长城调度提示词格式编排）
 - 调度模式：长城式——调度器逐批开独立对话；每批发提示词后等待完成；每批仅在最后一次开双子代理 reviewer；批末显式路径提交，保持工作树干净（仅指本批无遗留未提交改动，他人 WIP 必须保留）；不做跨批提前施工。
 - 上游：五期 `2026-12-13-video-reform-phase5-release-readiness.md`；本文件取代草案 `2026-12-19-video-bt-first-optimization.md`（同日同名草稿，作废）。
 
@@ -106,8 +106,8 @@
 |---|---|---|---|
 | B0 | 已完成（纯文档批，无代码改动；含评审返修） | 设计提交 `0213e0e`；§3 定稿与本行更新 `228d4ea` | 迁移设计 spec 落位；§3 按设计定稿（缓存 LRU 权威移交 TorrServer、新增生命周期/v2 判据两条）；测试基线核对＝顶层 `tests/*.test.js` 402 个（run-all 非递归），与「约 402」一致；未跑全量（无代码改动） |
 | B1 | 已完成（代码+测试+真实二进制 spike） | 主提交 `1747354`；返修 `5c8b695`（签名核实 NotSigned）、`bb8f330`（dataDir 绝对路径）；计划行更新 `f345467` 及本行 | sidecar 客户端/托管/分发校验落位，与 rqbit 并存不接路由；spike：官方 MatriX.152 分段下载并本地复算 SHA256=aaedd084…3d74，实测 `/echo`、BasicAuth(accs.db)、`/settings` 整体替换语义、add→元数据→`/stream` 显式/suffix Range(均 206)、drop/wipe/`/shutdown`；另经真实二进制跑通 createTorrserverKernel 端到端（start 4.7s/health/settings/add/stop）。关键结论：单文件 index=1 起、suffix range 可用、设置写为整体替换（客户端改读-合并-写）；新增 26 例 vm 单测，suffix-range 守卫对 torrserver-client 豁免；全量 405/405；托管层长时/真机弱网语义待 B8 复核；**v2/hybrid 三关实测本批未做（无 urn:btmh 样本），已移交 B2**；源码包完整重下成功并复算 SHA256=`7dab6b86…ca86`（评审返修补记，codeload 跨时点字节复现性见 SOURCE.md）（评审返修登记） |
-| B2 | 已完成（代码+测试） | 主提交 `1f893dc`；本行随计划文档单独提交 | route 升级为 `defaultKernel × mode × 种子类型 × 文件数` 纯函数，缺省 `torrserver/on`，非法值兜底（mode→off、kernel→torrserver），输出 `{mode,defaultKernel,kernel,decision,reason}`；**v2/hybrid 实测三关结论**：hybrid（btih+btmh，anacrolix 官方测试种）add 200/metadata 17 文件/Range 显式+suffix 均 206 → 放行 torrserver，纯 v2（仅 btmh）add 400「bad xt parameter prefix」→ 保持 `V2_UNSUPPORTED → qBt`（证据 `_scratch/b2-v2/v2-record.json`）；设置默认切 torrserver，新增 port/cacheSizeBytes/disableUpload/listenIp 白名单与旧覆盖层迁移兼容，面板增内核选择/端口/TorrServer 缓存/上传开关/监听地址/accs.db 事实说明；新增 B2 契约测 12 例，全量 404/406（余 2 项为并发 drpy WIP 失败，与本批无关）；遗留：B3 落地内核实例切换与起播、accs.db 处置（B8）、上传首次告知（后续批） |
-| B3 | 未开始 | | |
+| B2 | 已完成（代码+测试；含评审返修） | 主提交 `1f893dc`；计划回填 `bed76ab`；评审返修 `762b5d6` | route 升级为 `defaultKernel × mode × 种子类型 × 文件数` 纯函数，缺省 `torrserver/on`，非法值兜底（mode→off、kernel→torrserver），输出 `{mode,defaultKernel,kernel,decision,reason}`；**v2/hybrid 实测三关结论**：hybrid（btih+btmh，anacrolix 官方测试种）add 200/metadata 17 文件/Range 显式+suffix 均 206 → 放行 torrserver，纯 v2（仅 btmh）add 400「bad xt parameter prefix」→ 保持 `V2_UNSUPPORTED → qBt`（证据 `_scratch/b2-v2/v2-record.json`）；设置默认切 torrserver，新增 port/cacheSizeBytes/disableUpload/listenIp 白名单与旧覆盖层迁移兼容，面板增内核选择/端口/TorrServer 缓存/上传开关/监听地址/accs.db 事实说明；新增 B2 契约测 12 例，全量 404/406（余 2 项为并发 drpy WIP 失败，与本批无关）。**评审返修**：①`getStreamRuntime` 按 `defaultKernel` 选内核（torrserver→TorrServer sidecar / rqbit→原内核 / qbt 保持旁路），`config-set` 同步 `rt.defaultKernel` 并热切换内核句柄；②listenIp 面板文案分内核说明（TorrServer=HTTP API 绑定 / rqbit=BT 监听）+ 非回环即时安全提示；③`settings-store.writeOverrides` 改读-合并-写，部分 patch 不清空既有键；④撤下 `tests/stream-kernel-b3.test.js` 的 `liveSeeders` fixture/断言（生产 `live_seeders` 映射为来源不明的工作树 WIP，未夹带）——**seeders 转发移交 B3 随实现同批提交**。遗留：B3 落地起播、accs.db 处置（B8）、上传首次告知（后续批） |
+| B3 | 未开始 | | 承接 B2 移交：`list` 行 `live_seeders`（seeders）转发随本批实现同批提交（生产映射当前为工作树 WIP，B2 评审未夹带） |
 | B4 | 未开始 | | |
 | B5 | 未开始 | | |
 | B6 | 未开始 | | |
