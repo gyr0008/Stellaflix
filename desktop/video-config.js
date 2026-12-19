@@ -169,6 +169,7 @@ function resolveStreamKernelSection(raw, appPaths) {
     maxCacheBytes: sk.maxCacheBytes || raw.mediaLibrary?.maxCacheSize || 10737418240,
     // B2：TorrServer 运行期设置（与 settings-store.DEFAULT_STREAM_KERNEL 对齐）。
     // port=0 表示托管层随机选口；listenIp 仅回环是硬需求（HTTP API 存在 no-auth 直通）。
+    // listenIp 语义随内核：TorrServer＝HTTP API 绑定（关系 accs.db 暴露面），rqbit＝BT 监听。
     port: Number.isInteger(Number(sk.port)) && Number(sk.port) >= 0 && Number(sk.port) <= 65535
       ? Number(sk.port) : 0,
     cacheSizeBytes: Number.isFinite(Number(sk.cacheSizeBytes)) && Number(sk.cacheSizeBytes) > 0

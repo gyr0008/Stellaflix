@@ -324,6 +324,24 @@ let _streamRt = null;
 // B3：用户设置落盘目录（initIpc 注入，优先于 electron app.getPath('userData')）
 let _streamUserDataPath = '';
 
+// 按默认内核选择内核构造器（六期 B2：torrserver→TorrServer sidecar；
+// rqbit→原 rqbit 内核；qbt→仍构建 rqbit 句柄仅供 list/status 诊断，
+// 任务级路由由 route 的 KERNEL_QBT 旁路拦下，不承接起播）。
+function createRuntimeKernel(kernelMod, c) {
+  const ml = (c && c.mediaLibrary) || {};
+  const sk = (c && c.streamKernel) || {};
+  const rootDir = ml.rootDir || path.join(process.cwd(), 'StellaMedia');
+  const args = Object.assign({}, sk, {
+    // 内核会话/落盘同样收敛到 appData（B1 的 tmpdir 仅为无配置兜底）
+    dataDir: sk.dataDir || path.join(rootDir, 'stream-kernel'),
+  });
+  if (streamRoute.normalizeKernel(sk.defaultKernel) === 'torrserver'
+      && typeof kernelMod.createTorrserverKernel === 'function') {
+    return kernelMod.createTorrserverKernel(args);
+  }
+  return kernelMod.createStreamKernel(args);
+}
+
 function getStreamRuntime(cfg) {
   if (_streamRt) return _streamRt;
   const c = cfg || {};
@@ -343,10 +361,7 @@ function getStreamRuntime(cfg) {
     logger: (...a) => _log('stream-store', ...a),
   });
   store.load();
-  const kernel = kernelMod.createStreamKernel(Object.assign({}, sk, {
-    // 内核会话/落盘同样收敛到 appData（B1 的 tmpdir 仅为无配置兜底）
-    dataDir: sk.dataDir || path.join(rootDir, 'stream-kernel'),
-  }));
+  const kernel = createRuntimeKernel(kernelMod, c);
   const metadataTimeoutMs = streamNum(sk.metadataTimeoutMs, STREAM_METADATA_TIMEOUT_MS);
   _streamRt = {
     cfg: c,
@@ -409,6 +424,28 @@ function applyStreamUserSettings(patch) {
   const rt = _streamRt;
   if (rt) {
     rt.mode = streamRoute.normalizeMode(mode);
+    if (!rt.cfg) rt.cfg = {};
+    if (!rt.cfg.streamKernel) rt.cfg.streamKernel = {};
+    Object.assign(rt.cfg.streamKernel, normalized);
+    // B2 review P2-1：内核选择即时生效——先同步 defaultKernel，再在变化时换内核句柄，
+    // 避免「面板显示 TorrServer、实际仍建 rqbit」的半切换态。旧句柄仍在运行则先异步停
+    // （stop 幂等），装配失败保留旧句柄（route 仍按新内核决策）。
+    if (normalized.defaultKernel !== undefined) {
+      const nextKernel = streamRoute.normalizeKernel(normalized.defaultKernel);
+      if (nextKernel !== rt.defaultKernel) {
+        const old = rt.kernel;
+        if (old && old.state && old.state.running && typeof old.stop === 'function') {
+          try { Promise.resolve(old.stop()).catch(() => {}); } catch (_) {}
+        }
+        try {
+          const km = require('./stream-kernel');
+          if (km && typeof km.createStreamKernel === 'function') {
+            rt.kernel = createRuntimeKernel(km, rt.cfg);
+          }
+        } catch (_) { /* 装配失败保留旧句柄 */ }
+      }
+      rt.defaultKernel = nextKernel;
+    }
     // B3 review P2-2：回写 rt.maxCacheBytes，保证 config-get 回显与设置页一致，
     // 否则保存后重新拉取会用旧上限覆盖输入框与 localStorage 镜像。
     if (normalized.maxCacheBytes !== undefined) {
@@ -417,9 +454,6 @@ function applyStreamUserSettings(patch) {
         rt.store.setMaxCacheBytes(normalized.maxCacheBytes);
       }
     }
-    if (!rt.cfg) rt.cfg = {};
-    if (!rt.cfg.streamKernel) rt.cfg.streamKernel = {};
-    Object.assign(rt.cfg.streamKernel, normalized);
   }
   return normalized;
 }

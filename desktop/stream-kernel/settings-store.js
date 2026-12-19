@@ -38,6 +38,8 @@ const DEFAULT_STREAM_KERNEL = Object.freeze({
   maxCacheBytes: 10 * 1024 * 1024 * 1024, // 10GiB，对齐 mediaLibrary.maxCacheSize
   // B2：TorrServer 运行期设置。port=0 表示托管层随机选口；cacheSizeBytes 为引擎内缓存；
   // disableUpload 默认 true（计划 §3「不上传/不做种」口径）；listenIp 仅回环是硬需求。
+  // listenIp 语义随内核：TorrServer＝HTTP API 绑定（关系 accs.db 暴露面），
+  // rqbit＝BT 监听端口；校验只要求非空，安全提示由设置面板按内核给出。
   port: 0,
   cacheSizeBytes: 64 * 1024 * 1024,
   disableUpload: true,
@@ -65,7 +67,8 @@ function normalizeOverrides(raw) {
   if (typeof src.executable === 'string') out.executable = src.executable;
   if (typeof src.dataDir === 'string') out.dataDir = src.dataDir;
   // B2：TorrServer 运行期设置。port 允许 0（随机）~65535；缓存为正整数；
-  // 上传开关只认真布尔（禁止 "false" 字符串隐式强转）；监听地址去空白后非空即可。
+  // 上传开关只认真布尔（禁止 "false" 字符串隐式强转）；监听地址去空白后非空即可
+  // （语义分内核：TorrServer=HTTP API 绑定 / rqbit=BT 监听，不在此层做回环强制）。
   if (Number.isInteger(src.port) && src.port >= 0 && src.port <= 65535) out.port = src.port;
   if (typeof src.cacheSizeBytes === 'number' && Number.isFinite(src.cacheSizeBytes) && src.cacheSizeBytes > 0) {
     out.cacheSizeBytes = Math.round(src.cacheSizeBytes);
@@ -106,11 +109,16 @@ function readOverrides(filePath) {
 }
 
 /**
- * 原子写覆盖层（整份替换为 patch 归一后的结果）。
- * @returns {object} 归一后的覆盖层
+ * 原子写覆盖层（读-合并-写）。
+ * 先读回归一既有覆盖，再用「归一后的 patch」叠加，最后整份原子落盘——
+ * 避免面板只提交部分字段时把未管理的键（metadataTimeoutMs/stallTimeoutMs/dataDir 等）清空。
+ * patch 中的非法值经归一丢弃，既有键因此保持而非被删。
+ * @returns {object} 归一后的完整覆盖层（含既有键）
  */
 function writeOverrides(filePath, patch) {
-  const normalized = normalizeOverrides(patch);
+  const prev = readOverrides(filePath);
+  const normalizedPatch = normalizeOverrides(patch);
+  const merged = Object.assign({}, prev, normalizedPatch);
   if (!filePath) {
     const e = new Error('STREAM_SETTINGS_IO');
     e.code = 'STREAM_SETTINGS_IO';
@@ -119,7 +127,7 @@ function writeOverrides(filePath, patch) {
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const tmp = filePath + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2);
-    fs.writeFileSync(tmp, JSON.stringify({ version: SETTINGS_VERSION, overrides: normalized }, null, 2), 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify({ version: SETTINGS_VERSION, overrides: merged }, null, 2), 'utf8');
     fs.renameSync(tmp, filePath);
   } catch (err) {
     const e = new Error('STREAM_SETTINGS_IO');
@@ -127,7 +135,7 @@ function writeOverrides(filePath, patch) {
     e.cause = err;
     throw e;
   }
-  return normalized;
+  return merged;
 }
 
 module.exports = {

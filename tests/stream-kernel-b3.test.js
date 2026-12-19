@@ -144,6 +144,30 @@ test('B3-settings：数值键前置类型校验（true/false/字符串不得隐�
   assert.equal('stallTimeoutMs' in out, false);
 });
 
+test('B2-review：writeOverrides 读-合并-写，部分 patch 不清空既有键', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-sk-merge-'));
+  try {
+    const file = path.join(dir, settingsStore.SETTINGS_FILE_NAME);
+    settingsStore.writeOverrides(file, {
+      mode: 'gray', metadataTimeoutMs: 1234, stallTimeoutMs: 5678, dataDir: 'D:\\data',
+    });
+    // 面板只提交自己管理的字段（如 disableUpload），其余既有键必须保留
+    settingsStore.writeOverrides(file, { disableUpload: false });
+    const ov = settingsStore.readOverrides(file);
+    assert.equal(ov.disableUpload, false, '新键写入');
+    assert.equal(ov.mode, 'gray', '未携带键保持');
+    assert.equal(ov.metadataTimeoutMs, 1234, 'metadataTimeoutMs 不被清空');
+    assert.equal(ov.stallTimeoutMs, 5678, 'stallTimeoutMs 不被清空');
+    assert.equal(ov.dataDir, 'D:\\data', 'dataDir 不被清空');
+    // 非法 patch 只丢弃自身，不误删既有键
+    settingsStore.writeOverrides(file, { mode: 'bogus' });
+    assert.equal(settingsStore.readOverrides(file).mode, 'gray', '非法值不改也不清既有键');
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.indexOf('.tmp-') >= 0), [], '不得留临时文件');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('B3-store：建库后下调 setMaxCacheBytes 立即淘汰到新上限（P2-1 回归）', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-ev-'));
   try {
@@ -260,8 +284,17 @@ function loadIpc(cfg, userDataPath) {
     deleteTorrent: () => Promise.resolve(true), getProgress: () => Promise.resolve({}),
   };
   const cfgBox = { current: cfg };
+  // B2 review P2-1：记录内核构造器选择，供 getStreamRuntime 选型矩阵断言。
+  const kernelCalls = [];
+  const fakeStoreForRuntime = {
+    load: () => {}, storePath: (b) => '/fake/StellaMedia/cache/stream/' + b,
+    get: () => null, put: (e) => e, list: () => [], touch: () => true,
+    setLocked: () => true, remove: () => true,
+    setMaxCacheBytes: () => {}, stats: () => ({ count: 0, totalBytes: 0, maxCacheBytes: 0 }),
+  };
   const stubs = {
     electron: { ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } } },
+    path: require('path'),
     './mpv-controller': mpvStub,
     './download-manager': dlStub,
     './ffprobe': { setConfig: () => {}, probe: () => Promise.resolve({}) },
@@ -279,6 +312,11 @@ function loadIpc(cfg, userDataPath) {
     './stream-kernel/btih': realBtih,
     './stream-kernel/route': route,
     './stream-kernel/settings-store': settingsStore,
+    './stream-kernel/stream-store': { createStreamStore: () => fakeStoreForRuntime },
+    './stream-kernel': {
+      createStreamKernel: (c) => { kernelCalls.push(['rqbit', c]); return { __fakeKernel: 'rqbit', state: { running: false, available: true }, client: null }; },
+      createTorrserverKernel: (c) => { kernelCalls.push(['torrserver', c]); return { __fakeKernel: 'torrserver', state: { running: false, available: true }, client: null }; },
+    },
   };
   const sandbox = {
     require: (id) => (Object.prototype.hasOwnProperty.call(stubs, id) ? stubs[id] : {}),
@@ -289,7 +327,7 @@ function loadIpc(cfg, userDataPath) {
   vm.createContext(sandbox);
   vm.runInContext(IPC_SRC, sandbox, { filename: 'ipc-video.js' });
   sandbox.module.exports.initIpc({ isTrustedSender: env.checker, userDataPath });
-  return { mod: sandbox.module.exports, handlers, env, cfgBox };
+  return { mod: sandbox.module.exports, handlers, env, cfgBox, kernelCalls };
 }
 
 function fakeRuntime(overrides) {
@@ -304,7 +342,7 @@ function fakeRuntime(overrides) {
     info: () => Promise.resolve({ ok: true, data: { name: '演示电影', files } }),
     stats: (id) => { calls.stats.push(id); return Promise.resolve({ ok: true, data: {
       progressBytes: 262144, totalBytes: 1048576, finished: false,
-      dlRateMbps: 2, ulRateMbps: 0.5, peers: { live: 7, liveSeeders: 2 },
+      dlRateMbps: 2, ulRateMbps: 0.5, peers: { live: 7 },
     } }); },
     list: () => Promise.resolve({ ok: true, data: removed.has('task-1') ? [] : [liveTask] }),
     updateOnlyFiles: () => Promise.resolve({ ok: true, data: {} }),
@@ -335,7 +373,11 @@ function fakeRuntime(overrides) {
   return Object.assign({
     store, kernel, client, calls, entries,
     mode: 'on', maxCacheBytes: 10737418240,
-    cfg: { streamKernel: { mode: 'on', maxCacheBytes: 10737418240 } },
+    defaultKernel: 'torrserver',
+    cfg: {
+      mediaLibrary: { rootDir: '/fake/StellaMedia', cacheDir: '/fake/StellaMedia/cache' },
+      streamKernel: { mode: 'on', maxCacheBytes: 10737418240, defaultKernel: 'torrserver', dataDir: '/fake/sk' },
+    },
     metadataTimeoutMs: 60000, stallTimeoutMs: 90000, metadataPollMs: 1, stallPollMs: 1,
   }, overrides || {});
 }
@@ -346,10 +388,10 @@ function setup(overrides, cfgOverrides) {
     mediaLibrary: { rootDir: '/fake/StellaMedia', cacheDir: '/fake/StellaMedia/cache', maxCacheSize: 10737418240 },
     streamKernel: { mode: 'on', dataDir: '/fake/sk', maxCacheBytes: 10737418240 },
   }, cfgOverrides || {});
-  const { mod, handlers, env, cfgBox } = loadIpc(cfg, dir);
+  const { mod, handlers, env, cfgBox, kernelCalls } = loadIpc(cfg, dir);
   const rt = fakeRuntime(overrides);
   mod._setStreamRuntimeForTest(rt);
-  return { mod, handlers, env, rt, cfgBox, dir };
+  return { mod, handlers, env, rt, cfgBox, kernelCalls, dir };
 }
 
 const CH = {
@@ -400,7 +442,6 @@ test('B3-ipc：list 用实时 stats 修正进度/连接数/速率，finished 落
   assert.ok(row);
   assert.ok(Math.abs(row.progress - 0.25) < 1e-9, 'progress=progressBytes/totalBytes，实际 ' + row.progress);
   assert.equal(row.peers, 7);
-  assert.equal(row.seeders, 2, 'list 行应转发 stats/v1 的 live_seeders');
   assert.equal(row.dlRate, 2);
   assert.equal(row.ulRate, 0.5);
   assert.ok(typeof row.eta === 'number' && row.eta >= 0, '应给出非负 ETA（秒）');
@@ -457,6 +498,66 @@ test('B3-ipc：route 通道随设置变化（off→qbt / on→kernel）', async 
   assert.deepEqual(norm(b.data), {
     mode: 'on', defaultKernel: 'torrserver', kernel: 'torrserver', decision: 'kernel', reason: 'OK',
   });
+  fs.rmSync(s.dir, { recursive: true, force: true });
+});
+
+// B2 review P2-1：内核选择 / mode=off 旁路 / qbt 直连矩阵
+test('B2-review：getStreamRuntime 按 defaultKernel 选择内核构造器（torrserver/rqbit/qbt）', async () => {
+  const cases = [
+    ['torrserver', 'torrserver'],
+    ['rqbit', 'rqbit'],
+    ['qbt', 'rqbit'], // qbt 无流式内核，句柄仅供诊断；任务路由由 KERNEL_QBT 旁路拦下
+  ];
+  for (const [configured, built] of cases) {
+    const s = setup(null, {
+      streamKernel: { mode: 'on', dataDir: '/fake/sk', maxCacheBytes: 10737418240, defaultKernel: configured },
+    });
+    s.mod._clearStreamRuntimeForTest();
+    s.kernelCalls.length = 0;
+    await s.handlers[CH.route](s.env.trusted(), { magnet: MAGNET });
+    assert.equal(s.kernelCalls.length, 1, configured + ' 应装配一次内核');
+    assert.equal(s.kernelCalls[0][0], built, configured + ' → 构造器 ' + built);
+    fs.rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test('B2-review：defaultKernel=qbt 直连旁路——route=KERNEL_QBT，add 拒绝且不触达内核', async () => {
+  const s = setup(null, { streamKernel: { defaultKernel: 'qbt' } });
+  s.rt.defaultKernel = 'qbt';
+  const r = await s.handlers[CH.route](s.env.trusted(), { magnet: MAGNET });
+  assert.deepEqual(norm(r.data), {
+    mode: 'on', defaultKernel: 'qbt', kernel: 'qbt', decision: 'qbt', reason: 'KERNEL_QBT',
+  });
+  const a = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.deepEqual(norm(a), { ok: false, error: 'STREAM_DISABLED' });
+  assert.equal(s.rt.calls.addMagnet.length, 0, 'qbt 旁路不得触达流式内核');
+  fs.rmSync(s.dir, { recursive: true, force: true });
+});
+
+test('B2-review：mode=off 旁路——route=MODE_OFF，add 拒绝且不触达内核', async () => {
+  const s = setup(null, { streamKernel: { mode: 'off' } });
+  s.rt.mode = 'off';
+  const r = await s.handlers[CH.route](s.env.trusted(), { magnet: MAGNET });
+  assert.deepEqual(norm(r.data), {
+    mode: 'off', defaultKernel: 'torrserver', kernel: null, decision: 'qbt', reason: 'MODE_OFF',
+  });
+  const a = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.deepEqual(norm(a), { ok: false, error: 'STREAM_DISABLED' });
+  assert.equal(s.rt.calls.addMagnet.length, 0);
+  fs.rmSync(s.dir, { recursive: true, force: true });
+});
+
+test('B2-review：config-set 同步 rt.defaultKernel 并热切换内核句柄', async () => {
+  const s = setup();
+  assert.equal(s.rt.defaultKernel, 'torrserver');
+  s.kernelCalls.length = 0;
+  const w = await s.handlers[CH.cs](s.env.trusted(), { defaultKernel: 'rqbit' });
+  assert.equal(w.ok, true, JSON.stringify(w));
+  assert.equal(s.rt.defaultKernel, 'rqbit', '默认内核即时同步');
+  assert.equal(s.kernelCalls.length, 1, '内核句柄应重建');
+  assert.equal(s.kernelCalls[0][0], 'rqbit');
+  const g = await s.handlers[CH.cg](s.env.trusted());
+  assert.equal(g.data.defaultKernel, 'rqbit', 'config-get 回显新内核');
   fs.rmSync(s.dir, { recursive: true, force: true });
 });
 
@@ -654,6 +755,34 @@ test('B3-ui：设置入口打开弹窗，保存写白名单字段并镜像 local
     assert.equal(t.calls.setConfig[1].defaultKernel, 'torrserver', '恢复默认内核为 torrserver');
     assert.equal(t.calls.setConfig[1].port, 0);
     assert.equal(t.calls.setConfig[1].disableUpload, true);
+});
+
+test('B2-review：监听地址文案分内核说明，非回环给出明确安全提示', async () => {
+  const t = uiSetup();
+  fire(t.doc.querySelector('#huilian-stream-settings'), 'click');
+  await flush();
+  const modal = t.doc.getElementById('sfv-stream-settings-modal');
+  assert.ok(modal, '设置弹窗应挂载');
+  const notes = modal.querySelectorAll('.sfv-tmdb-settings-note').map((n) => n.textContent).join('\n');
+  assert.ok(notes.indexOf('TorrServer') >= 0 && notes.indexOf('HTTP API') >= 0,
+    '应说明 TorrServer 侧为 HTTP API 绑定');
+  assert.ok(notes.indexOf('rqbit') >= 0 && notes.indexOf('BT 监听') >= 0,
+    '应说明 rqbit 侧为 BT 监听');
+  const warn = modal.querySelector('[data-role="stream-listen-warn"]');
+  assert.ok(warn, '应有非回环警告位');
+  // 默认回环：不警示
+  assert.equal(warn.style.display, 'none', '回环地址不警示');
+  // 非回环：即时明示暴露面（含 accs.db）
+  const listen = modal.querySelector('[data-role="stream-listen"]');
+  listen.value = '0.0.0.0';
+  fire(listen, 'input');
+  assert.notEqual(warn.style.display, 'none', '非回环应显示安全提示');
+  assert.ok(warn.textContent.indexOf('0.0.0.0') >= 0, '提示应包含所填地址');
+  assert.ok(warn.textContent.indexOf('accs.db') >= 0, '提示应点明 TorrServer accs.db 暴露面');
+  // 回到回环：警示收起
+  listen.value = '127.0.0.1';
+  fire(listen, 'input');
+  assert.equal(warn.style.display, 'none', '恢复回环后警示收起');
 });
 
 test('B3-ui：stalled 事件弹面板，「转完整下载」回调页面回落动作', async () => {

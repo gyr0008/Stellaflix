@@ -199,7 +199,9 @@
     card.appendChild(uploadChk);
 
     // ---- 监听地址 ----
-    card.appendChild(el('div', 'sfv-tmdb-settings-note', '监听地址（默认 127.0.0.1，仅本机可访问）'));
+    // 语义随内核：TorrServer＝HTTP API 绑定（关系 accs.db 暴露面），rqbit＝BT 监听端口。
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      '监听地址（默认 127.0.0.1；TorrServer＝HTTP API 绑定，rqbit＝BT 监听）'));
     var listenInput = el('input', 'sfv-tmdb-settings-input');
     listenInput.type = 'text';
     listenInput.spellcheck = false;
@@ -208,16 +210,42 @@
     listenInput.value = local.listenIp || DEFAULTS.listenIp;
     card.appendChild(listenInput);
 
+    // 非回环即时安全提示（不拦截保存，只明示暴露面）
+    var listenWarn = el('div', 'sfv-tmdb-settings-note', '');
+    listenWarn.setAttribute('data-role', 'stream-listen-warn');
+    listenWarn.style.display = 'none';
+    card.appendChild(listenWarn);
+    function refreshListenWarn() {
+      var v = String(listenInput.value || '').trim();
+      var loopback = v === '127.0.0.1' || v === 'localhost' || v === '::1';
+      if (v && !loopback) {
+        listenWarn.textContent = '安全提示：' + v + ' 不是回环地址，内核服务将暴露到所在网络'
+          + '（TorrServer 侧含 HTTP API 与 accs.db，rqbit 侧为 BT 监听端口）；'
+          + '仅在受信网络使用并自行放行防火墙。';
+        listenWarn.style.display = 'block';
+      } else {
+        listenWarn.textContent = '';
+        listenWarn.style.display = 'none';
+      }
+    }
+    listenInput.addEventListener('input', refreshListenWarn);
+    refreshListenWarn();
+
     // ---- 内核状态 ----
     var statusEl = el('div', 'sfv-tmdb-settings-note', '内核状态：读取中…');
     card.appendChild(statusEl);
 
     // R2-2 真机登记②的口径说明：默认只出不进，避免用户误以为「已开启内核就一定快」。
+    // 分内核说明：TorrServer 的 listenIp 是 HTTP API 绑定（accs.db 是否暴露）；
+    // rqbit 的 listenIp 是 BT 监听（仅主动连出时入站由 NAT/端口映射决定）。
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
-      '入站说明：BT 监听默认只绑本机（127.0.0.1），仅主动连出、不接受外网入站；'
-      + '改善入站的首选是路由器端口映射（UPnP 已禁用）。也可在受信网络把配置 '
-      + 'streamKernel.listenIp 改为 0.0.0.0／局域网 IP 并放行防火墙——只做这一步而不做 '
-      + '端口映射/NAT，公网 peer 仍连不进来，且监听口会暴露到所在网络，风险自负。'));
+      '监听语义：TorrServer＝HTTP API 绑定（默认 127.0.0.1，关系数据目录下 accs.db 的暴露面）；'
+      + 'rqbit＝BT 监听端口。两者默认均仅本机可访问。'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      'BT 入站（rqbit）：默认只主动连出、不接受外网入站；改善入站的首选是路由器端口映射'
+      + '（UPnP 已禁用）。也可在受信网络把 streamKernel.listenIp 改为 0.0.0.0／局域网 IP '
+      + '并放行防火墙——只做这一步而不做端口映射/NAT，公网 peer 仍连不进来，'
+      + '且监听口会暴露到所在网络，风险自负。'));
 
     // B1 登记的事实口径：TorrServer 的 BasicAuth 账户必须落盘。
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
@@ -368,6 +396,7 @@
         if (Number.isFinite(Number(d.cacheSizeBytes))) tsCacheInput.value = fmtMiB(Number(d.cacheSizeBytes));
         if (typeof d.disableUpload === 'boolean') uploadChk.checked = !d.disableUpload;
         if (d.listenIp) listenInput.value = d.listenIp;
+        refreshListenWarn();
         refreshStatus();
       }).catch(function () { refreshStatus(); });
     } else {
