@@ -52,6 +52,24 @@ const crypto = require('crypto');
 const createRqbitClient = require('./rqbit-client').createRqbitClient;
 const requiredJobObject = require('../win32-job-object');
 
+// B1（六期 TorrServer 引擎切换）：TorrServer 客户端与分发校验器。
+// 同样走「拿到函数才启用」的守卫：vm 沙盒可能注入空模块，此时 TorrServer 托管
+// 入口保持可用但校验降级，不因新依赖缺失而拖垮既有 rqbit 路径与加载期告警计数。
+let createTorrserverClient = null;
+try {
+  const m = require('./torrserver-client');
+  if (m && typeof m.createTorrserverClient === 'function') createTorrserverClient = m.createTorrserverClient;
+} catch (_) { /* 嵌入/裁剪环境：TorrServer 客户端不可用，托管入口会明确报错 */ }
+let verifyTorrserverCandidate = null;
+let torrserverDistLoadError = '';
+try {
+  const dist = require('./torrserver-dist');
+  if (dist && typeof dist.verifyTorrserverCandidate === 'function') verifyTorrserverCandidate = dist.verifyTorrserverCandidate;
+  else torrserverDistLoadError = 'torrserver-dist 未导出 verifyTorrserverCandidate';
+} catch (e) {
+  torrserverDistLoadError = String((e && e.message) || e);
+}
+
 // B4：分发清单校验器。require 放 try 中且只在拿到函数时启用——vm 沙盒测试可能
 // 注入空模块，此时保持既有「仅存在性解析」语义（兼容嵌入测试/极端裁剪环境），
 // 不因新依赖缺失而抛错；但加载失败必须留下告警，绝不静默降级。
@@ -686,15 +704,523 @@ function createStreamKernel(cfg) {
   return handle;
 }
 
+// ---------------------------------------------------------------------------
+//  B1：TorrServer sidecar 托管（与 rqbit 并存，不接路由）
+// ---------------------------------------------------------------------------
+//
+// 口径留档：
+//   - TorrServer 官方 MatriX.152 通过 `--port`/`--ip`/`--path` 控制监听与数据目录，
+//     通过 `--httpauth` + `<path>/accs.db`（JSON: {user: password}）开启 BasicAuth；
+//     因此随机口令必须落一份 accs.db（源码 server/web/auth/auth.go），这与 rqbit
+//     「仅内存/env」不同，属引擎机制所迫，已在 licenses/SOURCE 与计划中登记。
+//   - HTTP API 仅绑回环（--ip 127.0.0.1）；`/stream` 存在 no-auth 直通分支，回环是硬需求。
+//   - CacheSize / DisableUpload 等运行期设置经 POST /settings 下发（B1 只做默认值
+//     预置，设置面板在 B2）。
+//   - 启动参数全部数组不经 shell；探活 GET /echo；优雅关闭优先 GET /shutdown。
+
+const TORRSERVER_DEFAULTS = Object.freeze({
+  authUser: 'stellaflix-stream',
+  timeoutMs: 30000,
+  readyTimeoutMs: 15000,
+  watchdog: true,
+  watchdogIntervalMs: 30000,
+  listenIp: '127.0.0.1',
+  httpAuth: true,
+  disableUpload: true,
+  cacheSizeBytes: 64 * 1024 * 1024,
+});
+
+/** TorrServer 专属配置归一（嵌套 cfg.torrserver 优先，另收少量顶层便捷键）。 */
+function normalizeTorrserverCfg(cfg) {
+  const raw = cfg && typeof cfg === 'object' ? cfg : {};
+  const nested = raw.torrserver && typeof raw.torrserver === 'object' ? raw.torrserver : {};
+  const pick = (k) => (nested[k] !== undefined ? nested[k] : raw[k]);
+  return {
+    executable: nested.executable || raw.torrserverExecutable || '',
+    skipIntegrityCheck: pick('torrserverSkipIntegrityCheck') === true || pick('skipIntegrityCheck') === true,
+    dataDir: pick('torrserverDataDir') || pick('dataDir') || path.join(os.tmpdir(), 'Stellaflix', 'torrserver'),
+    port: Number.isFinite(Number(pick('port'))) ? Number(pick('port')) : 0,
+    authUser: pick('authUser') || TORRSERVER_DEFAULTS.authUser,
+    authPassword: typeof pick('authPassword') === 'string' ? pick('authPassword') : '',
+    listenIp: pick('listenIp') || TORRSERVER_DEFAULTS.listenIp,
+    httpAuth: pick('httpAuth') !== false,
+    disableUpload: pick('disableUpload') !== false,
+    cacheSizeBytes: Number.isFinite(Number(pick('cacheSizeBytes'))) && Number(pick('cacheSizeBytes')) > 0
+      ? Number(pick('cacheSizeBytes')) : TORRSERVER_DEFAULTS.cacheSizeBytes,
+    timeoutMs: Number.isFinite(Number(pick('timeoutMs'))) && Number(pick('timeoutMs')) > 0
+      ? Number(pick('timeoutMs')) : TORRSERVER_DEFAULTS.timeoutMs,
+    readyTimeoutMs: Number.isFinite(Number(pick('readyTimeoutMs'))) && Number(pick('readyTimeoutMs')) > 0
+      ? Number(pick('readyTimeoutMs')) : TORRSERVER_DEFAULTS.readyTimeoutMs,
+    watchdog: pick('watchdog') !== false,
+    watchdogIntervalMs: Number.isFinite(Number(pick('watchdogIntervalMs'))) && Number(pick('watchdogIntervalMs')) > 0
+      ? Number(pick('watchdogIntervalMs')) : TORRSERVER_DEFAULTS.watchdogIntervalMs,
+    jobObject: pick('jobObject'),
+    transport: typeof pick('transport') === 'function' ? pick('transport') : undefined,
+    logger: typeof pick('logger') === 'function'
+      ? pick('logger')
+      : (pick('enableLogging') ? (...a) => console.log('[torrserver]', ...a) : () => {}),
+  };
+}
+
+/** 按 _up_/resources 惯例收集 TorrServer 候选路径（去重，保持优先级）。 */
+function collectTorrserverCandidates(cfg) {
+  const ts = normalizeTorrserverCfg(cfg);
+  const root = path.resolve(__dirname, '..', '..');
+  const list = [];
+  const push = (p) => { if (p && list.indexOf(p) === -1) list.push(p); };
+  if (ts.executable) push(path.resolve(String(ts.executable)));
+  const names = ['TorrServer-windows-amd64.exe', 'TorrServer-windows-amd64'];
+  for (const n of names) {
+    push(path.join(root, '_up_', 'resources', 'torrserver', n));
+    push(path.join(root, '_up_', 'torrserver', n));
+    push(path.join(root, 'resources', 'torrserver', n));
+  }
+  if (process.resourcesPath) {
+    for (const n of names) push(path.join(process.resourcesPath, 'resources', 'torrserver', n));
+    push(path.join(process.resourcesPath, 'TorrServer-windows-amd64.exe'));
+  }
+  return list;
+}
+
+function loadTorrserverDistManifest() {
+  try {
+    const dist = require('./torrserver-dist');
+    if (dist && typeof dist.readManifest === 'function') return dist.readManifest();
+  } catch (_) { /* vm 沙盒注入空模块等场景 */ }
+  return null;
+}
+
+/** 可诊断版本：命中路径、候选列表与固定错误码（不含凭据）。 */
+function diagnoseTorrserverExecutable(cfg) {
+  const ts = normalizeTorrserverCfg(cfg);
+  const candidates = collectTorrserverCandidates(cfg);
+  const wantIntegrity = !ts.skipIntegrityCheck && !!verifyTorrserverCandidate;
+  const manifest = wantIntegrity ? loadTorrserverDistManifest() : null;
+  if (wantIntegrity && !manifest) {
+    return {
+      found: null,
+      candidates,
+      error: 'TORRSERVER_DIST_MANIFEST_INVALID',
+      hint: '未找到或无法解析 desktop/stream-kernel/torrserver-dist.json：为避免静默跳过校验，'
+        + '内核拒绝启动；请重新安装官方分发包（torrserver.skipIntegrityCheck=true '
+        + '仅供开发者自用构建跳过校验，普通用户不可达该开关）。',
+      rejected: undefined,
+      integrityChecked: false,
+    };
+  }
+  let found = null;
+  const rejected = [];
+  for (const c of candidates) {
+    if (!safeExists(c)) continue;
+    if (!manifest) {
+      if (!found) found = c;
+      continue;
+    }
+    let r;
+    try {
+      r = verifyTorrserverCandidate(c, manifest, {
+        readFileSync: fs.readFileSync,
+        createHash: crypto.createHash,
+      });
+    } catch (_) {
+      r = { ok: false, code: 'TORRSERVER_CHECKSUM_MISMATCH', message: 'integrity-check-error' };
+    }
+    if (r && r.ok) {
+      if (!found) found = c;
+    } else {
+      rejected.push({
+        path: c,
+        code: (r && r.code) || 'TORRSERVER_CHECKSUM_MISMATCH',
+        expected: manifest.sha256,
+        actual: r && r.actual,
+      });
+    }
+  }
+  const error = found
+    ? null
+    : (rejected.length
+      ? (rejected.some((r) => r.code === 'TORRSERVER_CHECKSUM_MISMATCH') ? 'TORRSERVER_CHECKSUM_MISMATCH' : rejected[0].code)
+      : 'TORRSERVER_NOT_FOUND');
+  const hint = found
+    ? ''
+    : (rejected.length
+      ? 'TorrServer 候选未通过完整性检查：' + rejected.map((x) => x.code + '@' + x.path).join(' | ')
+        + '。SHA256 预期值见 desktop/stream-kernel/torrserver-dist.json；'
+        + '请改用官方 v' + (manifest.version || '') + ' 二进制。'
+      : '请把 TorrServer-windows-amd64.exe 放到 _up_/resources/torrserver/'
+        + '（或配置 torrserver.executable 指定绝对路径），随包分发需并入 extraResources。');
+  return {
+    found,
+    candidates,
+    error,
+    hint,
+    rejected: rejected.length ? rejected : undefined,
+    integrityChecked: !!manifest,
+  };
+}
+
+function resolveTorrserverExecutable(cfg) {
+  const diag = diagnoseTorrserverExecutable(cfg);
+  return diag.found;
+}
+
+/**
+ * 构造 TorrServer 启动参数数组——绝不拼接 shell 字符串。
+ * 形如：--port <apiPort> --ip <listenIp> --path <dataDir> [--httpauth]
+ * 说明：CacheSize / DisableUpload 等运行期设置在就绪后经 POST /settings 下发。
+ */
+function buildTorrserverLaunchArgs(opts) {
+  const o = opts || {};
+  const args = [
+    '--port', String(o.apiPort),
+    '--ip', o.listenIp || TORRSERVER_DEFAULTS.listenIp,
+    '--path', o.dataDir,
+  ];
+  if (o.httpAuth !== false) args.push('--httpauth');
+  return args.filter((x) => x !== undefined && x !== null && x !== '');
+}
+
+/** 写 accs.db（TorrServer --httpauth 的账户来源）。凭据仅落本机 dataDir，不进日志。 */
+function writeAccsDb(dataDir, user, password) {
+  try { fs.mkdirSync(dataDir, { recursive: true }); }
+  catch (_) { throw new Error('TORRSERVER_DATA_DIR_FAILED: ' + dataDir); }
+  const file = path.join(dataDir, 'accs.db');
+  try {
+    fs.writeFileSync(file, JSON.stringify({ [user]: password }), { mode: 0o600 });
+  } catch (_) {
+    throw new Error('TORRSERVER_ACCS_DB_FAILED: ' + file);
+  }
+  return file;
+}
+
+/**
+ * 预置安全默认设置（上传默认关闭、仅回环相关 DLNA/Bonjour/UPnP 关闭）。
+ * TorrServer 的 sets 为完整 BTSets 语义，这里「读-合并-写」以降低覆盖用户设置的风险；
+ * 合并/写入是否 partial 生效待真机实测。失败只告警不阻断启动（B2 设置面板会复写）。
+ */
+async function applyTorrserverDefaults(client, ts) {
+  const got = await client.settingsGet();
+  if (!got || !got.ok) return { ok: false, error: (got && got.error) || 'SETTINGS_READ_FAILED' };
+  const sets = Object.assign({}, got.data || {});
+  sets.DisableUpload = ts.disableUpload;
+  sets.EnableDLNA = false;
+  sets.EnableBonjour = false;
+  sets.DisableUPNP = true;
+  sets.CacheSize = ts.cacheSizeBytes;
+  if (sets.UseDisk === undefined) sets.UseDisk = false;
+  const r = await client.settingsSet(sets);
+  return r && r.ok ? { ok: true } : { ok: false, error: (r && r.error) || 'SETTINGS_WRITE_FAILED' };
+}
+
+/**
+ * TorrServer sidecar 句柄。与 createStreamKernel（rqbit）并存，互不影响。
+ * @returns {{start:Function, stop:Function, client:object|null, state:object, __internals:object}}
+ */
+function createTorrserverKernel(cfg) {
+  const ts = normalizeTorrserverCfg(cfg);
+  const rawCfg = cfg && typeof cfg === 'object' ? cfg : {};
+  if (!createTorrserverClient) {
+    ts.logger('[torrserver] 警告：torrserver-client 模块不可用，无法创建客户端。');
+  }
+  if (!verifyTorrserverCandidate) {
+    ts.logger('[torrserver] 警告：torrserver 分发校验模块不可用，完整性校验已降级为仅存在性解析。'
+      + torrserverDistLoadError);
+  }
+  const cfgObj = cfg && typeof cfg === 'object' ? cfg : {};
+  const nestedObj = cfgObj.torrserver && typeof cfgObj.torrserver === 'object' ? cfgObj.torrserver : {};
+  const hasJobObjectOverride = ('jobObject' in cfgObj) || ('jobObject' in nestedObj);
+  const jobObject = hasJobObjectOverride ? ts.jobObject : requiredJobObject;
+
+  const state = {
+    running: false,
+    ready: false,
+    pid: null,
+    port: null,
+    baseUrl: null,
+    available: true,
+    lastError: null,
+    startedAt: null,
+  };
+
+  let _proc = null;
+  let _client = null;
+  let _starting = null;
+  let _stopping = null;
+  let _watchdogTimer = null;
+  let _watchdogFailures = 0;
+  let _restarted = false;
+
+  function resetState() {
+    state.running = false;
+    state.ready = false;
+    state.pid = null;
+    state.port = null;
+    state.baseUrl = null;
+    state.lastError = null;
+    state.startedAt = null;
+  }
+
+  function clearProcQuietly(proc) {
+    if (!proc) return;
+    killProcessTree(proc);
+  }
+
+  function waitForReady(proc, deadlineMs) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (msg) => {
+        if (settled) return;
+        settled = true;
+        clearProcQuietly(proc);
+        _proc = null;
+        resetState();
+        state.lastError = msg;
+        reject(new Error(msg));
+      };
+      proc.on('exit', () => fail('TORRSERVER_EXITED_BEFORE_READY'));
+      proc.on('error', () => fail('TORRSERVER_SPAWN_FAILED'));
+      const tick = async () => {
+        if (settled) return;
+        let r = null;
+        try { r = await _client.health(); } catch (_) { r = null; }
+        if (r && r.ok) {
+          settled = true;
+          state.running = true;
+          state.ready = true;
+          state.pid = proc.pid || null;
+          resolve(true);
+          return;
+        }
+        if (Date.now() > deadlineMs) { fail('TORRSERVER_READY_TIMEOUT'); return; }
+        setTimeout(tick, 250);
+      };
+      setTimeout(tick, 200);
+    });
+  }
+
+  async function doStart() {
+    const diag = diagnoseTorrserverExecutable(rawCfg);
+    if (!diag.found) {
+      const detail = diag.rejected && diag.rejected.length
+        ? '（校验失败：' + diag.rejected.map((r) => r.code + '@' + r.path).join(' | ') + '）'
+        : '（候选：' + diag.candidates.join(' | ') + '）';
+      const e = new Error(diag.error + detail);
+      e.detail = diag;
+      throw e;
+    }
+    try { fs.mkdirSync(ts.dataDir, { recursive: true }); }
+    catch (_) { throw new Error('TORRSERVER_DATA_DIR_FAILED: ' + ts.dataDir); }
+
+    const apiPort = ts.port > 0 ? ts.port : await pickFreePort();
+    const password = ts.authPassword || randomPassword();
+    const origin = 'http://127.0.0.1:' + apiPort;
+
+    if (!createTorrserverClient) throw new Error('TORRSERVER_CLIENT_UNAVAILABLE');
+    _client = createTorrserverClient({
+      baseUrl: origin,
+      authUser: ts.authUser,
+      authPassword: password,
+      timeoutMs: ts.timeoutMs,
+      transport: ts.transport,
+    });
+
+    state.baseUrl = origin;
+    state.port = apiPort;
+    state.available = true;
+    state.lastError = null;
+    state.startedAt = Date.now();
+
+    const args = buildTorrserverLaunchArgs({
+      apiPort, listenIp: ts.listenIp, dataDir: ts.dataDir, httpAuth: ts.httpAuth,
+    });
+
+    // accs.db 必须在 spawn 前落好，否则 --httpauth 无账户可读（源码行为）。
+    if (ts.httpAuth) writeAccsDb(ts.dataDir, ts.authUser, password);
+
+    // 环境：复制后清掉所有 TS_*（TorrServer 官方环境变量），避免外部干扰绑定/认证。
+    const env = Object.assign({}, process.env);
+    for (const k of Object.keys(env)) {
+      if (/^TS_/.test(k)) delete env[k];
+    }
+
+    let proc;
+    try {
+      proc = spawn(diag.found, args, {
+        windowsHide: true,
+        cwd: ts.dataDir,
+        detached: false,
+        stdio: ['ignore', 'ignore', 'ignore'],
+        env,
+      });
+    } catch (_) {
+      state.available = false;
+      state.lastError = 'TORRSERVER_SPAWN_FAILED';
+      throw new Error('TORRSERVER_SPAWN_FAILED');
+    }
+
+    _proc = proc;
+    state.pid = proc.pid || null;
+    assignToJobObject(jobObject, proc, ts.logger);
+
+    try {
+      await waitForReady(proc, Date.now() + ts.readyTimeoutMs);
+    } catch (err) {
+      state.available = false;
+      throw err;
+    }
+
+    // 安全默认设置（上传关闭等）。失败只告警：B2 设置面板会以同样口径复写。
+    try {
+      const applied = await applyTorrserverDefaults(_client, ts);
+      if (!applied.ok) ts.logger('settings defaults not applied: ' + applied.error);
+    } catch (e) {
+      ts.logger('settings defaults error: ' + (e && e.message));
+    }
+
+    startWatchdog();
+    ts.logger('started pid=' + state.pid + ' addr=' + origin);
+    return true;
+  }
+
+  async function start() {
+    if (_stopping) { try { await _stopping; } catch (_) { /* stop 失败也要放行 */ } }
+    if (_starting) return _starting;
+    if (_proc && _proc.exitCode === null) return true;
+    _starting = doStart();
+    try {
+      return await _starting;
+    } finally {
+      _starting = null;
+    }
+  }
+
+  async function doStop() {
+    stopWatchdog();
+    const proc = _proc;
+    if (!proc || proc.exitCode !== null) {
+      _proc = null;
+      _client = null;
+      resetState();
+      return true;
+    }
+    // 优雅关闭：优先 GET /shutdown（需认证），失败/超时再 SIGTERM → taskkill /T /F。
+    if (_client && typeof _client.shutdown === 'function') {
+      try { await _client.shutdown(); } catch (_) { /* 忽略，走进程信号兜底 */ }
+    }
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      try { proc.once('exit', finish); } catch (_) { /* 假 proc 可能不支持 */ }
+      try { proc.kill('SIGTERM'); } catch (_) {}
+      setTimeout(() => {
+        if (proc.exitCode === null) {
+          killProcessTree(proc);
+          setTimeout(finish, 400);
+        } else {
+          finish();
+        }
+      }, 1000);
+    });
+    _proc = null;
+    _client = null;
+    resetState();
+    ts.logger('stopped');
+    return true;
+  }
+
+  function stop() {
+    if (_stopping) return _stopping;
+    _stopping = (async () => {
+      if (_starting) {
+        try { await _starting; } catch (_) { /* doStart 失败路径已清理，继续收尾 */ }
+      }
+      return await doStop();
+    })().finally(() => { _stopping = null; });
+    return _stopping;
+  }
+
+  function startWatchdog() {
+    if (!ts.watchdog) return;
+    stopWatchdog();
+    _watchdogFailures = 0;
+    _watchdogTimer = setInterval(async () => {
+      if (!_proc || _proc.exitCode !== null || !_client) {
+        markUnavailable('PROCESS_EXITED');
+        return;
+      }
+      let r = null;
+      try { r = await _client.health(); } catch (_) { r = null; }
+      if (r && r.ok) { _watchdogFailures = 0; return; }
+      _watchdogFailures += 1;
+      if (_watchdogFailures < 2) return;
+      if (!_restarted) {
+        _restarted = true;
+        ts.logger('watchdog: health failed, attempting restart');
+        try {
+          await doStop();
+          await doStart();
+          _watchdogFailures = 0;
+        } catch (_) {
+          markUnavailable('RESTART_FAILED');
+        }
+      } else {
+        markUnavailable('HEALTH_FAILED');
+      }
+    }, ts.watchdogIntervalMs);
+    if (_watchdogTimer && typeof _watchdogTimer.unref === 'function') _watchdogTimer.unref();
+  }
+
+  function stopWatchdog() {
+    if (_watchdogTimer) {
+      clearInterval(_watchdogTimer);
+      _watchdogTimer = null;
+    }
+  }
+
+  function markUnavailable(reason) {
+    state.available = false;
+    state.lastError = reason;
+    stopWatchdog();
+    ts.logger('watchdog: unavailable reason=' + reason);
+  }
+
+  const handle = {
+    start,
+    stop,
+    state,
+    __internals: {
+      buildTorrserverLaunchArgs,
+      normalizeTorrserverCfg,
+      diagnoseTorrserverExecutable,
+      collectTorrserverCandidates,
+      writeAccsDb,
+      getProc: () => _proc,
+      getClient: () => _client,
+    },
+  };
+  Object.defineProperty(handle, 'client', {
+    enumerable: true,
+    get: () => _client,
+  });
+  return handle;
+}
+
 module.exports = {
   createStreamKernel,
+  createTorrserverKernel,
   resolveRqbitExecutable,
+  resolveTorrserverExecutable,
   diagnoseRqbitExecutable,
+  diagnoseTorrserverExecutable,
   collectRqbitCandidates,
+  collectTorrserverCandidates,
   buildLaunchArgs,
+  buildTorrserverLaunchArgs,
+  normalizeTorrserverCfg,
   pickFreePort,
   randomPassword,
   assignToJobObject,
   killProcessTree,
   KERNEL_DEFAULTS,
+  TORRSERVER_DEFAULTS,
 };

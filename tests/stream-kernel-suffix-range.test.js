@@ -9,6 +9,8 @@
  *   2) rqbit-client 的 streamRangeHeader 只接受显式起点（数字型非负安全整数、end>=start）。
  *
  * 手法：纯静态扫描（自研去注释扫描器，含正向对照）+ vm 载入模块断言纯函数；不发网络请求。
+ * 例外：六期 B1 起 `torrserver-client.js` 排除在扫描外——TorrServer 实测支持 suffix range，
+ *       rqbit 口径不适用于新引擎（其自身单测另行钉住 suffix 行为）。
  * 运行：node --test tests/stream-kernel-suffix-range.test.js
  */
 const test = require('node:test');
@@ -25,6 +27,10 @@ function watchedFiles() {
   const kernelDir = path.join(ROOT, 'desktop', 'stream-kernel');
   const kernel = fs.readdirSync(kernelDir)
     .filter((f) => f.endsWith('.js'))
+    // 六期 B1：TorrServer（MatriX.152）实测**支持** suffix range（`bytes=-N` → 206，
+    // 见 _scratch/b1-torrserver/verify.json），故其客户端不适用 rqbit 的「显式起点」
+    // 不变量；rqbit 与既有渲染链路仍受本守卫约束。
+    .filter((f) => f !== 'torrserver-client.js')
     .map((f) => 'desktop/stream-kernel/' + f);
   const rest = [
     'desktop/ipc-video.js',
