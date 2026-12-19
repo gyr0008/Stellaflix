@@ -1,0 +1,157 @@
+# 视频功能深度改革 · 六期：BT 引擎切换（TorrServer）与全链路优化计划
+
+- 日期：2026-12-19
+- 状态：**待主人批准后开工**（Batch 清单已按长城调度提示词格式编排）
+- 调度模式：长城式——调度器逐批开独立对话；每批发提示词后等待完成；每批仅在最后一次开双子代理 reviewer；批末显式路径提交，保持工作树干净（仅指本批无遗留未提交改动，他人 WIP 必须保留）；不做跨批提前施工。
+- 上游：五期 `2026-12-13-video-reform-phase5-release-readiness.md`；本文件取代草案 `2026-12-19-video-bt-first-optimization.md`（同日同名草稿，作废）。
+
+## 0. 主人已确认决策（2026-12-19）
+
+1. **BT 种子 = 影视视频流底层（第一源）**；CMS10（苹果 CMS V10）与 Kazumi 规则源作为可放弃功能处理。
+2. 范围**发现 + 消费两段都要**：发现层用 **Jackett / Torznab 索引器**；App **内置若干公开索引器预设、用户可增删**（合规缓解见 §5）。
+3. 内核**引入 TorrServer** 作为新引擎（项目本身开源，**GPL-3.0 可接受**）；先做只读审查再彻底更换，现有 rqbit 由它替换，qBt 保留作兜底。
+4. 界面：**保留现有首页**，海报继续用 **TMDB**；后期删除「汇联」「世界」两个分页。
+5. 播放流程：**半自动**——点「播放」先弹候选列表（清晰度 / 体积 / 做种数），选一个才播。
+6. 验收：**不设量化 KPI**，以「链路做稳」为标准；真实性能项转真机清单如实登记。
+7. 平台：**仅 Windows**。
+
+## 1. 目标与非目标
+
+**目标**：完成 TorrServer 引擎接入并替换 rqbit；打通「索引器搜种 → 候选列表选源 → TorrServer 边下边播 → 续播/连播」的完整闭环；CMS10/规则源与旧 BT 页面按计划退役；全程测试只增不减。
+
+**非目标**：网盘类交付；账号凭据类源；授权源 `proto:*`（继续 defer）；视频转码；macOS/Linux 打包；站内影视内容导航（只做种子检索，不做内容站导航）。
+
+## 2. 现状与影响面（摘要，详见 B0 审查）
+
+- 现链路：详情页 `detail-source.js` → `source-picker` → `play-orchestrator.play` → `source-adapter*` → `player.js`；BT 支路经 `play-orchestrator.js:48 SPECIAL_PROTO` → `huilian-page.handoff` → `stream.route` → rqbit/qBt → `huilian-player-bar`（mpv overlay）。
+- 内核侧：`desktop/stream-kernel/{index,rqbit-client,stream-store,route,settings-store,dist-manifest,btih}.js` + `desktop/ipc-video.js`（STREAM_CHANNELS）。
+- 发现层目前缺失（磁力靠片源偶然返回或手粘）；CMS10 在 `sources-core.js`/`sources.js`，规则源在 `kazumi-*`，管理面板在 `fx-sources.js`。
+- TorrServer 关键事实：Go、GPL-3.0、Windows exe ≈60.6MB；HTTP API `/stream?link=&index=&play&preload&stat&m3u&fromlast`、`POST /torrents {action:add|get|set|rem|list|drop|wipe}`、`/settings`、`/shutdown`、BasicAuth；缓存/预取/上传开关/端口等设置齐全（仓库既有 spec §1.4 已录）。
+
+## 3. 迁移设计原则（B0 定稿，后续批次不得违背）
+
+> B0 定稿调整注明（2026-12-19）：本节原第 4 条「默认沿用磁盘 LRU 思路对接 TorrServer 缓存目录」与现状代码模型（`stream-store.js:109-110,362-398` 以 `<cacheDir>/stream/<btih>/` 磁盘目录为 LRU 权威）冲突，已改写为下方「缓存权威移交 TorrServer、本仓 store 降级为索引/在用锁/账本」；并新增「生命周期与安全」「v2/hybrid 判据」两条。其余条目口径不变。详细论证见 `docs/superpowers/specs/2026-12-19-torrserver-migration-design.md` §4.2/§4.3。本节与 §4 批次表无冲突（B1–B8 目标均仍成立），未调整任何批次行。
+
+- 二进制**不入库**：TorrServer exe 投放 `_up_/resources/torrserver/`，经 `extraResources` 进包；新增 `scripts/build-torrserver-dist.js` 生成 `desktop/stream-kernel/torrserver-dist.json`（SHA256 基准），运行时校验，对齐现有 rqbit/media 口径；固定错误码 `TORRSERVER_NOT_FOUND` 等独立于 rqbit。
+- GPL-3.0 合规：`licenses/torrserver/` 随包（GPL-3.0 全文 + SOURCE 说明）；NOTICE.md 增补条目（B8 落）；项目开源定位一致。
+- 内核抽象：沿用 `desktop/stream-kernel/` 作为唯一内核域；TorrServer 作为新 provider 落地，route 层按 `defaultKernel` 决策；**qBt 兜底通道永不删除**；rqbit 退役时点严格为 B6。
+- 缓存/存储：**LRU 权威归 TorrServer**（`CacheSize` 默认 64MB、`TorrentsSavePath` 指向 appData、`RemoveCacheOnDrop` 语义待实测）；本仓 `stream-store` 降级为 btih 索引/在用锁/元数据账本，不再以磁盘目录实量作 LRU 判据，`stats().totalBytes` 标注为元数据口径。
+- 保种/上传：上传默认关闭（`DisableUpload=true`）——此口径**取代**旧 spec `2026-10-03-sourcesite-playable-magnet-source-design.md` D10「默认允许上传」；若后续开放上传，须补设置开关 + 首次启用告知。可选「播后保种至比率」留待后续批登记；内存滚动窗口（`UseDisk=false`）在设置中暴露。
+- 生命周期与安全：spawn 参数全部数组不经 shell；HTTP API 仅绑 `127.0.0.1`；随机 BasicAuth 口令仅存内存/env、不落日志/不回传渲染层；看门狗与 Job Object 托管语义复用 rqbit 既有实现。**回环绑定是硬需求**：B1 第 0 个任务必须真机实测绑定参数，不可限定回环则走「强口令 + 关 UPnP/DLNA/Bonjour + 首次告知」最低门槛，仍不满足则不随包分发。
+- v2/hybrid：不再一刀切回落 qBt。B1 用已知 `urn:btmh` 种子实测 add→get→stream 三关（metadata/首片/seek），全过则 route 放行 kernel，任一失败保持 `V2_UNSUPPORTED → qBt` 并登记判据结论。
+- 发现层合规：只解析 Torznab 元数据（标题/大小/做种数/magnet），**不爬取、不展示影视正文导航**；内置预设可被用户一键禁用/删除。
+
+## 4. Batch 任务清单（每批一个独立对话；批次顺序严格递增）
+
+> 每批通用要求（已并入调度提示词，不重复列）：读 `AGENTS.md` + 本计划对应 Batch + 相关代码/测试；`git status` 自查并保留无关改动；只做本批、不提前后续批、不扩范围；复用现有稳定实现；补齐本批测试/文档；批末**恰一次**双子代理 reviewer；显式路径提交；进度记入 §4.1；汇报固定三段。
+
+### B0 只读审查与迁移设计（纯文档批，无代码改动）
+
+- 目标：产出现状 vs TorrServer 差距清单与迁移设计，覆盖 发现/内核/播放/设置/旧页面与旧源影响面；每项给「改造点 / 风险 / 是否阻断」。
+- 交付：新增 `docs/superpowers/specs/2026-12-19-torrserver-migration-design.md`；本计划 §3 定稿；`docs/superpowers/plans/` 内登记草案作废说明。
+- 完成标准：接口映射表（TorrServer API ↔ 现有 IPC/UI 字段）、生命周期与缓存/保种/回退边界、包具体积影响（exe 60.6MB 量级）、测试基线核对；双子 reviewer（审文档）无 P1/P2。
+- 特殊边界：**不得改任何实现代码**；只读侦察，副本目录/临时脚本用后清理。
+
+### B1 TorrServer sidecar 接入（客户端 + 进程托管 + 校验）
+
+- 目标：新增 `desktop/stream-kernel/torrserver-client.js`（HTTP 客户端：add/streamUrl/info/list/stats/remove/settings/认证头/日志脱敏）、`torrserver-dist.json` + `scripts/build-torrserver-dist.js`；在 `index.js` 增 TorrServer 托管入口（spawn/探活/随机端口/BasicAuth/Job Object/看门狗），与 rqbit 并存但**不接路由**。
+- 完成标准：vm 沙盒单测覆盖客户端各方法与错误码；托管层用例或明确「待真机」标注；二进制校验脚本可复跑；全量 `node tests/run-all.js` 通过。
+- 特殊要求：进程参数全部数组不经 shell；凭据/URL 不落日志；exe 不存在时固定错误码 `TORRSERVER_NOT_FOUND`。
+
+### B2 路由与设置切换到新内核
+
+- 目标：`route.js` 扩展为按 `defaultKernel`（torrserver/rqbit/qbt）与 mode 决策，默认 `defaultKernel='torrserver'`、`mode='on'`；v2/hybrid 交由 TorrServer（B1 实测不支持则回落 qBt 并登记）；设置页（现有 `stream-kernel-settings.js`）增内核选择、端口/缓存/上传开关与监听说明。
+- 完成标准：纯函数测试矩阵（kernel × mode × v2 × 单/多文件）；设置读写与默认值测试；非法值兜底；全量通过。
+- 特殊要求：非法 mode/kernel 兜底到安全值并注释理由；设置迁移不破坏既有用户覆盖层文件。
+
+### B3 起播链路与播放闭环（TorrServer 版）
+
+- 目标：`huilian-player-bar`/`play-orchestrator` 经 TorrServer stream URL 起播；预热改用 `/stream?...&preload` 或首片 Range（择一实测）；seek 语义（含 suffix range）实测登记；多文件索引选择（剧集）接通。
+- 完成标准：隔离 userData 的 Electron QA 用例（不可得则 vm 状态机 + 明确待真机标注）；连播基础；离开页面 players/overlays 归零；全量通过。
+- 特殊要求：改动不得破坏 rqbit 旧路径回退（B6 才退役）；错误码归一沿用现有形状。
+
+### B4 发现层：Torznab / Jackett 聚合
+
+- 目标：新增 `public/video/torznab/`（索引器配置的读写与预设、Torznab client、结果归一/去重/排序：清晰度词表 rank + 做种数 + 体积）；索引器配置持久化（appData）；内置预设可增删/禁用。
+- 完成标准：vm 单测（XML/JSON 归一、去重键、排序稳定性、超时/错误路径）；设置面板 UI；全量通过。
+- 特殊要求：只解析元数据、不展示内容导航；预设清单在文档中列明并可整体关闭；并发/限流默认保守（复用现有 fetch 通道与超时口径）。
+
+### B5 选源 → 入队 → 起播全闭环
+
+- 目标：详情页「播放」弹出候选列表（清晰度/体积/做种数，复用 `source-picker` 交互范式）；选中 → 加入 TorrServer → 自动起播；失败可换源重试；任务状态/进度展示（新队列视图或改造既有 `huilian-queue`）；续播位置（fromlast）。
+- 完成标准：端到端 vm 用例（候选→入队→起播→失败换源）+ Electron QA；错误提示中文；全量通过。
+- 特殊要求：**本批完成后，用户在保留的首页/详情结构里已能完整看片**——这是 B7 删分页的前提。
+
+### B6 旧内核退役（rqbit 下线）
+
+- 目标：删除 `rqbit-client.js`/rqbit 分发清单与相关测试、设置项、包内 extraResources 条目；路由中的 rqbit 分支收敛；qBt 兜底保持可用。
+- 完成标准：全量测试无 rqbit 引用；`package.json`/构建清单核对；文档登记退役说明；全量通过。
+- 特殊要求：保留 git 历史，不做 history rewrite；如 B1-B5 曾依赖 rqbit 回退，改为 qBt 兜底并补测试。
+
+### B7 CMS10/规则源降级 + 旧分页清理
+
+- 目标：CMS10/Kazumi 入口按「保留代码、默认隐藏、设置可开」处理；删除「汇联」「世界」两个分页（`nav.js`/`router.js`/`page-world.js`/`page-library?` 相关，以及 `huilian-*` 页面文件在新链路稳定后移除）；导航只保留首页等保留项。
+- 完成标准：全站无死链（路由表与导航一致性检查）；CMS10/规则源 UI 入口核对清单；全量通过。
+- 特殊要求：**依赖 B5 完成**；「世界」页若含非 BT 的独立功能，先列出影响清单再动，删除动作在本次对话内完成并显式确认。
+
+### B8 全量回归 + 真机验收 + 打包收口
+
+- 目标：Windows 打包纳入 TorrServer exe + GPL 许可 + NOTICE；真机清单（公网 swarm、弱网、大文件、±60s seek、长时连播、安装态解析）；文档收口（本计划进度表、CHANGELOG/NOTICE）。
+- 完成标准：`node tests/run-all.js` 全绿；Setup.exe 哈希登记；真机逐条执行，不可得项如实 BLOCKED；测试口径如实报告当时计数。
+- 特殊要求：GPL 文本与 SOURCE 说明随包核对；不 push（除非主人单独授权）。
+
+## 4.1 进度记录（调度器填写）
+
+| Batch | 状态 | 对话/提交 | 备注 |
+|---|---|---|---|
+| B0 | 已完成（纯文档批，无代码改动） | 设计提交 `0213e0e`；本文件 §3 定稿与本行更新见后续提交 | 迁移设计 spec 落位；§3 按设计定稿（缓存 LRU 权威移交 TorrServer、新增生命周期/v2 判据两条）；测试基线核对＝顶层 `tests/*.test.js` 402 个（run-all 非递归），与「约 402」一致；未跑全量（无代码改动） |
+| B1 | 未开始 | | |
+| B2 | 未开始 | | |
+| B3 | 未开始 | | |
+| B4 | 未开始 | | |
+| B5 | 未开始 | | |
+| B6 | 未开始 | | |
+| B7 | 未开始 | | |
+| B8 | 未开始 | | |
+
+## 5. 全局红线（每批生效）
+
+- Git：只显式路径暂存本批文件；禁止 `-A/-u/.`、stash、reset、push（须主人单独授权）、不带 pathspec 的 commit；保留并发会话 WIP；批末本批改动全部提交。
+- 测试：每批提交前跑 `node tests/run-all.js`（当前约 402 个 `.test.js`，基线以执行时刻如实报告）；新用例随批提交；不得引入新的全量失败。
+- 边界：严格按 Files/范围施工；不提前做后续 Batch；不做计划外重构；不加 emoji；注释与用户可见文案中文。
+- 防御性：异步回调保留既有代次守卫；新增 IPC 一律 `{ok:true,data}` / `{ok:false,error}`。
+- 合规：TorrServer GPL-3.0 文本与 SOURCE 随包；发现层只解析元数据、不内置内容导航；预设可关闭；发现层「搜索入口」红线自本计划批准起解除，其余红线不变。
+- 二进制：exe 不入库，投放 `_up_/resources/torrserver/`；运行时 SHA256 校验。
+
+## 6. 调度提示词（每批原样发送，仅替换【计划名】与 Batch 号）
+
+```
+现在你是【六期 · BT 引擎切换（TorrServer）与全链路优化】计划的执行计划调度器。
+
+你的职责仅限于：严格按照修复计划的 Batch 顺序，为每个 Batch 创建独立项目对话，发送执行提示，等待其完成。不做审查不做代码阅读。仅在上一个 batch 完成的时候，对新对话发送提示词。只有在完全阻断不再工作时，再介入，也只进行简单判断，主要工作交给新对话。提示词如下：
+
+请执行【六期 · BT 引擎切换（TorrServer）与全链路优化】计划的 Batch N。
+开始前阅读当前 AGENTS.md、详细计划中对应的 Batch、相关代码与测试，并检查 git status；保留工作区中的无关改动。严格按照该 Batch 规定的目标、范围、文件、完成标准和批次特殊要求执行，只完成当前 Batch，不提前实施后续 Batch，也不要扩大重构范围。
+优先复用现有稳定实现，补齐该 Batch 要求的测试、文档或代码。若该 Batch 明确只做测试、文档或验证，就遵守该边界，不自行增加实现。按详细计划和 AGENTS.md 的要求完成 review、验证及进度记录，并修复当前 Batch 引入的问题。
+每个 batch（每个对话）只能在最后开一次双子代理 reviewer，不再开启。每个 batch 完成后需要提交代码，保持工作树干净。完成后汇报：本 Batch 完成了什么、修改了哪些文件、验证结果，以及留给后续 Batch 的内容。
+```
+
+## 7. 风险与依赖
+
+- B1 依赖 TorrServer 官方 exe 的可获得性与 GPL 文本；若下载受限，转入投放清单与真机验证，不阻断编码（客户端可先对 mock 测）。
+- B4 发现层的外部索引器可用性不稳定：需内置超时/失败降级，且预设不含侵权内容导航。
+- B6/B7 涉及删除：必须等 B5 闭环验证后再执行；B7「世界」页若承载非 BT 功能，先出影响清单。
+- 并发会话持续改写共享工作区：所有测试/提交口径按「共享脏工作区、如实报告」登记。
+
+## 8. 附录：GitHub 内核候选对比（2026-12-19 实测）
+
+| 方案 | 形态/语言 | 许可 | ★ / 最近更新 | 流式+seek | v2/hybrid | 嵌入成本 | 保种控制 |
+|---|---|---|---|---|---|---|---|
+| rqbit（现役，将退役） | Rust exe + HTTP API | Apache-2.0 | 2,075★ / 26-11-03 | ✅ | ❌ | 低 | 无 ratio |
+| **TorrServer（本期选用）** | Go exe + HTTP | GPL-3.0 | 3,316★ / 26-12-15 | ✅ preload/stat/m3u、内存滚动窗口、DLNA/Bonjour、tracker 列表 | 待 B1 实测（底层 anacrolix/torrent） | 低 | DisableUpload 等 |
+| libtorrent | C++ 库 | BSD 系 | 6,161★ / 26-12-19 | 需自建流层 | ✅ | 高 | 完整 |
+| anacrolix/torrent | Go 库 | MPL-2.0 | 6,155★ / 26-12-16 | 需自建流层 | ✅ | 中 | 完整 |
+| rain | Go 库+客户端 | MIT | 1,156★ / 26-12-14 | 部分 | 未核实 | 中 | 有 |
+| WebTorrent | JS 库 | MIT | 31,498★ / 26-12-19 | ✅（浏览器仅 WebRTC） | v1 为主 | 中高 | 完整 |
+
+来源：[rqbit](https://github.com/ikatson/rqbit)、[TorrServer](https://github.com/YouROK/TorrServer)、[libtorrent](https://github.com/arvidn/libtorrent)、[anacrolix/torrent](https://github.com/anacrolix/torrent)、[rain](https://github.com/cenkalti/rain)、[WebTorrent](https://github.com/webtorrent/webtorrent)、[WebTorrent Desktop](https://github.com/webtorrent/webtorrent-desktop)；仓库内既有评估 `docs/superpowers/specs/2026-10-03-sourcesite-playable-magnet-source-design.md`。
