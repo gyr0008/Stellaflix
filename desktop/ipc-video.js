@@ -653,12 +653,6 @@ function initIpc(options) {
     try { const r = await mpvCtrl.stopAndClean(id); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
-  // mpv 资产自检：渲染层据此给出「缺哪个文件、放哪」的引导（在线 mpv 内核可切换前置）
-  handle('stellaflix-video:mpv-asset-info', async () => {
-    try { return { ok: true, data: mpvCtrl.resolveMpvAssets() }; }
-    catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
-  });
-
   handle('stellaflix-video:mpv-list', async () => {
     return { ok: true, data: mpvCtrl.listPlayers() };
   });
