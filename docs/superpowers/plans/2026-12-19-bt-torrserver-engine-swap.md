@@ -105,7 +105,7 @@
 | Batch | 状态 | 对话/提交 | 备注 |
 |---|---|---|---|
 | B0 | 已完成（纯文档批，无代码改动；含评审返修） | 设计提交 `0213e0e`；§3 定稿与本行更新 `228d4ea` | 迁移设计 spec 落位；§3 按设计定稿（缓存 LRU 权威移交 TorrServer、新增生命周期/v2 判据两条）；测试基线核对＝顶层 `tests/*.test.js` 402 个（run-all 非递归），与「约 402」一致；未跑全量（无代码改动） |
-| B1 | 已完成（代码+测试+真实二进制 spike） | 提交 `1747354`；本行更新见单独提交 | sidecar 客户端/托管/分发校验落位，与 rqbit 并存不接路由；spike：官方 MatriX.152 分段下载并本地复算 SHA256=aaedd084…3d74，实测 `/echo`、BasicAuth(accs.db)、`/settings` 整体替换语义、add→元数据→`/stream` 显式/suffix Range(均 206)、drop/wipe/`/shutdown`；关键结论：单文件 index=1 起、suffix range 可用、设置写为整体替换（客户端改读-合并-写）；新增 26 例 vm 单测，suffix-range 守卫对 torrserver-client 豁免；全量 405/405；托管层真机语义待 B8 复核 |
+| B1 | 已完成（代码+测试+真实二进制 spike） | 主提交 `1747354`；返修 `5c8b695`（签名核实 NotSigned）、`bb8f330`（dataDir 绝对路径）；计划行更新 `f345467` 及本行 | sidecar 客户端/托管/分发校验落位，与 rqbit 并存不接路由；spike：官方 MatriX.152 分段下载并本地复算 SHA256=aaedd084…3d74，实测 `/echo`、BasicAuth(accs.db)、`/settings` 整体替换语义、add→元数据→`/stream` 显式/suffix Range(均 206)、drop/wipe/`/shutdown`；另经真实二进制跑通 createTorrserverKernel 端到端（start 4.7s/health/settings/add/stop）。关键结论：单文件 index=1 起、suffix range 可用、设置写为整体替换（客户端改读-合并-写）；新增 26 例 vm 单测，suffix-range 守卫对 torrserver-client 豁免；全量 405/405；托管层长时/真机弱网语义待 B8 复核 |
 | B2 | 未开始 | | |
 | B3 | 未开始 | | |
 | B4 | 未开始 | | |
