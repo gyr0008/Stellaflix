@@ -13,7 +13,8 @@
  * 投放错误构建。真正的供应链锚点是发版流程只取官方 release + 记录校验值。
  *
  * 固定错误码：
- *   TORRSERVER_NOT_FOUND / TORRSERVER_CHECKSUM_MISMATCH / TORRSERVER_UNREADABLE。
+ *   TORRSERVER_NOT_FOUND / TORRSERVER_SIZE_MISMATCH / TORRSERVER_CHECKSUM_MISMATCH /
+ *   TORRSERVER_UNREADABLE。
  * 本模块不写日志、不含凭据。
  */
 
@@ -25,6 +26,7 @@ const MANIFEST_FILE = path.join(__dirname, 'torrserver-dist.json');
 
 const CODES = Object.freeze({
   NOT_FOUND: 'TORRSERVER_NOT_FOUND',
+  SIZE_MISMATCH: 'TORRSERVER_SIZE_MISMATCH',
   CHECKSUM_MISMATCH: 'TORRSERVER_CHECKSUM_MISMATCH',
   UNREADABLE: 'TORRSERVER_UNREADABLE',
 });
@@ -74,6 +76,15 @@ function verifyTorrserverCandidate(exePath, manifest, io) {
     buf = sink.readFileSync(exePath);
   } catch (e) {
     return { ok: false, code: CODES.UNREADABLE, message: String((e && e.message) || e) };
+  }
+  // 体积先比对：与清单不符直接失败关闭，避免「截断后恰好哈希不同」之外的重打包误判。
+  if (typeof manifest.sizeBytes === 'number' && buf.length !== manifest.sizeBytes) {
+    return {
+      ok: false,
+      code: CODES.SIZE_MISMATCH,
+      expectedSize: manifest.sizeBytes,
+      actualSize: buf.length,
+    };
   }
   const actual = sha256Hex(buf, sink);
   const expected = manifest.sha256.toLowerCase();

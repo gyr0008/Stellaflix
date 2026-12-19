@@ -37,8 +37,8 @@
 - 内核抽象：沿用 `desktop/stream-kernel/` 作为唯一内核域；TorrServer 作为新 provider 落地，route 层按 `defaultKernel` 决策；**qBt 兜底通道永不删除**；rqbit 退役时点严格为 B6。
 - 缓存/存储：**LRU 权威归 TorrServer**（`CacheSize` 默认 64MB、`TorrentsSavePath` 指向 appData、`RemoveCacheOnDrop` 语义待实测）；内核侧任务主键＝`link+index`，本仓 `stream-store` 降级为以 `btih/taskId` 为索引键的索引/在用锁/元数据账本（两键并存不冲突），不再以磁盘目录实量作 LRU 判据，`stats().totalBytes` 标注为元数据口径。
 - 保种/上传：上传默认关闭（`DisableUpload=true`）——此口径**取代**旧 spec `2026-10-03-sourcesite-playable-magnet-source-design.md` D10「默认允许上传」；若后续开放上传，须补设置开关 + 首次启用告知。可选「播后保种至比率」留待后续批登记；内存滚动窗口（`UseDisk=false`）在设置中暴露。
-- 生命周期与安全：spawn 参数全部数组不经 shell；HTTP API 仅绑 `127.0.0.1`；随机 BasicAuth 口令仅存内存/env、不落日志/不回传渲染层；看门狗与 Job Object 托管语义复用 rqbit 既有实现。**回环绑定是硬需求**：B1 第 0 个任务必须真机实测绑定参数，不可限定回环则走「强口令 + 关 UPnP/DLNA/Bonjour + 首次告知」最低门槛，仍不满足则不随包分发。
-- v2/hybrid：不再一刀切回落 qBt。B1 用已知 `urn:btmh` 种子实测 add→get→stream 三关（metadata/首片/seek），全过则 route 放行 kernel，任一失败保持 `V2_UNSUPPORTED → qBt` 并登记判据结论。
+- 生命周期与安全：spawn 参数全部数组不经 shell；HTTP API 仅绑 `127.0.0.1`；随机 BasicAuth 口令不落日志/不回传渲染层（rqbit 仅存内存/env）；看门狗与 Job Object 托管语义复用 rqbit 既有实现。**TorrServer 凭据例外（B1 登记，事实非偏好）**：官方 `--httpauth` 要求账户写入 `<dataDir>/accs.db`（明文 JSON），该文件位于 dataDir、stop 不清理（持久），Windows 无 0600 权限保证；处置候选＝dataDir 收敛 appData / 退出清理 / ACL / 首启告知，标注为 **B8 决定项**。**回环绑定是硬需求**：B1 第 0 个任务必须真机实测绑定参数，不可限定回环则走「强口令 + 关 UPnP/DLNA/Bonjour + 首次告知」最低门槛，仍不满足则不随包分发。
+- v2/hybrid：不再一刀切回落 qBt。**B1 spike 未取 urn:btmh 样本，实测移交 B2**：由 B2 用已知 `urn:btmh` 种子实测 add→get→stream 三关（metadata/首片/seek），全过则 route 放行 kernel，任一失败保持 `V2_UNSUPPORTED → qBt` 并登记判据结论。
 - 发现层合规：只解析 Torznab 元数据（标题/大小/做种数/magnet），**不爬取、不展示影视正文导航**；内置预设可被用户一键禁用/删除。
 
 ## 4. Batch 任务清单（每批一个独立对话；批次顺序严格递增）
@@ -60,9 +60,9 @@
 
 ### B2 路由与设置切换到新内核
 
-- 目标：`route.js` 扩展为按 `defaultKernel`（torrserver/rqbit/qbt）与 mode 决策，默认 `defaultKernel='torrserver'`、`mode='on'`；v2/hybrid 交由 TorrServer（B1 实测不支持则回落 qBt 并登记）；设置页（现有 `stream-kernel-settings.js`）增内核选择、端口/缓存/上传开关与监听说明。
+- 目标：`route.js` 扩展为按 `defaultKernel`（torrserver/rqbit/qbt）与 mode 决策，默认 `defaultKernel='torrserver'`、`mode='on'`；v2/hybrid 实测由本批完成（B1 未做，见特殊要求），不支持则回落 qBt 并登记；设置页（现有 `stream-kernel-settings.js`）增内核选择、端口/缓存/上传开关与监听说明。
 - 完成标准：纯函数测试矩阵（kernel × mode × v2 × 单/多文件）；设置读写与默认值测试；非法值兜底；全量通过。
-- 特殊要求：非法 mode/kernel 兜底到安全值并注释理由；设置迁移不破坏既有用户覆盖层文件。
+- 特殊要求：非法 mode/kernel 兜底到安全值并注释理由；设置迁移不破坏既有用户覆盖层文件。**实测 urn:btmh add→get→stream 三关（B1 spike 未做，移交本批）并据结果决定 route 放行 / 保持 qBt 兜底**，判据结论登记进 §4.1 与计划文档。
 
 ### B3 起播链路与播放闭环（TorrServer 版）
 
@@ -105,7 +105,7 @@
 | Batch | 状态 | 对话/提交 | 备注 |
 |---|---|---|---|
 | B0 | 已完成（纯文档批，无代码改动；含评审返修） | 设计提交 `0213e0e`；§3 定稿与本行更新 `228d4ea` | 迁移设计 spec 落位；§3 按设计定稿（缓存 LRU 权威移交 TorrServer、新增生命周期/v2 判据两条）；测试基线核对＝顶层 `tests/*.test.js` 402 个（run-all 非递归），与「约 402」一致；未跑全量（无代码改动） |
-| B1 | 已完成（代码+测试+真实二进制 spike） | 主提交 `1747354`；返修 `5c8b695`（签名核实 NotSigned）、`bb8f330`（dataDir 绝对路径）；计划行更新 `f345467` 及本行 | sidecar 客户端/托管/分发校验落位，与 rqbit 并存不接路由；spike：官方 MatriX.152 分段下载并本地复算 SHA256=aaedd084…3d74，实测 `/echo`、BasicAuth(accs.db)、`/settings` 整体替换语义、add→元数据→`/stream` 显式/suffix Range(均 206)、drop/wipe/`/shutdown`；另经真实二进制跑通 createTorrserverKernel 端到端（start 4.7s/health/settings/add/stop）。关键结论：单文件 index=1 起、suffix range 可用、设置写为整体替换（客户端改读-合并-写）；新增 26 例 vm 单测，suffix-range 守卫对 torrserver-client 豁免；全量 405/405；托管层长时/真机弱网语义待 B8 复核 |
+| B1 | 已完成（代码+测试+真实二进制 spike） | 主提交 `1747354`；返修 `5c8b695`（签名核实 NotSigned）、`bb8f330`（dataDir 绝对路径）；计划行更新 `f345467` 及本行 | sidecar 客户端/托管/分发校验落位，与 rqbit 并存不接路由；spike：官方 MatriX.152 分段下载并本地复算 SHA256=aaedd084…3d74，实测 `/echo`、BasicAuth(accs.db)、`/settings` 整体替换语义、add→元数据→`/stream` 显式/suffix Range(均 206)、drop/wipe/`/shutdown`；另经真实二进制跑通 createTorrserverKernel 端到端（start 4.7s/health/settings/add/stop）。关键结论：单文件 index=1 起、suffix range 可用、设置写为整体替换（客户端改读-合并-写）；新增 26 例 vm 单测，suffix-range 守卫对 torrserver-client 豁免；全量 405/405；托管层长时/真机弱网语义待 B8 复核；**v2/hybrid 三关实测本批未做（无 urn:btmh 样本），已移交 B2**；源码包完整重下成功并复算 SHA256=`7dab6b86…ca86`（评审返修补记，codeload 跨时点字节复现性见 SOURCE.md）（评审返修登记） |
 | B2 | 未开始 | | |
 | B3 | 未开始 | | |
 | B4 | 未开始 | | |

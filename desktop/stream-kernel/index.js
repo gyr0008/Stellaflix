@@ -321,35 +321,45 @@ function buildLaunchArgs(opts) {
 /**
  * 取空闲端口：listen(0) 让系统分配后立即关闭。
  * 说明：未采用「20000–60000 随机盲选」，因为盲选无法避免选中已占用端口；
- * OS 分配的临时端口同样是高位随机端口，残留的极小 TOCTOU 窗口由 rqbit 绑定失败
+ * OS 分配的临时端口同样是高位随机端口，残留的极小 TOCTOU 窗口由内核绑定失败
  * → 就绪超时兜底。需要固定端口时可传 cfg.port。
+ *
+ * 错误码按调用方引擎区分：rqbit 保持 RQBIT_PORT_FAILED；TorrServer 传
+ * { portFailedCode: 'TORRSERVER_PORT_FAILED' }（评审 P2：共用函数不得误报对方前缀）。
  */
-function pickFreePort() {
+function pickFreePort(opts) {
+  const o = opts || {};
+  const failedCode = typeof o.portFailedCode === 'string' && o.portFailedCode
+    ? o.portFailedCode : 'RQBIT_PORT_FAILED';
   return new Promise((resolve, reject) => {
     let srv;
     try {
       srv = net.createServer();
     } catch (err) {
-      reject(new Error('RQBIT_PORT_FAILED'));
+      reject(new Error(failedCode));
       return;
     }
-    srv.on('error', () => reject(new Error('RQBIT_PORT_FAILED')));
+    srv.on('error', () => reject(new Error(failedCode)));
     try {
       srv.listen(0, '127.0.0.1', () => {
         const addr = srv.address();
         const port = addr && addr.port;
         srv.close(() => {
           if (port) resolve(port);
-          else reject(new Error('RQBIT_PORT_FAILED'));
+          else reject(new Error(failedCode));
         });
       });
     } catch (err) {
-      reject(new Error('RQBIT_PORT_FAILED'));
+      reject(new Error(failedCode));
     }
   });
 }
 
-/** 随机强口令（仅存内存 / 子进程 env，不落盘、不写日志）。 */
+/**
+ * 随机强口令。rqbit 侧仅存内存 / 子进程 env；TorrServer 侧因官方 --httpauth
+ * 机制必须把账户写入 <dataDir>/accs.db（见 writeAccsDb），属引擎所迫的持久化，
+ * 与「不落盘」口径的差异已在计划 §3 登记；任何一侧都不写日志。
+ */
 function randomPassword() {
   return crypto.randomBytes(20).toString('base64url');
 }
@@ -712,7 +722,9 @@ function createStreamKernel(cfg) {
 //   - TorrServer 官方 MatriX.152 通过 `--port`/`--ip`/`--path` 控制监听与数据目录，
 //     通过 `--httpauth` + `<path>/accs.db`（JSON: {user: password}）开启 BasicAuth；
 //     因此随机口令必须落一份 accs.db（源码 server/web/auth/auth.go），这与 rqbit
-//     「仅内存/env」不同，属引擎机制所迫，已在 licenses/SOURCE 与计划中登记。
+//     「仅内存/env」不同，属引擎机制所迫，已在 licenses/torrserver/SOURCE.md 与计划 §3 登记。
+//   - accs.db 位于 dataDir、以明文保存 BasicAuth 凭据、stop 不清理（持久）；
+//     Windows 无 0600 权限保证（mode 参数被忽略）。处置候选已登记为计划 B8 决定项。
 //   - HTTP API 仅绑回环（--ip 127.0.0.1）；`/stream` 存在 no-auth 直通分支，回环是硬需求。
 //   - CacheSize / DisableUpload 等运行期设置经 POST /settings 下发（B1 只做默认值
 //     预置，设置面板在 B2）。
@@ -722,6 +734,8 @@ const TORRSERVER_DEFAULTS = Object.freeze({
   authUser: 'stellaflix-stream',
   timeoutMs: 30000,
   readyTimeoutMs: 15000,
+  // /shutdown 独立超时预算：到点无论响应与否都立即走 SIGTERM，避免优雅关闭挂起拖住 stop。
+  shutdownTimeoutMs: 3000,
   watchdog: true,
   watchdogIntervalMs: 30000,
   listenIp: '127.0.0.1',
@@ -751,6 +765,8 @@ function normalizeTorrserverCfg(cfg) {
       ? Number(pick('timeoutMs')) : TORRSERVER_DEFAULTS.timeoutMs,
     readyTimeoutMs: Number.isFinite(Number(pick('readyTimeoutMs'))) && Number(pick('readyTimeoutMs')) > 0
       ? Number(pick('readyTimeoutMs')) : TORRSERVER_DEFAULTS.readyTimeoutMs,
+    shutdownTimeoutMs: Number.isFinite(Number(pick('shutdownTimeoutMs'))) && Number(pick('shutdownTimeoutMs')) > 0
+      ? Number(pick('shutdownTimeoutMs')) : TORRSERVER_DEFAULTS.shutdownTimeoutMs,
     watchdog: pick('watchdog') !== false,
     watchdogIntervalMs: Number.isFinite(Number(pick('watchdogIntervalMs'))) && Number(pick('watchdogIntervalMs')) > 0
       ? Number(pick('watchdogIntervalMs')) : TORRSERVER_DEFAULTS.watchdogIntervalMs,
@@ -790,12 +806,25 @@ function loadTorrserverDistManifest() {
   return null;
 }
 
+// officialMismatchAccepted 逃逸口：构建脚本 --accept-mismatch 时清单会带该标记。
+// 运行期诊断命中这类清单只告警一次（不刷屏），提醒当前跑的是非官方基准二进制。
+let torrserverMismatchWarned = false;
+function warnOfficialMismatchOnce(manifest, logger) {
+  if (torrserverMismatchWarned || !manifest || manifest.officialMismatchAccepted !== true) return;
+  torrserverMismatchWarned = true;
+  try {
+    logger('[torrserver] 警告：分发清单含 officialMismatchAccepted——当前二进制与官方基准不一致，'
+      + '仅供可信自用构建；请确认来源并尽快恢复官方分发包。');
+  } catch (_) { /* logger 注入方自行保证不抛 */ }
+}
+
 /** 可诊断版本：命中路径、候选列表与固定错误码（不含凭据）。 */
 function diagnoseTorrserverExecutable(cfg) {
   const ts = normalizeTorrserverCfg(cfg);
   const candidates = collectTorrserverCandidates(cfg);
   const wantIntegrity = !ts.skipIntegrityCheck && !!verifyTorrserverCandidate;
   const manifest = wantIntegrity ? loadTorrserverDistManifest() : null;
+  if (manifest) warnOfficialMismatchOnce(manifest, ts.logger);
   if (wantIntegrity && !manifest) {
     return {
       found: null,
@@ -880,7 +909,11 @@ function buildTorrserverLaunchArgs(opts) {
   return args.filter((x) => x !== undefined && x !== null && x !== '');
 }
 
-/** 写 accs.db（TorrServer --httpauth 的账户来源）。凭据仅落本机 dataDir，不进日志。 */
+/**
+ * 写 accs.db（TorrServer --httpauth 的账户来源）。凭据仅落本机 dataDir，不进日志。
+ * 注意：该文件随 stop 不清理（持久），且 Windows 下 mode 0o600 不被保证；
+ * 处置候选（dataDir 收敛 appData / 退出清理 / ACL / 首启告知）为计划 B8 决定项。
+ */
 function writeAccsDb(dataDir, user, password) {
   try { fs.mkdirSync(dataDir, { recursive: true }); }
   catch (_) { throw new Error('TORRSERVER_DATA_DIR_FAILED: ' + dataDir); }
@@ -1013,7 +1046,8 @@ function createTorrserverKernel(cfg) {
     try { fs.mkdirSync(dataDir, { recursive: true }); }
     catch (_) { throw new Error('TORRSERVER_DATA_DIR_FAILED: ' + dataDir); }
 
-    const apiPort = ts.port > 0 ? ts.port : await pickFreePort();
+    // 错误码按引擎区分：TorrServer 端口探测失败报 TORRSERVER_PORT_FAILED。
+    const apiPort = ts.port > 0 ? ts.port : await pickFreePort({ portFailedCode: 'TORRSERVER_PORT_FAILED' });
     const password = ts.authPassword || randomPassword();
     const origin = 'http://127.0.0.1:' + apiPort;
 
@@ -1105,9 +1139,19 @@ function createTorrserverKernel(cfg) {
       resetState();
       return true;
     }
-    // 优雅关闭：优先 GET /shutdown（需认证），失败/超时再 SIGTERM → taskkill /T /F。
+    // 优雅关闭：优先 GET /shutdown（需认证），但给独立超时预算——客户端默认超时
+    // （30s）太长，挂起时会拖住 stop；到点立即走 SIGTERM → taskkill /T /F。
     if (_client && typeof _client.shutdown === 'function') {
-      try { await _client.shutdown(); } catch (_) { /* 忽略，走进程信号兜底 */ }
+      let shutdownTimer = null;
+      try {
+        await Promise.race([
+          _client.shutdown(),
+          new Promise((resolve) => { shutdownTimer = setTimeout(resolve, ts.shutdownTimeoutMs); }),
+        ]);
+      } catch (_) { /* 忽略，走进程信号兜底 */ }
+      finally {
+        if (shutdownTimer) clearTimeout(shutdownTimer);
+      }
     }
     await new Promise((resolve) => {
       let done = false;

@@ -52,7 +52,10 @@ test('B1-ts-dist：verifyTorrserverCandidate 命中 / 不匹配 / 不可读 / io
     const bad = path.join(dir, 'bad.bin');
     const buf = Buffer.from('torrserver-b1-checksum-fixture');
     fs.writeFileSync(good, buf);
-    fs.writeFileSync(bad, buf.subarray(0, buf.length - 1));
+    // 等长篡改：确保命中的是哈希路径而非新增的体积比对（体积用例见下）
+    const badBuf = Buffer.from(buf);
+    badBuf[0] ^= 0xff;
+    fs.writeFileSync(bad, badBuf);
     const expected = crypto.createHash('sha256').update(buf).digest('hex');
     const manifest = { version: 'MatriX.152', sha256: expected, sizeBytes: buf.length };
 
@@ -63,6 +66,16 @@ test('B1-ts-dist：verifyTorrserverCandidate 命中 / 不匹配 / 不可读 / io
     const mismatch = tsDist.verifyTorrserverCandidate(bad, manifest);
     assert.strictEqual(mismatch.ok, false);
     assert.strictEqual(mismatch.code, 'TORRSERVER_CHECKSUM_MISMATCH');
+
+    // 评审返修：体积比对——哈希一致但清单体积不符（构造注入 io）必须失败关闭
+    const sizeBad = tsDist.verifyTorrserverCandidate('virtual:///ts.exe', manifest, {
+      readFileSync: () => Buffer.concat([buf, Buffer.from('x')]),
+      createHash: (alg) => crypto.createHash(alg),
+    });
+    assert.strictEqual(sizeBad.ok, false);
+    assert.strictEqual(sizeBad.code, 'TORRSERVER_SIZE_MISMATCH');
+    assert.strictEqual(sizeBad.expectedSize, buf.length);
+    assert.strictEqual(sizeBad.actualSize, buf.length + 1);
 
     const missing = tsDist.verifyTorrserverCandidate(path.join(dir, 'nope.bin'), manifest);
     assert.strictEqual(missing.ok, false);

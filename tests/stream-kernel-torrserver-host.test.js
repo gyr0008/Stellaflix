@@ -79,7 +79,20 @@ function loadKernel(opts) {
   };
   const netStub = {
     createServer: () => {
+      if (o.portFailMode === 'throw') throw new Error('createServer boom');
       const srv = new EventEmitter();
+      if (o.portFailMode === 'emit-error') {
+        srv.listen = (port, host, cb) => setImmediate(() => srv.emit('error', new Error('bind boom')));
+        srv.address = () => ({ port: 0 });
+        srv.close = (cb) => setImmediate(cb);
+        return srv;
+      }
+      if (o.portFailMode === 'no-port') {
+        srv.listen = (port, host, cb) => setTimeout(cb, o.portDelayMs || 0);
+        srv.address = () => ({});
+        srv.close = (cb) => setImmediate(cb);
+        return srv;
+      }
       srv.listen = (port, host, cb) => { srv._port = ++portSeq; setTimeout(cb, o.portDelayMs || 0); };
       srv.address = () => ({ port: srv._port });
       srv.close = (cb) => setImmediate(cb);
@@ -210,8 +223,12 @@ test('B1-ts-host：清单缺失按 TORRSERVER_DIST_MANIFEST_INVALID 失败关闭
 });
 
 test('B1-ts-host：SHA256 命中 / 不匹配 / 候选回退 / 跳过校验', () => {
-  const good = tmpCandidate('good', Buffer.from('official-torrserver-fixture'));
-  const bad = tmpCandidate('bad', Buffer.from('tampered'));
+  const goodBuf = Buffer.from('official-torrserver-fixture');
+  const good = tmpCandidate('good', goodBuf);
+  // 等长篡改：命中哈希不匹配路径（体积不同会优先报 SIZE_MISMATCH）
+  const badBuf = Buffer.from(goodBuf);
+  badBuf[0] ^= 0xff;
+  const bad = tmpCandidate('bad', badBuf);
   const sha = crypto.createHash('sha256').update(good.buf).digest('hex');
   const manifest = { version: 'MatriX.152', sha256: sha, sizeBytes: good.buf.length };
 
@@ -300,6 +317,10 @@ test('B1-ts-host：start 成功——数组 spawn、env 清 TS_*、accs.db、Job
     assert.strictEqual(kernel.state.ready, true);
     assert.strictEqual(typeof kernel.client.health, 'function');
     assert.strictEqual(JSON.stringify(kernel.state).includes(password), false, 'state 不得含口令');
+    // P3 负向断言：随机口令不得出现在任何日志行（accs.db 落盘属引擎机制，不在本断言范围）
+    const logText = h.logs.join('\n');
+    assert.strictEqual(logText.includes(password), false, 'logger 不得含随机口令');
+    assert.strictEqual(logText.includes(user + ':' + password), false, 'logger 不得含 user:password 组合');
   } finally {
     await kernel.stop();
   }
@@ -380,6 +401,164 @@ test('B1-ts-host：stop 优雅 SIGTERM，重复调用幂等；不退时 taskkill
   assert.strictEqual(h2.syncCalls[0][0], 'taskkill');
   assert.strictEqual(h2.syncCalls[0][1].join(','), '/PID,4321,/T,/F');
 }, 10000);
+
+// ---------------------------------------------------------------------------
+//  4. 评审返修：错误码 / dataDir / 看门狗 / shutdown 超时 / mismatch 告警
+// ---------------------------------------------------------------------------
+
+test('B1-ts-host：端口探测失败码按引擎区分（rqbit/TorrServer）', async () => {
+  for (const mode of ['throw', 'emit-error']) {
+    const h = loadKernel({ portFailMode: mode });
+    const k = h.mod.createStreamKernel({ logger: h.logger });
+    await assert.rejects(k.__internals.pickFreePort(), /^Error: RQBIT_PORT_FAILED$/);
+    await assert.rejects(
+      k.__internals.pickFreePort({ portFailedCode: 'TORRSERVER_PORT_FAILED' }),
+      /^Error: TORRSERVER_PORT_FAILED$/,
+    );
+  }
+});
+
+test('B1-ts-host：start 端口失败分别抛 RQBIT_PORT_FAILED / TORRSERVER_PORT_FAILED', async () => {
+  const { path: cand, buf } = tmpCandidate('portfail', Buffer.from('x'));
+  const sha = crypto.createHash('sha256').update(buf).digest('hex');
+  const hr = loadKernel({ portFailMode: 'throw', files: { [cand]: buf } });
+  const rk = hr.mod.createStreamKernel({
+    executable: cand,
+    dataDir: path.join(ROOT, '_scratch', 'b1-probe', 'pf-rqbit'),
+    logger: hr.logger,
+  });
+  await assert.rejects(rk.start(), /^Error: RQBIT_PORT_FAILED$/);
+
+  const ht = loadKernel({
+    portFailMode: 'throw',
+    files: { [cand]: buf },
+    readManifest: () => ({ version: 'MatriX.152', sha256: sha, sizeBytes: buf.length }),
+  });
+  const tk = ht.mod.createTorrserverKernel({
+    torrserver: { executable: cand, dataDir: path.join(ROOT, '_scratch', 'b1-probe', 'pf-ts') },
+    readyTimeoutMs: 3000,
+    watchdog: false,
+    logger: ht.logger,
+  });
+  await assert.rejects(tk.start(), /^Error: TORRSERVER_PORT_FAILED$/);
+});
+
+test('B1-ts-host：dataDir 传相对路径时内核解析为绝对路径（防 bb8f330 回退）', async () => {
+  const { path: cand, buf } = tmpCandidate('reldata', Buffer.from('official-torrserver-rel'));
+  const sha = crypto.createHash('sha256').update(buf).digest('hex');
+  const h = loadKernel({
+    files: { [cand]: buf },
+    readManifest: () => ({ version: 'MatriX.152', sha256: sha, sizeBytes: buf.length }),
+  });
+  const relDir = 'sfv-b1-rel-ts-data';
+  const kernel = h.mod.createTorrserverKernel({
+    torrserver: { executable: cand, dataDir: relDir },
+    readyTimeoutMs: 3000,
+    watchdog: false,
+    logger: h.logger,
+  });
+  try {
+    await kernel.start();
+    const expected = path.resolve(relDir);
+    const args = h.spawnCalls[0].args;
+    assert.strictEqual(args[args.indexOf('--path') + 1], expected, '--path 必须为绝对路径');
+    assert.strictEqual(h.spawnCalls[0].options.cwd, expected, 'cwd 必须为绝对路径');
+    const accsKey = Object.keys(h.written).find((k) => k.endsWith('accs.db'));
+    assert.strictEqual(accsKey, path.join(expected, 'accs.db'));
+  } finally {
+    await kernel.stop();
+  }
+});
+
+test('B1-ts-host：看门狗连续失败→重启一次→再失败→markUnavailable，不重复重启', async () => {
+  const { path: cand, buf } = tmpCandidate('watchdog', Buffer.from('official-torrserver-wd'));
+  const sha = crypto.createHash('sha256').update(buf).digest('hex');
+  let calls = 0;
+  let spawnCount = 0;
+  let postRestartReady = false;
+  const h = loadKernel({
+    files: { [cand]: buf },
+    readManifest: () => ({ version: 'MatriX.152', sha256: sha, sizeBytes: buf.length }),
+    spawnHook: () => { spawnCount += 1; },
+    fakeClient: {
+      health: async () => {
+        calls += 1;
+        if (calls === 1) return { ok: true, data: { version: 'MatriX.152' } };
+        // 重启后的就绪探测放行一次，之后再次持续失败
+        if (spawnCount >= 2 && !postRestartReady) {
+          postRestartReady = true;
+          return { ok: true, data: {} };
+        }
+        return { ok: false, error: 'down' };
+      },
+      settingsGet: async () => ({ ok: true, data: {} }),
+      settingsSet: async () => ({ ok: true, data: {} }),
+      shutdown: async () => ({ ok: true, data: {} }),
+    },
+  });
+  const kernel = h.mod.createTorrserverKernel({
+    torrserver: { executable: cand, dataDir: path.join(ROOT, '_scratch', 'b1-probe', 'wd-ts') },
+    readyTimeoutMs: 3000,
+    watchdog: true,
+    watchdogIntervalMs: 20,
+    logger: h.logger,
+  });
+  try {
+    await kernel.start();
+    assert.strictEqual(kernel.state.available, true);
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline && kernel.state.available) await sleep(20);
+    assert.strictEqual(kernel.state.available, false, '再次失败应标记不可用');
+    assert.strictEqual(kernel.state.lastError, 'HEALTH_FAILED');
+    assert.strictEqual(h.spawnCalls.length, 2, '只应重启一次（初始 + 1 次重启），不得重复重启');
+  } finally {
+    await kernel.stop();
+  }
+}, 12000);
+
+test('B1-ts-host：/shutdown 挂起时按独立预算超时并快速 SIGTERM', async () => {
+  const { path: cand, buf } = tmpCandidate('slowshutdown', Buffer.from('x'));
+  const sha = crypto.createHash('sha256').update(buf).digest('hex');
+  const h = loadKernel({
+    files: { [cand]: buf },
+    readManifest: () => ({ version: 'MatriX.152', sha256: sha, sizeBytes: buf.length }),
+    fakeClient: {
+      health: async () => ({ ok: true, data: { version: 'MatriX.152' } }),
+      settingsGet: async () => ({ ok: true, data: {} }),
+      settingsSet: async () => ({ ok: true, data: {} }),
+      shutdown: () => new Promise(() => {}), // 永不响应
+    },
+  });
+  const kernel = h.mod.createTorrserverKernel({
+    torrserver: { executable: cand, dataDir: path.join(ROOT, '_scratch', 'b1-probe', 'ss-ts') },
+    readyTimeoutMs: 3000,
+    watchdog: false,
+    shutdownTimeoutMs: 150,
+    logger: h.logger,
+  });
+  await kernel.start();
+  const t0 = Date.now();
+  await kernel.stop();
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 1500, 'stop 不应被挂起的 /shutdown 拖住，实际 ' + elapsed + 'ms');
+  assert.ok(h.procs[0].signals.includes('SIGTERM'), '超时后应立即 SIGTERM');
+});
+
+test('B1-ts-host：officialMismatchAccepted 清单运行期只告警一次', () => {
+  const { path: cand, buf } = tmpCandidate('mismatch', Buffer.from('x'));
+  const sha = crypto.createHash('sha256').update(buf).digest('hex');
+  const manifest = {
+    version: 'MatriX.152', sha256: sha, sizeBytes: buf.length, officialMismatchAccepted: true,
+  };
+  const h = loadKernel({ files: { [cand]: buf }, readManifest: () => manifest });
+  const cfg = { torrserver: { executable: cand }, logger: h.logger };
+  const d1 = h.mod.diagnoseTorrserverExecutable(cfg);
+  const d2 = h.mod.diagnoseTorrserverExecutable(cfg);
+  assert.strictEqual(d1.error, null);
+  assert.strictEqual(d2.error, null);
+  const warns = h.logs.filter((l) => l.indexOf('officialMismatchAccepted') >= 0);
+  assert.strictEqual(warns.length, 1, '逃逸口告警应一次性：' + h.logs.join(' | '));
+});
 
 test('B1-ts-host：Job Object 桩缺 assign 时 start 不被 TypeError 拖垮', async () => {
   const { path: cand, buf } = tmpCandidate('job', Buffer.from('x'));
