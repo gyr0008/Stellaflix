@@ -1,7 +1,7 @@
 # 视频功能深度改革 · 六期：BT 引擎切换（TorrServer）与全链路优化计划
 
 - 日期：2026-12-19
-- 状态：**待主人批准后开工**（Batch 清单已按长城调度提示词格式编排）
+- 状态：**已获主人批准，B0 完成（含返修），B1 派发中**（Batch 清单按长城调度提示词格式编排）
 - 调度模式：长城式——调度器逐批开独立对话；每批发提示词后等待完成；每批仅在最后一次开双子代理 reviewer；批末显式路径提交，保持工作树干净（仅指本批无遗留未提交改动，他人 WIP 必须保留）；不做跨批提前施工。
 - 上游：五期 `2026-12-13-video-reform-phase5-release-readiness.md`；本文件取代草案 `2026-12-19-video-bt-first-optimization.md`（同日同名草稿，作废）。
 
@@ -35,7 +35,7 @@
 - 二进制**不入库**：TorrServer exe 投放 `_up_/resources/torrserver/`，经 `extraResources` 进包；新增 `scripts/build-torrserver-dist.js` 生成 `desktop/stream-kernel/torrserver-dist.json`（SHA256 基准），运行时校验，对齐现有 rqbit/media 口径；固定错误码 `TORRSERVER_NOT_FOUND` 等独立于 rqbit。
 - GPL-3.0 合规：`licenses/torrserver/` 随包（GPL-3.0 全文 + SOURCE 说明）；NOTICE.md 增补条目（B8 落）；项目开源定位一致。
 - 内核抽象：沿用 `desktop/stream-kernel/` 作为唯一内核域；TorrServer 作为新 provider 落地，route 层按 `defaultKernel` 决策；**qBt 兜底通道永不删除**；rqbit 退役时点严格为 B6。
-- 缓存/存储：**LRU 权威归 TorrServer**（`CacheSize` 默认 64MB、`TorrentsSavePath` 指向 appData、`RemoveCacheOnDrop` 语义待实测）；本仓 `stream-store` 降级为 btih 索引/在用锁/元数据账本，不再以磁盘目录实量作 LRU 判据，`stats().totalBytes` 标注为元数据口径。
+- 缓存/存储：**LRU 权威归 TorrServer**（`CacheSize` 默认 64MB、`TorrentsSavePath` 指向 appData、`RemoveCacheOnDrop` 语义待实测）；内核侧任务主键＝`link+index`，本仓 `stream-store` 降级为以 `btih/taskId` 为索引键的索引/在用锁/元数据账本（两键并存不冲突），不再以磁盘目录实量作 LRU 判据，`stats().totalBytes` 标注为元数据口径。
 - 保种/上传：上传默认关闭（`DisableUpload=true`）——此口径**取代**旧 spec `2026-10-03-sourcesite-playable-magnet-source-design.md` D10「默认允许上传」；若后续开放上传，须补设置开关 + 首次启用告知。可选「播后保种至比率」留待后续批登记；内存滚动窗口（`UseDisk=false`）在设置中暴露。
 - 生命周期与安全：spawn 参数全部数组不经 shell；HTTP API 仅绑 `127.0.0.1`；随机 BasicAuth 口令仅存内存/env、不落日志/不回传渲染层；看门狗与 Job Object 托管语义复用 rqbit 既有实现。**回环绑定是硬需求**：B1 第 0 个任务必须真机实测绑定参数，不可限定回环则走「强口令 + 关 UPnP/DLNA/Bonjour + 首次告知」最低门槛，仍不满足则不随包分发。
 - v2/hybrid：不再一刀切回落 qBt。B1 用已知 `urn:btmh` 种子实测 add→get→stream 三关（metadata/首片/seek），全过则 route 放行 kernel，任一失败保持 `V2_UNSUPPORTED → qBt` 并登记判据结论。
@@ -56,7 +56,7 @@
 
 - 目标：新增 `desktop/stream-kernel/torrserver-client.js`（HTTP 客户端：add/streamUrl/info/list/stats/remove/settings/认证头/日志脱敏）、`torrserver-dist.json` + `scripts/build-torrserver-dist.js`；在 `index.js` 增 TorrServer 托管入口（spawn/探活/随机端口/BasicAuth/Job Object/看门狗），与 rqbit 并存但**不接路由**。
 - 完成标准：vm 沙盒单测覆盖客户端各方法与错误码；托管层用例或明确「待真机」标注；二进制校验脚本可复跑；全量 `node tests/run-all.js` 通过。
-- 特殊要求：进程参数全部数组不经 shell；凭据/URL 不落日志；exe 不存在时固定错误码 `TORRSERVER_NOT_FOUND`。
+- 特殊要求：进程参数全部数组不经 shell；凭据/URL 不落日志；exe 不存在时固定错误码 `TORRSERVER_NOT_FOUND`；建立 GPL 锚点——`licenses/torrserver/SOURCE.md` 钉住官方 release 版本/tag/commit 与源码包 SHA256（参照 `licenses/media/SOURCE.md` 格式）。
 
 ### B2 路由与设置切换到新内核
 
@@ -104,7 +104,7 @@
 
 | Batch | 状态 | 对话/提交 | 备注 |
 |---|---|---|---|
-| B0 | 已完成（纯文档批，无代码改动） | 设计提交 `0213e0e`；本文件 §3 定稿与本行更新见后续提交 | 迁移设计 spec 落位；§3 按设计定稿（缓存 LRU 权威移交 TorrServer、新增生命周期/v2 判据两条）；测试基线核对＝顶层 `tests/*.test.js` 402 个（run-all 非递归），与「约 402」一致；未跑全量（无代码改动） |
+| B0 | 已完成（纯文档批，无代码改动；含评审返修） | 设计提交 `0213e0e`；§3 定稿与本行更新 `228d4ea` | 迁移设计 spec 落位；§3 按设计定稿（缓存 LRU 权威移交 TorrServer、新增生命周期/v2 判据两条）；测试基线核对＝顶层 `tests/*.test.js` 402 个（run-all 非递归），与「约 402」一致；未跑全量（无代码改动） |
 | B1 | 未开始 | | |
 | B2 | 未开始 | | |
 | B3 | 未开始 | | |
@@ -120,7 +120,7 @@
 - 测试：每批提交前跑 `node tests/run-all.js`（当前约 402 个 `.test.js`，基线以执行时刻如实报告）；新用例随批提交；不得引入新的全量失败。
 - 边界：严格按 Files/范围施工；不提前做后续 Batch；不做计划外重构；不加 emoji；注释与用户可见文案中文。
 - 防御性：异步回调保留既有代次守卫；新增 IPC 一律 `{ok:true,data}` / `{ok:false,error}`。
-- 合规：TorrServer GPL-3.0 文本与 SOURCE 随包；发现层只解析元数据、不内置内容导航；预设可关闭；发现层「搜索入口」红线自本计划批准起解除，其余红线不变。
+- 合规：TorrServer GPL-3.0 文本与 SOURCE 随包；发现层只解析元数据、不内置内容站导航/分类浏览入口；**红线豁免范围仅限「搜索入口」**——允许内置若干 Torznab 预设且用户可一键关闭/删除，其余红线（尤其内容站导航/分类浏览入口）不变。
 - 二进制：exe 不入库，投放 `_up_/resources/torrserver/`；运行时 SHA256 校验。
 
 ## 6. 调度提示词（每批原样发送，仅替换【计划名】与 Batch 号）

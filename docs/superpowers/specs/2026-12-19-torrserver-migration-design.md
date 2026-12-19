@@ -3,7 +3,7 @@
 - 日期：2026-12-19
 - 批次：Batch B0（纯文档批，无代码改动）
 - 上游计划：`docs/superpowers/plans/2026-12-19-bt-torrserver-engine-swap.md`
-- 取证基线：仓库当前 `main`（工作区含大量并发会话 WIP，本文件只引用不改）；行号均以本次读取为准
+- 取证基线：B0 执行时的工作区快照（当时 `HEAD=6a83b51` + 并发会话 WIP，本文件只引用不改）；**行号以 B0 执行时的工作区快照为准**，commit 基线复核以 `git show <sha>:<path>` 为准
 - 结论口径：所有条目标注出处；无法核实的一律写「待实测」，不臆造
 
 ---
@@ -14,7 +14,7 @@
 2. **最大语义落差不在进程层，而在「缓存/存储模型」与「发现层缺失」**：现有 LRU 以 `<cacheDir>/stream/<btih>/` 磁盘目录为权威（`stream-store.js:109-110,362-398`），而 TorrServer 自带 `CacheSize/TorrentsSavePath/ReaderReadAHead/RemoveCacheOnDrop` 语义（旧 spec §1.4，`docs/superpowers/specs/2026-10-03-sourcesite-playable-magnet-source-design.md:50`）。必须明确定稿 LRU 归属，否则会出现「双重计数 / 重复占盘 / 索引与磁盘不一致」。
 3. **发现层是硬阻断**：现状无任何 Torznab/Jackett 聚合能力，候选面板只有 CMS/Kazumi 两类单元（`detail-source.js:611-622`），磁力只能靠片源偶然返回或手粘。B5 闭环前必须先落 B4。
 4. **qBt 兜底、rqbit 回退两条保命通道在 B5 之前都不得破坏**：rqbit 退役时点严格为 B6。
-5. **上传默认关闭（`DisableUpload=true`）与旧 spec D10「默认允许上传」相反**，以新计划 §3 为准（见 §6.3 冲突登记）。
+5. **上传默认关闭（`DisableUpload=true`）与旧 spec D10「默认允许上传」相反**，以新计划 §3 为准（冲突登记见 §4.3）。
 6. **测试基线核对**：`tests/run-all.js` 非递归扫描 `tests/*.test.js`（`tests/run-all.js:16-17`），当前顶层实际 **402** 个，与计划 §5「约 402」一致；另 `tests/_archive/` 下 3 个历史文件不参与。本批无代码改动，未跑全量。
 
 ---
@@ -51,7 +51,7 @@
 |---|---|---|---|---|
 | F1 | 新增 Torznab/Jackett 聚合：索引器配置读写（appData）、client、XML/JSON 归一、去重键（btih）、排序（清晰度 rank + 做种数 + 体积） | 外部索引器可用性不稳、超时/限流；合规（只解析元数据） | **是** | 新增 `public/video/torznab/**`；接入 `detail-source.js:611-622`（增 `kind:'torznab'` 单元）、`detail-source.js:435-461 queryOneUnit` |
 | F2 | 候选条目新增「体积 / 做种数」字段并在面板展示 | 字段缺失需显示 `--`，禁止臆造 | 否（可降级） | `source-picker.js:32,153-156`（现仅 `c.quality`）；消费端 `huilian-queue.js:123-132 formatHealth` 已支持 `seeders/dlRateMbps` |
-| F3 | 「搜索入口」红线解除后的边界：只做种子元数据检索，不做内容导航 | 越界成内容站导航 | 否（合规约束） | 计划 §5；旧 spec §8.1（零内置规则） |
+| F3 | 「搜索入口」红线解除后的边界：只做种子元数据检索，不做内容导航 | 越界成内容站导航 | 否（合规约束） | 红线出处＝三四五期计划「不新增导航/搜索入口」（如 `docs/superpowers/plans/2026-12-13-video-reform-phase5-release-readiness.md:32`）＋ `desktop/stream-kernel/index.js:21-22` 合规边界注释；旧 spec §8.1 只是「零内置规则」（站点/tracker），非本红线出处 |
 
 ### 2.2 内核
 
@@ -91,7 +91,7 @@
 |---|---|---|---|---|
 | L1 | CMS10 降级：保留代码、默认隐藏、设置可开 | 注册表投影/搜索链联动失效 | 否 | `sources-core.js:12-16,57-110`；`sources.js`；`fx-sources.js:27,195-216,251-283` |
 | L2 | Kazumi 同 L1；**红线禁改仍生效** | 误改触发红线 | 否 | `public/video/kazumi/**`（index/rule-engine/rule-schema/http-client/url-utils/xpath-engine/rules-repo-client）；`kazumi-bridge*.js` |
-| L3 | 删「汇联」分页（B7） | `play-orchestrator` 依赖 `SFV.huilianPage` 常驻（`huilian-page.js:535-537` 注释），须先改交接 | **是**（B7 前置） | `nav.js:21`；`router.js:29-32`；`huilian-page.js`；`index.html:2163,2196` |
+| L3 | 删「汇联」分页（B7） | `play-orchestrator` 依赖 `SFV.huilianPage` 常驻（`huilian-page.js:535-537` 注释），须先改交接 | **是**（B7 前置） | `nav.js:21`；`router.js`（通用 `register()`，无汇联专属行）；`huilian-page.js`；`index.html:2292-2294`（SFV_SCRIPTS 内 huilian 三件套注册） |
 | L4 | 删「世界」分页（B7），须先出影响清单 | 该页承载非 BT 功能：一起看房间信令（`server.js:2909-2915`）、地图瓦片代理（`:2919-2942`） | **是**（B7 前置） | `page-world.js`；`world-*.js`（`index.html:2217-2233`）；`server.js` world-room-api/tile |
 | L5 | 导航/路由一致性检查（只保留首页等） | 死链 | 否 | `nav.js:19-21`；`router.js` |
 | L6 | qBt 兜底通道永不删除 | 误删断保命链 | 否 | `desktop/download-manager.js:26,100-133,295-344` |
@@ -107,12 +107,12 @@
 
 | TorrServer 调用 | 现有对应 | 渲染层字段 | 结论 |
 |---|---|---|---|
-| `GET /stream?link=<magnet\|hash>&index=<n>&play` | `stream.url` → `redactedStreamUrl(taskId, idx)`（`ipc-video.js:909-911`） | `huilian-player-bar` `src.url` | **需改造**：主键由 `taskId` 改为 `link+index`；返回 `application/octet-stream` 一致（旧 spec §1.4:47） |
+| `GET /stream?link=<magnet\|hash>&index=<n>&play` | `stream.url` → `redactedStreamUrl(taskId, idx)`（`ipc-video.js:909-911`） | `huilian-player-bar` `src.url` | **需改造**：内核侧主键＝`link+index`；本仓 store 索引键仍为 `btih/taskId`（并存不冲突）；返回 `application/octet-stream` 一致（旧 spec §1.4:47） |
 | `GET /stream?...&preload` | `client.prefetch(id,{fileIndex})` / `prewarmStream`（`ipc-video.js:264-275`） | — | **需改造**：preload 精确语义与是否替代 prefetch 待实测 |
 | `GET /stream?...&fromlast` | 无 | — | **需新增**：续播位置来源待实测（引擎内记 / 外部传入） |
 | `GET /stream?...&stat` | `client.stats(id)` 部分字段 | — | **需新增/待实测**：返回结构未取证 |
 | `GET /stream?...&m3u` | 无 | — | **需降级**：本期不用，登记备查 |
-| `POST /torrents {action:'add', link}` | `client.addMagnet(magnet)` + `waitForStreamMetadata`（`ipc-video.js:278-299`） | add 返回 `{btih,taskId,name,cached,fileIndex,fileCount}` | **需改造**：任务标识改 `hash/link`；元数据等待改用 `action:'get'`/`list` |
+| `POST /torrents {action:'add', link}` | `client.addMagnet(magnet)` + `waitForStreamMetadata`（`ipc-video.js:278-299`） | add 返回 `{btih,taskId,name,cached,fileIndex,fileCount}` | **需改造**：内核侧任务标识改 `hash/link`（本仓 store 索引键仍 `btih/taskId`）；元数据等待改用 `action:'get'`/`list` |
 | `POST /torrents {action:'get', hash}` | `client.info(id)`（`rqbit-client.js:193-198`） | `files[]/index` | **需改造**：文件列表字段名待实测 |
 | `POST /torrents {action:'set', hash, ...}` | `updateOnlyFiles`（`rqbit-client.js:237-248`） | `selected` | **需实测**：选择性下载参数名与语义 |
 | `POST /torrents {action:'rem', hash}` | `client.remove(id,{deleteFiles:false})`（`rqbit-client.js:271-278`） | — | **需改造**：TorrServer 无 `deleteFiles` 二分，是否经 `RemoveCacheOnDrop`/单独端点待实测 |
@@ -144,10 +144,10 @@
 
 理由：TorrServer 自带 `CacheSize`（默认 64MB）、`ReaderReadAHead`、`TorrentsSavePath`、`RemoveCacheOnDrop`、`PreloadCache`（旧 spec §1.4:50）。现有 `stream-store` 的 LRU 以「`<cacheDir>/stream/<btih>/` 目录实量」为判据（`stream-store.js:109-110,362-398`），这套模型与 TorrServer 的缓存/落盘布局不同；强行沿用会造成双重计数或把引擎缓存当成本仓目录误删。定稿如下：
 
-- 本仓 store 保留：`btih` 索引、`taskId/hash` 关联、`selected`、在用锁、`lastPlayedAt`、跨内核去重认领（B2 起改为同时支持 `torrserver`/`rqbit` provider 标记）。
+- 本仓 store 保留：索引键 `btih/taskId`（与内核侧 `link+index` 主键并存不冲突）、`selected`、在用锁、`lastPlayedAt`、跨内核去重认领（B2 起改为同时支持 `torrserver`/`rqbit` provider 标记）。
 - 本仓 store 不再作为磁盘 LRU 权威：`sizeBytes` 取任务元数据声明的纳入下载体积（复用 `ipc-video.js:250-256 streamTotalBytes`），`stats().totalBytes` 标注为「元数据口径，非磁盘实量」，避免误导设置页。
 - TorrServer 侧：`CacheSize` 默认 64MB（可在设置面板上调），`TorrentsSavePath` 指向 appData 固定目录；`UseDisk=false`（内存滚动窗口）与 `CacheSize` 均在设置中暴露（计划 §3）。`RemoveCacheOnDrop` 语义**待实测**。
-- 该定稿与计划 §3 第 4 条「默认沿用磁盘 LRU 思路对接 TorrServer 缓存目录」表述不同，已按本节更新计划 §3 并注明（见 §6.3）。
+- 该定稿与计划 §3 第 4 条「默认沿用磁盘 LRU 思路对接 TorrServer 缓存目录」表述不同，已按本节（§4.2）更新计划 §3 并注明（计划 §3 已同步改写）。
 
 ### 4.3 上传默认关闭 / qBt 兜底 / 退役时点 / v2
 
@@ -164,7 +164,7 @@
 ## 5. 打包与合规
 
 - **体积与投放**：`TorrServer-windows-amd64.exe` ≈ **60.6 MB**（gst 变体 94.2 MB，旧 spec §1.4:52）→ `_up_/resources/torrserver/`。`*.exe` 已被 `.gitignore:15` 全局忽略，**二进制不入库**口径天然成立；入库的只有校验清单与许可文本。
-- **extraResources**：`package.json:27-48` 现仅 rqbit 两条（`_up_/resources/rqbit` → `resources/rqbit`；`licenses/rqbit` → `resources/licenses/rqbit`）。B8 需新增两条 torrserver 对应项。注意旧 spec §6:156 的历史教训（白名单漏新根文件导致产物缺件）——`build.files`（`package.json:53-83`）不含 `_up_`，extraResources 独立于 files，但 B8 仍须核对 after-pack 与安装态解析。
+- **extraResources**：`package.json:27-48` 现共 **4 条**＝rqbit 两条（`_up_/resources/rqbit` → `resources/rqbit`；`licenses/rqbit` → `resources/licenses/rqbit`）＋ media 两条（`_up_/media` → `resources/media`；`licenses/media` → `resources/licenses/media`）（可核验：`git show 6a83b51:package.json`）。B8 需新增两条 torrserver 对应项。注意旧 spec §6:156 的历史教训（白名单漏新根文件导致产物缺件）——`build.files`（`package.json:53-83`）不含 `_up_`，extraResources 独立于 files，但 B8 仍须核对 after-pack 与安装态解析。
 - **校验脚本**：`scripts/build-torrserver-dist.js` 对齐 `scripts/build-rqbit-dist.js`（独立官方基准防循环锚点、`--accept-mismatch` 显式放行留审计标记、`verifiedAt` 按天生成），输出 `desktop/stream-kernel/torrserver-dist.json`；运行时校验复用 `dist-manifest.js` 的 io 注入思路，错误码独立为 `TORRSERVER_NOT_FOUND` / `TORRSERVER_CHECKSUM_MISMATCH` / `TORRSERVER_UNREADABLE` / `TORRSERVER_DIST_MANIFEST_INVALID`。
 - **GPL-3.0 合规**：`licenses/torrserver/` 随包（GPL-3.0 全文 + SOURCE.md：官方仓库/commit/发布日期/源码获取地址）；`NOTICE.md` 增补条目（现状 :20 为 rqbit 条目；当前 NOTICE.md 处于并发 WIP，**B0 不动**，条目由 B8 落）。GPL 文本与 SOURCE 说明随包核对列入 B8 验收。
 - **发现层合规边界**：只解析 Torznab 元数据（标题/大小/做种数/magnet），不爬取、不展示影视正文导航（计划 §3/§5；旧 spec §8.1 零内置规则、§8.3 只提交 magnet、§8.4 fixtures 脱敏）；内置预设可被用户一键禁用/删除。
