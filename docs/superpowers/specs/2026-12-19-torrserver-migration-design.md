@@ -49,7 +49,7 @@
 
 | # | 改造点 | 风险 | 阻断 | 涉及文件（行号） |
 |---|---|---|---|---|
-| F1 | 新增 Torznab/Jackett 聚合：索引器配置读写（appData）、client、XML/JSON 归一、去重键（btih）、排序（清晰度 rank + 做种数 + 体积） | 外部索引器可用性不稳、超时/限流；合规（只解析元数据） | **是** | 新增 `public/video/torznab/**`；接入 `detail-source.js:611-622`（增 `kind:'torznab'` 单元）、`detail-source.js:435-461 queryOneUnit` |
+| F1 | 新增 Torznab/Jackett 聚合：索引器配置读写（appData）、client、XML/JSON 归一、去重键（btih）、排序（清晰度 rank + 做种数 + 体积） | 外部索引器可用性不稳、超时/限流；合规（只解析元数据） | **是** | B4 实际落地为 `desktop/torznab/**`（主进程统一搜索聚合）；B5 接入 `detail-source.js:611-622`（增 `kind:'torznab'` 单元）、`detail-source.js:435-461 queryOneUnit` |
 | F2 | 候选条目新增「体积 / 做种数」字段并在面板展示 | 字段缺失需显示 `--`，禁止臆造 | 否（可降级） | `source-picker.js:32,153-156`（现仅 `c.quality`）；消费端 `huilian-queue.js:123-132 formatHealth` 已支持 `seeders/dlRateMbps` |
 | F3 | 「搜索入口」红线解除后的边界：只做种子元数据检索，不做内容导航 | 越界成内容站导航 | 否（合规约束） | 红线出处＝三四五期计划「不新增导航/搜索入口」（如 `docs/superpowers/plans/2026-12-13-video-reform-phase5-release-readiness.md:32`）＋ `desktop/stream-kernel/index.js:21-22` 合规边界注释；旧 spec §8.1 只是「零内置规则」（站点/tracker），非本红线出处 |
 
@@ -168,6 +168,7 @@
 - **校验脚本**：`scripts/build-torrserver-dist.js` 对齐 `scripts/build-rqbit-dist.js`（独立官方基准防循环锚点、`--accept-mismatch` 显式放行留审计标记、`verifiedAt` 按天生成），输出 `desktop/stream-kernel/torrserver-dist.json`；运行时校验复用 `dist-manifest.js` 的 io 注入思路，错误码独立为 `TORRSERVER_NOT_FOUND` / `TORRSERVER_CHECKSUM_MISMATCH` / `TORRSERVER_UNREADABLE` / `TORRSERVER_DIST_MANIFEST_INVALID`。
 - **GPL-3.0 合规**：`licenses/torrserver/` 随包（GPL-3.0 全文 + SOURCE.md：官方仓库/commit/发布日期/源码获取地址）；`NOTICE.md` 增补条目（现状 :20 为 rqbit 条目；当前 NOTICE.md 处于并发 WIP，**B0 不动**，条目由 B8 落）。GPL 文本与 SOURCE 说明随包核对列入 B8 验收。
 - **发现层合规边界**：只解析 Torznab 元数据（标题/大小/做种数/magnet），不爬取、不展示影视正文导航（计划 §3/§5；旧 spec §8.1 零内置规则、§8.3 只提交 magnet、§8.4 fixtures 脱敏）；内置预设可被用户一键禁用/删除。
+- **SSRF/内网直连（B4 登记，2026-12-20）**：主进程按用户在设置面板填写的 http(s) 地址**直接发起请求**（限协议，不做内网/回环拦截——与既有 `desktop/protocol-adapters.js` 取舍一致，避免破坏 NAS/本机 Jackett 等自助部署）。定性为**用户自助配置、自担风险**：UI 已明示仅填信任地址；请求有超时/重试上限/响应体上限，失败以固定错误码提示、不泄漏 URL/密钥。
 - **聚合形态说明**：随包的是外部独立进程，不链接进本仓代码；GPL-3.0 义务通过「随包许可文本 + 源码获取说明」履行（旧 spec §6:184）。
 
 ---
