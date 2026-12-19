@@ -162,8 +162,39 @@ const STREAM_KNOWN_KERNEL_ERRORS = new Set([
   'RQBIT_INVALID_ARGUMENT',
 ]);
 
+// B3：TorrServer 客户端固定错误串白名单。与 route.FALLBACK_ERRORS 的 TorrServer 子集
+// 对应，用于「失败后回落 qBt」；其余（INVALID_JSON/ARGUMENT/LINK/RANGE）是输入或
+// 协议编程错误，不参与自动回落。
+const STREAM_TORRSERVER_KNOWN_ERRORS = new Set([
+  'TORRSERVER_TIMEOUT', 'TORRSERVER_CONNECT_REFUSED', 'TORRSERVER_REQUEST_FAILED',
+  'TORRSERVER_BAD_RESPONSE', 'TORRSERVER_INVALID_JSON', 'TORRSERVER_ADD_NO_HASH',
+  'TORRSERVER_INVALID_ARGUMENT',
+]);
+
+// B3：TorrServer 托管层（index.js）启动/就绪/分发校验固定码。这类错误多带
+// 「候选路径」等明细文本，归一时只取前缀固定串，明细绝不回传渲染层。
+const STREAM_TORRSERVER_HOST_ERRORS = new Set([
+  'TORRSERVER_NOT_FOUND',
+  'TORRSERVER_DIST_MANIFEST_INVALID',
+  'TORRSERVER_CHECKSUM_MISMATCH',
+  'TORRSERVER_UNREADABLE',
+  'TORRSERVER_DATA_DIR_FAILED',
+  'TORRSERVER_ACCS_DB_FAILED',
+  'TORRSERVER_PORT_FAILED',
+  'TORRSERVER_CLIENT_UNAVAILABLE',
+  'TORRSERVER_SPAWN_FAILED',
+  'TORRSERVER_EXITED_BEFORE_READY',
+  'TORRSERVER_READY_TIMEOUT',
+]);
+
+/** 从内核异常文本中抽取固定错误码前缀（内核抛出的 message 可能附带候选路径等明细）。 */
+function extractKernelErrorCode(raw) {
+  const m = /^(TORRSERVER_[A-Z0-9_]+|RQBIT_[A-Z0-9_]+)/.exec(String(raw || '').trim());
+  return m ? m[1] : '';
+}
+
 /**
- * 归一错误：只输出固定码。rqbit 固定串原样透传；magnet 非法单独映射；
+ * 归一错误：只输出固定码。rqbit/torrserver 固定串原样透传；magnet 非法单独映射；
  * 其余（含 Error 文本，可能带绝对路径/端口）一律收敛为 STREAM_INTERNAL，
  * 绝不把内部异常 message 回给渲染层。
  */
@@ -175,6 +206,12 @@ function normalizeStreamError(err) {
   }
   if (raw === 'RQBIT_INVALID_MAGNET') return STREAM_ERR.INVALID_MAGNET;
   if (STREAM_KNOWN_KERNEL_ERRORS.has(raw)) return raw;
+  // B3：TorrServer 固定串透传；带明细的启动异常按前缀抽取（明细可能含绝对路径，不外泄）
+  if (STREAM_TORRSERVER_KNOWN_ERRORS.has(raw)) return raw;
+  const code = extractKernelErrorCode(raw);
+  if (code && (STREAM_KNOWN_KERNEL_ERRORS.has(code)
+    || STREAM_TORRSERVER_KNOWN_ERRORS.has(code)
+    || STREAM_TORRSERVER_HOST_ERRORS.has(code))) return code;
   if (err && err.code === 'STREAM_STORE_IO') return STREAM_ERR.STORE_FAILED;
   if (/^HTTP_\d+$/.test(raw)) return STREAM_ERR.KERNEL_ERROR;
   return STREAM_ERR.INTERNAL;
@@ -204,7 +241,7 @@ function resolveMetadataBudgetMs(rt) {
 
 function streamSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-/** 选目标文件下标：显式请求优先；否则第一个 included 的视频文件；再否则第一个 included；最后 0。 */
+/** 选目标文件下标（数组位置）：显式请求优先；否则第一个 included 的视频文件；再否则第一个 included；最后 0。 */
 function pickStreamFileIndex(files, requested) {
   const list = Array.isArray(files) ? files : [];
   if (Number.isInteger(requested) && requested >= 0 && requested < list.length) return requested;
@@ -213,14 +250,58 @@ function pickStreamFileIndex(files, requested) {
   const pool = includedIdx.length ? includedIdx : list.map((_, i) => i);
   if (!pool.length) return 0;
   for (const i of pool) {
-    const name = String((list[i] && list[i].name) || '').toLowerCase();
+    const name = String((list[i] && (list[i].name || list[i].path)) || '').toLowerCase();
     const ext = name.slice(name.lastIndexOf('.') + 1);
     if (STREAM_VIDEO_EXTS.has(ext)) return i;
   }
   return pool[0];
 }
 
-/** 解析最终文件下标：显式请求 > 索引记录 > info 里第一个视频文件 > 0。 */
+/**
+ * B3：识别内核 provider。显式 `__provider` 标记优先；否则按能力形态判定
+ * （rqbit 暴露 addMagnet/updateOnlyFiles，TorrServer 只有 add）。
+ */
+function kernelProvider(client) {
+  if (!client) return 'rqbit';
+  if (client.__provider === 'torrserver' || client.__provider === 'rqbit') return client.__provider;
+  return typeof client.addMagnet === 'function' ? 'rqbit' : 'torrserver';
+}
+
+/**
+ * B3：把「数组位置」换算为该内核的文件下标。
+ * - rqbit：流 URL 直接用数组位置（0 起），二者一致；
+ * - TorrServer：/stream?index= 为 **1 起**（B1 spike 实测 file_stats[].id=1 起），
+ *   故按 entry.files 快照里的真实 id 映射，缺失时兜底 pos+1。
+ */
+function kernelFileIndexOf(client, entry, pos) {
+  const provider = kernelProvider(client);
+  const idx = Number.isInteger(pos) && pos >= 0 ? pos : 0;
+  if (provider !== 'torrserver') return idx;
+  const files = entry && Array.isArray(entry.files) ? entry.files : [];
+  const hit = files[idx];
+  return hit && Number.isInteger(hit.index) && hit.index > 0 ? hit.index : idx + 1;
+}
+
+/** 归一内核 metadata 文件行 → 索引快照（index/name/size），供列表与下标换算。 */
+function kernelFileSnapshot(metaFiles, provider) {
+  const list = Array.isArray(metaFiles) ? metaFiles : [];
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i] || {};
+    let index = Number.isInteger(f.index) ? f.index : (provider === 'torrserver' ? i + 1 : i);
+    // TorrServer 的 id 为 1 起；rqbit 归一后 index 为 0 起，原样保留
+    if (provider === 'torrserver' && (!Number.isInteger(f.index) || f.index <= 0)) index = i + 1;
+    out.push({
+      index,
+      name: String(f.name || f.path || ''),
+      size: typeof f.size === 'number' && Number.isFinite(f.size) ? f.size : 0,
+    });
+    if (out.length >= 1000) break;
+  }
+  return out;
+}
+
+/** 解析最终文件位置：显式请求（数组位置）> 索引记录 > info 里第一个视频文件 > 0。 */
 async function resolveStreamFileIndex(client, entry, requested) {
   if (Number.isInteger(requested) && requested >= 0) return requested;
   if (entry && Array.isArray(entry.selected) && entry.selected.length) return entry.selected[0];
@@ -287,7 +368,7 @@ async function waitForStreamMetadata(client, taskId, rt) {
       if (files.length) {
         return { ok: true, name: (r.data && r.data.name) || '', files };
       }
-    } else if (r && r.error === 'RQBIT_CONNECT_REFUSED') {
+    } else if (r && (r.error === 'RQBIT_CONNECT_REFUSED' || r.error === 'TORRSERVER_CONNECT_REFUSED')) {
       return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
     }
     if (rt.kernel && rt.kernel.state && rt.kernel.state.available === false) {
@@ -307,7 +388,7 @@ async function waitForStreamPlayablePrefix(client, taskId, rt) {
     const r = await client.stats(taskId);
     if (r && r.ok && r.data) {
       if (Number(r.data.progressBytes) > 0 || r.data.finished === true) return { ok: true };
-    } else if (r && r.error === 'RQBIT_CONNECT_REFUSED') {
+    } else if (r && (r.error === 'RQBIT_CONNECT_REFUSED' || r.error === 'TORRSERVER_CONNECT_REFUSED')) {
       return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
     }
     if (rt.kernel && rt.kernel.state && rt.kernel.state.available === false) {
@@ -572,6 +653,11 @@ function initIpc(options) {
     try { const r = await mpvCtrl.stopAndClean(id); return { ok: true, data: r }; }
     catch (err) { return { ok: false, error: err.message }; }
   });
+  // mpv 资产自检：渲染层据此给出「缺哪个文件、放哪」的引导（在线 mpv 内核可切换前置）
+  handle('stellaflix-video:mpv-asset-info', async () => {
+    try { return { ok: true, data: mpvCtrl.resolveMpvAssets() }; }
+    catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+  });
 
   handle('stellaflix-video:mpv-list', async () => {
     return { ok: true, data: mpvCtrl.listPlayers() };
@@ -711,9 +797,10 @@ function initIpc(options) {
         if (await streamTaskExists(liveClient, String(existing.taskId))) {
           rt.store.touch(btih);
           rt.store.setLocked(btih, true); // 在用锁：起播/下载中不被 LRU 淘汰
-          const idx = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : (existing.selected[0] || 0);
-          prewarmStream(liveClient, existing.taskId, idx, 'cache');
-          return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: idx } };
+          const pos = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : (existing.selected[0] || 0);
+          prewarmStream(liveClient, existing.taskId,
+            kernelFileIndexOf(liveClient, existing, pos), 'cache');
+          return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: pos } };
         }
         _log('stream cache stale btih=' + btih + ' taskId=' + existing.taskId);
         rt.store.remove(btih, { deleteFiles: false });
@@ -721,13 +808,20 @@ function initIpc(options) {
       await rt.kernel.start();
       const client = rt.kernel.client;
       if (!client) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
-      // rqbit 输出目录即 store 的任务目录：<cacheDir>/stream/<btih>/
+      const provider = kernelProvider(client);
+      // B3：provider 分派加任务。rqbit 传 output_folder（store 目录）+ 元数据预算；
+      // TorrServer 由引擎自管缓存/落盘（设计 §4.2），add 立即返回 hash，不传输出目录。
       // C1：add/元数据阶段预算显式下发（≥30s 下限，配置可上浮；测试注入的 rt 可只给 metadataTimeoutMs）
       const addBudgetMs = resolveMetadataBudgetMs(rt);
-      const added = await client.addMagnet(String(magnet), {
-        outputFolder: rt.store.storePath(btih),
-        timeoutMs: addBudgetMs,
-      });
+      let added;
+      if (provider === 'torrserver') {
+        added = await client.addMagnet(String(magnet));
+      } else {
+        added = await client.addMagnet(String(magnet), {
+          outputFolder: rt.store.storePath(btih),
+          timeoutMs: addBudgetMs,
+        });
+      }
       if (!added || !added.ok) return { ok: false, error: normalizeStreamError(added && added.error) };
       const taskId = String(added.data);
       const meta = await waitForStreamMetadata(client, taskId, rt);
@@ -753,20 +847,24 @@ function initIpc(options) {
         name: meta.name || (typeof name === 'string' ? name : ''),
         taskId,
         selected: [chosen],
+        // B3：文件索引快照（内核下标 + 名称/体积），供多文件选集与 TorrServer 下标换算
+        files: kernelFileSnapshot(meta.files, provider),
         sizeBytes: streamTotalBytes(meta.files),
         addedAt: Date.now(),
         lastPlayedAt: 0,
         complete: false,
       });
       rt.store.setLocked(btih, true); // 新任务下载/待播期间上锁
-      // 多文件种子仅下载目标文件（内核支持时；失败不致命，全量下载仍可播）
+      // 多文件种子仅下载目标文件（内核支持时；失败不致命，全量下载仍可播）。
+      // TorrServer 无选择性下载 API（B1 源码核实），跳过——按 index 取流不受影响。
       if (meta.files.length > 1 && typeof client.updateOnlyFiles === 'function') {
         const sel = await client.updateOnlyFiles(taskId, [chosen]);
         if (!sel || !sel.ok) _log('stream select failed btih=' + btih);
       }
-      // R2-2：后台暖首片，不阻塞返回。放在 updateOnlyFiles 之后，避免分片跨文件边界时
+      // R2-2/B3：后台暖首片，不阻塞返回。放在 updateOnlyFiles 之后，避免分片跨文件边界时
       // 白拉其他文件的共享分片、或 file selection 变更打断进行中的预热流。
-      prewarmStream(client, taskId, chosen, 'add');
+      // 预热下标为内核语义：rqbit=数组位置，TorrServer=file_stats[].id（1 起）。
+      prewarmStream(client, taskId, kernelFileIndexOf(client, entry, chosen), 'add');
       return {
         ok: true,
         data: { btih, taskId, name: entry.name, cached: false, fileIndex: chosen, fileCount: meta.files.length },
@@ -785,7 +883,8 @@ function initIpc(options) {
         if (r && r.ok && Array.isArray(r.data)) live = r.data;
       }
       const client = (rt.kernel.state.running && rt.kernel.client) || null;
-      const byTask = new Map(live.map((t) => [String(t.id), t]));
+      // B3：rqbit 行主键为 id，TorrServer 归一后 id=hash；两态兼容
+      const byTask = new Map(live.map((t) => [String(t && (t.id !== undefined ? t.id : t.hash)), t]));
       const seen = new Set();
       const rows = [];
       for (const e of rt.store.list()) {
@@ -817,6 +916,15 @@ function initIpc(options) {
           } catch (_) { /* 对账写失败不阻塞列表 */ }
         }
         const dlMbps = st ? Number(st.dlRateMbps) || 0 : 0;
+        // B3/D12：健康度只转发内核确实提供的字段——seeders 取各自归一后的
+        // liveSeeders（rqbit=stats/v1 live.snapshot.peer_stats.live_seeders；
+        // TorrServer=connected_seeders）。leechers 两侧都没有，渲染层显示 --。
+        const seeders = st && st.peers && typeof st.peers.liveSeeders === 'number'
+          ? st.peers.liveSeeders
+          : null;
+        const peersLive = st && st.peers && typeof st.peers.live === 'number'
+          ? st.peers.live
+          : (st && typeof st.totalPeers === 'number' ? st.totalPeers : 0);
         rows.push({
           btih: e.btih,
           taskId: e.taskId,
@@ -824,25 +932,30 @@ function initIpc(options) {
           state: (st && st.state) ? st.state : (t ? 'streaming' : 'cached'),
           progress,
           sizeBytes: (e.sizeBytes || 0) || total,
-          peers: st && st.peers && typeof st.peers.live === 'number' ? st.peers.live : 0,
+          peers: peersLive,
+          seeders,
           dlRate: dlMbps,
           ulRate: st ? Number(st.ulRateMbps) || 0 : 0,
           eta: (st && total > 0 && dlMbps > 0) ? Math.max(0, Math.round((total - done) / (dlMbps * 1e6))) : 0,
           selected: e.selected.slice(),
           lastPlayedAt: e.lastPlayedAt,
+          // B3：多文件索引快照（内核下标 + 名称/体积），渲染层据此列出可选集
+          files: Array.isArray(e.files) ? e.files : (Array.isArray(t && t.files) ? t.files : []),
         });
       }
       // 内核有而索引没有的任务也列出（索引重建对账前兜底，不静默丢任务）
       for (const t of live) {
-        if (seen.has(String(t.id))) continue;
+        const key = String(t && (t.id !== undefined ? t.id : t.hash));
+        if (seen.has(key)) continue;
         rows.push({
-          btih: (t.infoHash || '').toLowerCase(),
-          taskId: String(t.id),
-          name: t.name || '',
-          state: 'streaming',
+          btih: String((t && (t.infoHash || t.hash)) || '').toLowerCase(),
+          taskId: key,
+          name: (t && t.name) || '',
+          state: (t && t.state) ? t.state : 'streaming',
           progress: 0, sizeBytes: 0,
           peers: 0, dlRate: 0, ulRate: 0, eta: 0,
           selected: [], lastPlayedAt: 0,
+          files: Array.isArray(t && t.files) ? t.files : [],
         });
       }
       return { ok: true, data: rows };
@@ -920,22 +1033,24 @@ function initIpc(options) {
         rt.store.remove(normalized, { deleteFiles: false });
         return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
       }
-      const idx = await resolveStreamFileIndex(client, entry, fileIndex);
+      const pos = await resolveStreamFileIndex(client, entry, fileIndex);
       // 起播停滞保护：等首个可读前缀到位；超时 → STALLED（不把「URL 存在」误当「可播」）
       const ready = await waitForStreamPlayablePrefix(client, entry.taskId, rt);
       if (!ready.ok) return { ok: false, error: ready.error };
       rt.store.touch(normalized);
       rt.store.setLocked(normalized, true); // 在用锁：播放期间不被 LRU 淘汰
+      // B3：流 URL 的 index 为内核语义——rqbit=数组位置，TorrServer=file_stats[].id（1 起）
+      const kernelIdx = kernelFileIndexOf(client, entry, pos);
       // 渲染层只拿无凭据 URL；Authorization 由主进程在 overlay-create 时按 taskId 注入
       return {
         ok: true,
         data: {
           btih: normalized,
           taskId: entry.taskId,
-          fileIndex: idx,
+          fileIndex: pos,
           url: typeof client.redactedStreamUrl === 'function'
-            ? client.redactedStreamUrl(entry.taskId, idx)
-            : client.streamUrl(entry.taskId, idx),
+            ? client.redactedStreamUrl(entry.taskId, kernelIdx)
+            : client.streamUrl(entry.taskId, kernelIdx),
         },
       };
     } catch (err) {

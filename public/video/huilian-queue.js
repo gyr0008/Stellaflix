@@ -101,6 +101,7 @@
   /*
    * B3：流式内核失败后应回落 qBt 的错误码（与 desktop/stream-kernel/route.js 的
    * FALLBACK_ERRORS 逐项对齐）。渲染层据此在提交/起播失败时自动或手动改走完整下载。
+   * B3 起纳入 TorrServer 的「不可用/启动失败/瞬时」族；内核输入类错误不参与回落。
    */
   var STREAM_FALLBACK_ERRORS = [
     'STREAM_METADATA_TIMEOUT',
@@ -109,9 +110,41 @@
     'STREAM_UNSUPPORTED_V2',
     'STREAM_NOT_FRIENDLY',
     'STREAM_DISABLED',
+    'TORRSERVER_TIMEOUT',
+    'TORRSERVER_CONNECT_REFUSED',
+    'TORRSERVER_REQUEST_FAILED',
+    'TORRSERVER_BAD_RESPONSE',
+    'TORRSERVER_ADD_NO_HASH',
+    'TORRSERVER_NOT_FOUND',
+    'TORRSERVER_READY_TIMEOUT',
+    'TORRSERVER_SPAWN_FAILED',
+    'TORRSERVER_EXITED_BEFORE_READY',
+    'TORRSERVER_PORT_FAILED',
+    'TORRSERVER_CLIENT_UNAVAILABLE',
+    'TORRSERVER_DATA_DIR_FAILED',
+    'TORRSERVER_ACCS_DB_FAILED',
+    'TORRSERVER_DIST_MANIFEST_INVALID',
+    'TORRSERVER_CHECKSUM_MISMATCH',
   ];
   function isStreamFallbackError(code) {
     return STREAM_FALLBACK_ERRORS.indexOf(code) >= 0;
+  }
+
+  /*
+   * B3/D12：任务行健康度文案（纯函数）。只展示调用方确实携带的字段：
+   * seeders 由主进程从内核归一结果转发（rqbit=stats/v1 live_seeders，
+   * TorrServer=connected_seeders）；leechers 两侧内核均未提供，显示 --。
+   * dlRateMbps 为 MiB/s。
+   */
+  function formatHealth(row) {
+    var f = row || {};
+    var seeders = typeof f.seeders === 'number' && Number.isFinite(f.seeders) ? String(f.seeders) : '--';
+    var leechers = typeof f.leechers === 'number' && Number.isFinite(f.leechers) ? String(f.leechers) : '--';
+    var rate = '--';
+    if (typeof f.dlRateMbps === 'number' && Number.isFinite(f.dlRateMbps)) {
+      rate = (Math.round(f.dlRateMbps * 100) / 100) + ' MiB/s';
+    }
+    return '种子 ' + seeders + ' / 下载者 ' + leechers + ' / 下载 ' + rate;
   }
 
   /*
@@ -143,6 +176,12 @@
       if (t.taskId !== undefined && t.taskId !== null) row.taskId = String(t.taskId);
       if (typeof t.sizeBytes === 'number') row.sizeBytes = t.sizeBytes;
       if (Array.isArray(t.selected)) row.selected = t.selected.slice();
+      // 健康度字段仅显式携带才输出（qBt 行维持原契约形状）
+      if (t.seeders !== undefined && t.seeders !== null) row.seeders = t.seeders;
+      if (t.leechers !== undefined && t.leechers !== null) row.leechers = t.leechers;
+      if (typeof t.dlRateMbps === 'number') row.dlRateMbps = t.dlRateMbps;
+      // B3：多文件索引快照原样透传（内核下标 + 名称/体积），供汇联页列出可选集
+      if (Array.isArray(t.files)) row.files = t.files.slice();
       rows.push(row);
     }
     return rows;
@@ -153,6 +192,7 @@
     matchHash: matchHash,
     isPlayable: isPlayable,
     reduceTasks: reduceTasks,
+    formatHealth: formatHealth,
     STREAM_FALLBACK_ERRORS: STREAM_FALLBACK_ERRORS,
     isStreamFallbackError: isStreamFallbackError,
   };

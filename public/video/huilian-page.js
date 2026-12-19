@@ -35,6 +35,14 @@
 
   function queue() { return SFV.huilianQueue || null; }
 
+  // B3：流式可选集的媒体扩展名（与主进程 STREAM_VIDEO_EXTS 同表，仅用于点击闸）
+  var STREAM_MEDIA_EXTS = ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm2ts', 'mpg', 'mpeg', 'm4v'];
+  function hasMediaExt(name) {
+    var s = String(name || '').toLowerCase();
+    var ext = s.slice(s.lastIndexOf('.') + 1);
+    return STREAM_MEDIA_EXTS.indexOf(ext) >= 0;
+  }
+
   function el(tag, opts) {
     var n = document.createElement(tag);
     if (opts && opts.id) n.setAttribute('id', opts.id);
@@ -86,7 +94,15 @@
     for (var i = 0; i < files.length; i++) {
       var f = files[i] || {};
       var fileNode = el('div', { cls: 'huilian-file' });
-      var playable = !!(q && q.isPlayable(f));
+      // B3：流式任务按「可选集」处理——TorrServer 的 /stream?index=N 可按需取流，
+      // 不以整体进度设闸；仅拦明显非媒体文件（.nfo/.pad/字幕外的杂项）。
+      // qBt 本地文件仍沿用 progress≥5% 且 size>0 的既有阈值。
+      var isStreamFile = !!f.stream_btih;
+      // stream_whole：旧索引/单文件任务合成的整包行（无独立文件名可判），保持可播；
+      // 其余流式文件按媒体扩展名设闸，避免误点 .nfo/.pad。
+      var playable = isStreamFile
+        ? (f.stream_whole ? true : hasMediaExt(f.name))
+        : !!(q && q.isPlayable(f));
       fileNode.setAttribute('data-index', String(i));
       fileNode.setAttribute('data-playable', playable ? '1' : '0');
       fileNode.textContent = (f.name || ('文件 ' + i)) + ' · ' + Math.round((f.progress || 0) * 100) + '%';
@@ -128,9 +144,9 @@
     return (data && Array.isArray(data[key])) ? data[key] : [];
   }
 
-  // B2：stream.list() 行 → reduceTasks 可吃的合成 torrent 行。
+  // B3：stream.list() 行 → reduceTasks 可吃的合成 torrent 行。
   // 说明：dlRate/ulRate 为 Mbps（qBt 为字节/秒），仅作展示不做阈值；
-  // sizeBytes 可能缺失，文件行用 1 占位以满足 isPlayable 的 size>0（精确体积留 B3）。
+  // sizeBytes 可能缺失，文件行用 1 占位以满足 isPlayable 的 size>0。
   function streamToTorrent(r) {
     var progress = typeof r.progress === 'number' ? r.progress : (r.complete ? 1 : 0);
     return {
@@ -144,6 +160,11 @@
       taskId: r.taskId,
       sizeBytes: r.sizeBytes || 0,
       selected: Array.isArray(r.selected) ? r.selected.slice() : [],
+      // B3/D12：健康度字段原样透传（seeders 缺失时为 null → 渲染 --）
+      seeders: typeof r.seeders === 'number' ? r.seeders : null,
+      dlRateMbps: typeof r.dlRate === 'number' ? r.dlRate : null,
+      // B3：多文件索引快照（内核下标 + 名称/体积），供「剧集选集」展开
+      files: Array.isArray(r.files) ? r.files.slice() : [],
     };
   }
 
@@ -164,7 +185,26 @@
     if (expanded && expanded.hash === hash) { expanded = null; return; } // 展开请求在途时再次点击 → 取消展开
     var row = findTaskRow(hash);
     if (row && row.source === 'stream') {
-      // B2：流式任务不走 qBt files 接口，由任务行合成单文件（多文件精确映射留 B3）
+      // B3：优先用索引快照列出真实文件（剧集/多文件种子可选集）；
+      // 旧条目无 files 快照时退回按选中下标合成单文件行（兼容历史索引）。
+      var realFiles = Array.isArray(row.files) && row.files.length ? row.files : null;
+      if (realFiles) {
+        expanded = {
+          hash: hash,
+          files: realFiles.map(function (f, i) {
+            return {
+              name: f.name || ('文件 ' + i),
+              progress: typeof row.progress === 'number' ? row.progress : 0,
+              size: typeof f.size === 'number' && f.size > 0 ? f.size : 1,
+              stream_btih: hash,
+              stream_task_id: row.taskId,
+              stream_index: i, // 数组位置；主进程按内核换算 TorrServer 1 起下标
+            };
+          }),
+        };
+        applyFiles(hash, expanded.files);
+        return;
+      }
       var streamIdx = (row.selected && row.selected[0]) || 0;
       var streamFile = {
         name: row.name || ('任务 ' + String(hash).slice(0, 8)),
@@ -173,6 +213,7 @@
         stream_btih: hash,
         stream_task_id: row.taskId,
         stream_index: streamIdx,
+        stream_whole: 1,
       };
       expanded = { hash: hash, files: [streamFile] };
       applyFiles(hash, expanded.files);
@@ -191,7 +232,16 @@
     var node = el('div', { cls: 'huilian-task' });
     if (hash) node.setAttribute('data-hash', hash);
     var line = (row.name || '未命名任务') + ' · ' + stateLabel(row.state) + ' · ' + (row.pct || 0) + '%';
-    if (hash) line += ' · ↓' + (row.dlspeed || 0) + ' ↑' + (row.upspeed || 0);
+    if (hash) {
+      // B3/D12：流式行展示内核健康度（种子/下载者/下载速率，缺失显示 --）；
+      // qBt 行保持既有 ↓/↑ 字节速率口径，不混入 MiB/s 语义。
+      var q = queue();
+      if (row.source === 'stream' && q && typeof q.formatHealth === 'function') {
+        line += ' · ' + q.formatHealth(row);
+      } else {
+        line += ' · ↓' + (row.dlspeed || 0) + ' ↑' + (row.upspeed || 0);
+      }
+    }
     node.textContent = line;
     if (hash) node.addEventListener('click', function () { toggleFiles(hash, node); });
     return node;

@@ -94,7 +94,13 @@ function resolveStreamRoute(input) {
   return { mode, defaultKernel, kernel: defaultKernel, decision: DECISION.KERNEL, reason: REASON.OK };
 }
 
-/** 可回落错误码集合：出现这些码时调用方应改用 qBt 重试（对齐 §3.7 分级超时）。 */
+/**
+ * 可回落错误码集合：出现这些码时调用方应改用 qBt 重试（对齐 §3.7 分级超时）。
+ * B3：纳入 TorrServer 的「不可用/启动失败/瞬时」族——内核拉不起来、连不上、
+ * 元数据/请求超时、分发包缺失或校验不过时，交回 qBt 兜底（qBt 通道永不删除）。
+ * 刻意**不纳入** TORRSERVER_INVALID_JSON / INVALID_ARGUMENT / INVALID_LINK /
+ * INVALID_RANGE：那类是输入/协议编程错误，回落 qBt 只会掩盖缺陷。
+ */
 const FALLBACK_ERRORS = Object.freeze([
   'STREAM_METADATA_TIMEOUT',
   'STREAM_STALLED',
@@ -102,6 +108,22 @@ const FALLBACK_ERRORS = Object.freeze([
   'STREAM_UNSUPPORTED_V2',
   'STREAM_NOT_FRIENDLY',
   'STREAM_DISABLED',
+  // 六期 B3：TorrServer 侧可回落码（与 ipc-video 归一后的固定串一一对应）
+  'TORRSERVER_TIMEOUT',
+  'TORRSERVER_CONNECT_REFUSED',
+  'TORRSERVER_REQUEST_FAILED',
+  'TORRSERVER_BAD_RESPONSE',
+  'TORRSERVER_ADD_NO_HASH',
+  'TORRSERVER_NOT_FOUND',
+  'TORRSERVER_READY_TIMEOUT',
+  'TORRSERVER_SPAWN_FAILED',
+  'TORRSERVER_EXITED_BEFORE_READY',
+  'TORRSERVER_PORT_FAILED',
+  'TORRSERVER_CLIENT_UNAVAILABLE',
+  'TORRSERVER_DATA_DIR_FAILED',
+  'TORRSERVER_ACCS_DB_FAILED',
+  'TORRSERVER_DIST_MANIFEST_INVALID',
+  'TORRSERVER_CHECKSUM_MISMATCH',
 ]);
 
 function isFallbackError(code) {

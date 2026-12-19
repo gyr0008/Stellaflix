@@ -393,6 +393,8 @@ function createRqbitClient(cfg) {
   }
 
   return {
+    // B3：provider 标记，供 ipc-video 桥接层识别内核形态（与 torrserver-client 同构）
+    __provider: 'rqbit',
     health, list, info, stats, addMagnet, updateOnlyFiles,
     pause, resume, remove, prefetch, streamUrl, redactedStreamUrl, authHeader, redactedBaseUrl,
     __internals: { buildPath, classifyError, parseJsonBody, baseUrl },

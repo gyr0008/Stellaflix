@@ -44,3 +44,26 @@ test('reduceTasks: 视图模型字段与百分比', () => {
   const rows = q.reduceTasks([{ hash: 'h1', name: '片A', state: 'downloading', progress: 0.5, dlspeed: 1024, upspeed: 0, size: 2048, downloaded: 1024 }]);
   assert.deepStrictEqual(rows, [{ hash: 'h1', name: '片A', state: 'downloading', progress: 0.5, pct: 50, dlspeed: 1024, upspeed: 0 }]);
 });
+
+test('P1-health：formatHealth 只展示确实存在的字段，缺失统一 --', () => {
+  const q = load();
+  assert.strictEqual(q.formatHealth({ seeders: 3, dlRateMbps: 1.5 }),
+    '种子 3 / 下载者 -- / 下载 1.5 MiB/s');
+  assert.strictEqual(q.formatHealth({}), '种子 -- / 下载者 -- / 下载 --');
+  assert.strictEqual(q.formatHealth(null), '种子 -- / 下载者 -- / 下载 --');
+  assert.strictEqual(q.formatHealth({ seeders: 0, dlRateMbps: 0 }),
+    '种子 0 / 下载者 -- / 下载 0 MiB/s');
+  // 非法类型不得渲染成 "NaN"/"undefined"
+  assert.strictEqual(q.formatHealth({ seeders: 'x', leechers: {}, dlRateMbps: 'y' }),
+    '种子 -- / 下载者 -- / 下载 --');
+});
+
+test('P1-health：reduceTasks 健康度字段仅显式携带才输出，qBt 行契约不变', () => {
+  const q = load();
+  const base = q.reduceTasks([{ hash: 'h1', name: '片A', state: 'downloading', progress: 0.5, dlspeed: 1, upspeed: 2 }]);
+  assert.deepStrictEqual(base, [{ hash: 'h1', name: '片A', state: 'downloading', progress: 0.5, pct: 50, dlspeed: 1, upspeed: 2 }]);
+  const row = q.reduceTasks([{ hash: 'h2', name: '片B', state: 'streaming', progress: 0.5, seeders: 3, dlRateMbps: 1.5, source: 'stream' }])[0];
+  assert.strictEqual(row.seeders, 3);
+  assert.strictEqual(row.dlRateMbps, 1.5);
+  assert.strictEqual('leechers' in row, false, '内核未提供 leechers，不得凭空造键');
+});

@@ -74,6 +74,9 @@ test('B2-link：stream.list 任务行可展开出文件并触发完整起播链'
   const row = t.doc.querySelector('.huilian-task[data-hash="' + BTIH + '"]');
   assert.ok(row, '流式任务应出现在列表');
   assert.ok(row.textContent.indexOf('演示电影') >= 0);
+  // P1/D12：无健康度字段时按 -- 占位，不臆造数值
+  assert.ok(row.textContent.indexOf('种子 -- / 下载者 -- / 下载 --') >= 0,
+    '缺健康度字段应显示 --，实际：' + row.textContent);
   assert.strictEqual(t.calls.list.length > 0, true, '轮询应请求 stream.list');
 
   fire(row, 'click');
@@ -125,4 +128,18 @@ test('R2-1：两源都不可用才提示获取失败；两源正常空列表保�
   await tick(emptyOk);
   assert.strictEqual(emptyOk.doc.querySelector('.huilian-error').textContent, '', '正常空态不得报错');
   assert.strictEqual(emptyOk.doc.querySelectorAll('.huilian-task').length, 0);
+});
+
+test('P1-health：stream.list 携带 seeders/dlRate 时任务行展示健康度', async () => {
+  const t = setup({ ok: true, data: [{
+    btih: BTIH, taskId: 'task-1', name: '演示电影', state: 'streaming',
+    progress: 0.5, sizeBytes: 1048576, selected: [0], seeders: 3, dlRate: 1.5,
+  }] });
+  await tick(t);
+  const row = t.doc.querySelector('.huilian-task[data-hash="' + BTIH + '"]');
+  assert.ok(row, '流式任务应出现在列表');
+  const text = row.textContent;
+  assert.ok(text.indexOf('种子 3') >= 0, '应展示 live_seeders，实际：' + text);
+  assert.ok(text.indexOf('下载者 --') >= 0, '内核无 leechers 字段应显示 --，实际：' + text);
+  assert.ok(text.indexOf('下载 1.5 MiB/s') >= 0, '应展示下载速率，实际：' + text);
 });

@@ -56,6 +56,15 @@ function normalizeEntry(btih, raw) {
   const selected = Array.isArray(raw.selected)
     ? raw.selected.filter((n) => Number.isInteger(n) && n >= 0).slice(0, 1000)
     : [];
+  // B3：文件索引快照（内核下标 + 名称/体积）。TorrServer 为 1 起、rqbit 为 0 起，
+  // 原样保留各内核语义；缺失时按数组顺序兜底（见 ipc-video.kernelFileSnapshot）。
+  const files = Array.isArray(raw.files)
+    ? raw.files.slice(0, 1000).map((f) => ({
+      index: Number.isInteger(f && f.index) ? f.index : 0,
+      name: String((f && f.name) || ''),
+      size: typeof (f && f.size) === 'number' && Number.isFinite(f.size) ? f.size : 0,
+    }))
+    : [];
   return {
     btih,
     magnet: typeof raw.magnet === 'string' ? raw.magnet : '',
@@ -64,6 +73,7 @@ function normalizeEntry(btih, raw) {
     addedAt: num(raw.addedAt, 0),
     lastPlayedAt: num(raw.lastPlayedAt, 0),
     selected,
+    files,
     complete: raw.complete === true,
     sizeBytes: num(raw.sizeBytes, 0),
     locked: raw.locked === true,
@@ -122,6 +132,9 @@ function createStreamStore(opts) {
         addedAt: e.addedAt,
         lastPlayedAt: e.lastPlayedAt,
         selected: e.selected.slice(),
+        files: Array.isArray(e.files) ? e.files.map((f) => ({
+          index: f.index, name: f.name, size: f.size,
+        })) : [],
         complete: e.complete,
         sizeBytes: e.sizeBytes,
         locked: e.locked === true,

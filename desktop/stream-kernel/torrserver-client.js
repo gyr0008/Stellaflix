@@ -39,14 +39,28 @@
  *   - suffix range：实测可用（`bytes=-N` → 206 + 末段 Content-Range），故
  *     streamRangeHeader 允许 suffix；显式区间同样可用。
  *
+ * 六期 B3（起播闭环）：为打通 ipc-video 桥接层，本客户端补齐与 rqbit-client 同构的
+ *   provider 契约——`__provider='torrserver'`、`addMagnet(link,opts)`（返回 taskId）、
+ *   `prefetch(hash,{fileIndex,start,maxBytes,timeoutMs})`（首片显式 Range 暖内核）、
+ *   `remove(hash,opts)`（deleteFiles 语义差异按引擎能力忽略并留档）、
+ *   归一字段 id/infoHash/state/progressBytes/totalBytes/finished/peers。
+ *   选择性下载仍无 API（MatriX.152 set 仅 title/poster/category/data），多文件任务
+ *   只能整种下载、按 index 取流；剧集选集经「文件索引选择」落地（B3）。
+ *
  * 可测性：constructor 支持注入 transport({method,href,path,headers,body,timeoutMs})
- * => Promise<{status,headers,body}>，便于 node:test + vm 沙盒确定性覆盖。
+ * => Promise<{status,headers,body}> 与 openStream({href,method,headers,timeoutMs})
+ * => Promise<{status,headers,res}>，便于 node:test + vm 沙盒确定性覆盖。
  */
 
 const http = require('http');
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8090';
+
+// B3：预热（首片 Range）默认口径，与 rqbit-client 对齐——只暖起始区间，不下载整片。
+const DEFAULT_PREFETCH_BYTES = 262144;
+const MAX_PREFETCH_BYTES = 1048576;
+const DEFAULT_PREFETCH_TIMEOUT_MS = 20000;
 
 /** 固定错误串（不含任何 URL / 凭据信息）。 */
 const ERR = {
@@ -144,6 +158,8 @@ function createTorrserverClient(cfg) {
     Number.isFinite(Number(opts && opts.timeoutMs)) && Number(opts.timeoutMs) > 0
       ? Number(opts.timeoutMs) : timeoutMs);
   const transport = typeof c.transport === 'function' ? c.transport : defaultTransport;
+  // B3：原始流打开器（prefetch 专用，不缓冲 body）；测试可注入。
+  const openStream = typeof c.openStream === 'function' ? c.openStream : defaultOpenStream;
 
   async function rawRequest(method, pathname, opts) {
     const o = opts || {};
@@ -253,6 +269,79 @@ function createTorrserverClient(cfg) {
   }
 
   /**
+   * B3 冷启动预热（与 rqbit-client.prefetch 同构）：对 `/stream?...&play` 发一个小 Range
+   * 请求催引擎取首片，降低点播放/seek 时首个区间因校验阻塞的概率；默认最多收 256KiB、
+   * 20s 超时就主动断开。实测选型见计划 §4.1 B3 行（显式 Range vs preload）。
+   * index 为**内核文件下标**（TorrServer 为 1 起），桥接层负责把数组位置换算过来。
+   * @param {string} hash
+   * @param {{fileIndex?:number, start?:number, maxBytes?:number, timeoutMs?:number}} [options]
+   */
+  async function prefetch(hash, options) {
+    if (hash === undefined || hash === null || hash === '') return { ok: false, error: ERR.ARG };
+    const o = options || {};
+    const idx = Number.isInteger(o.fileIndex) && o.fileIndex > 0 ? o.fileIndex : 1;
+    const maxBytes = Math.max(1, Math.min(
+      Number.isFinite(Number(o.maxBytes)) && Number(o.maxBytes) > 0 ? Math.floor(Number(o.maxBytes)) : DEFAULT_PREFETCH_BYTES,
+      MAX_PREFETCH_BYTES));
+    const startNum = Number(o.start);
+    const start = Number.isSafeInteger(startNum) && startNum >= 0 ? startNum : 0;
+    const timeoutMs = Number.isFinite(Number(o.timeoutMs)) && Number(o.timeoutMs) > 0
+      ? Number(o.timeoutMs) : DEFAULT_PREFETCH_TIMEOUT_MS;
+    let rangeHeader;
+    try {
+      if (start > Number.MAX_SAFE_INTEGER - (maxBytes - 1)) return { ok: false, error: ERR.ARG };
+      rangeHeader = streamRangeHeader(start, start + maxBytes - 1);
+    } catch (_) {
+      return { ok: false, error: ERR.RANGE };
+    }
+    const href = baseUrl + buildPath('/stream', { link: String(hash), index: String(idx), play: '1' });
+    const headers = { Authorization: authorization, Range: rangeHeader };
+    let opened;
+    try {
+      opened = await openStream({ href, method: 'GET', headers, timeoutMs });
+    } catch (err) {
+      return { ok: false, error: classifyError(err) };
+    }
+    const status = opened.status;
+    const openedHeaders = (opened && opened.headers && typeof opened.headers === 'object') ? opened.headers : {};
+    if (status !== 200 && status !== 206) {
+      // 排空并断开，避免错误响应被服务端挂着导致套接字游离
+      try { opened.res && opened.res.resume && opened.res.resume(); } catch (_) {}
+      try { opened.res && opened.res.destroy && opened.res.destroy(); } catch (_) {}
+      return { ok: false, error: 'HTTP_' + status };
+    }
+    const res = opened.res;
+    if (!res || typeof res.on !== 'function') {
+      const len = res && res.length !== undefined ? res.length : (res ? String(res).length : 0);
+      return len > 0
+        ? { ok: true, data: { status, contentRange: String(openedHeaders['content-range'] || ''), receivedBytes: len } }
+        : { ok: false, error: ERR.REQUEST };
+    }
+    return await new Promise((resolve) => {
+      let got = 0;
+      let done = false;
+      let deadline = null;
+      const finish = (ok, errCode) => {
+        if (done) return;
+        done = true;
+        if (deadline) clearTimeout(deadline);
+        try { res.destroy && res.destroy(); } catch (_) {}
+        resolve(ok
+          ? { ok: true, data: { status, contentRange: String(openedHeaders['content-range'] || ''), receivedBytes: got } }
+          : { ok: false, error: errCode || ERR.REQUEST });
+      };
+      deadline = setTimeout(() => finish(got > 0, ERR.TIMEOUT), timeoutMs);
+      res.on('data', (chunk) => {
+        got += chunk.length;
+        if (got >= maxBytes) finish(true);
+      });
+      res.on('end', () => finish(got > 0));
+      res.on('error', () => finish(false));
+      res.on('close', () => finish(got > 0));
+    });
+  }
+
+  /**
    * 添加任务：POST /torrents {action:'add',link,...} → TorrentStatus。
    * TorrServer 不在此处同步等待元数据（源码为 goroutine），拿到 hash 后由
    * 调用方轮询 info/list 等待 GotInfo（B3 起播闭环职责）。
@@ -277,6 +366,18 @@ function createTorrserverClient(cfg) {
   }
 
   /**
+   * B3：rqbit 同构入口——返回任务主键（hash），供 ipc-video 桥接层无差别消费。
+   * 与 add() 的区别仅在返回形态：add() 给完整 TorrentStatus，本方法只给 taskId。
+   * @param {string} link magnet / http(s) / torrs://
+   * @param {{title?:string, saveToDb?:boolean}} [options]
+   */
+  async function addMagnet(link, options) {
+    const r = await add(link, options);
+    if (!r || !r.ok) return r;
+    return { ok: true, data: String(r.data && r.data.hash || '') };
+  }
+
+  /**
    * 更新任务元数据：POST /torrents {action:'set',hash,...}。
    * 注意：MatriX.152 的 set 仅接受 title/poster/category/data，无选择性下载字段。
    */
@@ -295,13 +396,16 @@ function createTorrserverClient(cfg) {
   }
 
   /** 移除任务（保留缓存/文件语义由 RemoveCacheOnDrop 决定，待实测）。 */
-  async function remove(hash) {
+  async function remove(hash, options) {
     if (hash === undefined || hash === null || hash === '') return { ok: false, error: ERR.ARG };
+    // B3：rqbit 的 deleteFiles 二分在 TorrServer 无对应参数（rem/drop 的落盘语义
+    // 由引擎设置决定），此处显式忽略并留档，保持桥接层调用形态一致。
+    void options;
     const r = await requestJson('POST', '/torrents', {
       body: JSON.stringify({ action: 'rem', hash: String(hash) }), contentType: 'application/json',
     });
     if (!r.ok) return r;
-    return { ok: true, data: { hash: String(hash), removed: true } };
+    return { ok: true, data: { id: String(hash), deleted: true } };
   }
 
   /** 丢弃任务（不保留，语义待实测）。 */
@@ -365,7 +469,10 @@ function createTorrserverClient(cfg) {
   }
 
   return {
-    health, shutdown, settingsGet, settingsSet, list, info, stats, add, set, remove, drop, wipe,
+    // B3：provider 标记，供 ipc-video 桥接层无差别选择调用形态（rqbit 无此字段）
+    __provider: 'torrserver',
+    health, shutdown, settingsGet, settingsSet, list, info, stats, add, addMagnet, set,
+    remove, drop, wipe, prefetch,
     streamUrl, redactedStreamUrl, authHeader, redactedBaseUrl,
     __internals: { buildPath, classifyError, parseJsonBody, streamRangeHeader, baseUrl },
   };
@@ -379,6 +486,18 @@ function createTorrserverClient(cfg) {
 
 function numOrZero(v) { return typeof v === 'number' && Number.isFinite(v) ? v : 0; }
 
+/**
+ * B3：TorrServer TorrentStat 枚举（server/torr/state/state.go）→ 渲染层状态串。
+ * 0 added / 1 getting info / 2 preload / 3 working → streaming；
+ * 4 closed / 5 in db → cached（已完成落库，可续播）。
+ */
+function mapTorrStat(stat, statString) {
+  const n = numOrZero(stat);
+  if (n >= 4) return 'cached';
+  if (typeof statString === 'string' && statString) return 'streaming';
+  return 'streaming';
+}
+
 function normalizeStatus(s) {
   if (!s || typeof s !== 'object') return s;
   const files = Array.isArray(s.file_stats)
@@ -390,16 +509,30 @@ function normalizeStatus(s) {
       size: numOrZero(f.length),
     }))
     : [];
+  const hash = typeof s.hash === 'string' ? s.hash : '';
+  const loadedSize = numOrZero(s.loaded_size);
+  const torrentSize = numOrZero(s.torrent_size);
+  const finished = numOrZero(s.stat) >= 5
+    || (torrentSize > 0 && loadedSize >= torrentSize);
+  const seeders = numOrZero(s.connected_seeders);
+  const activePeers = numOrZero(s.active_peers);
   return {
     title: typeof s.title === 'string' ? s.title : '',
     category: typeof s.category === 'string' ? s.category : '',
     poster: typeof s.poster === 'string' ? s.poster : '',
-    hash: typeof s.hash === 'string' ? s.hash : '',
+    hash,
+    // B3：rqbit 同构字段——桥接层据此免分支识别列表行/任务主键
+    id: hash,
+    infoHash: hash,
     name: typeof s.name === 'string' ? s.name : '',
     stat: numOrZero(s.stat),
     statString: typeof s.stat_string === 'string' ? s.stat_string : '',
-    loadedSize: numOrZero(s.loaded_size),
-    torrentSize: numOrZero(s.torrent_size),
+    state: mapTorrStat(s.stat, s.stat_string),
+    loadedSize,
+    torrentSize,
+    progressBytes: loadedSize,
+    totalBytes: torrentSize,
+    finished,
     preloadedBytes: numOrZero(s.preloaded_bytes),
     preloadSize: numOrZero(s.preload_size),
     downloadSpeed: numOrZero(s.download_speed),
@@ -409,9 +542,17 @@ function normalizeStatus(s) {
     ulRateMbps: numOrZero(s.upload_speed) / (1024 * 1024),
     totalPeers: numOrZero(s.total_peers),
     pendingPeers: numOrZero(s.pending_peers),
-    activePeers: numOrZero(s.active_peers),
-    seeders: numOrZero(s.connected_seeders),
-    connectedSeeders: numOrZero(s.connected_seeders),
+    activePeers,
+    // B3：健康度——seeders 取 connected_seeders（引擎唯一真实做种数字段）；
+    // peers.live 用活跃 peer 数近似，不臆造 leechers。
+    seeders,
+    connectedSeeders: seeders,
+    peers: {
+      live: activePeers,
+      total: numOrZero(s.total_peers),
+      pending: numOrZero(s.pending_peers),
+      liveSeeders: seeders,
+    },
     files,
     fileCount: files.length,
   };
@@ -420,6 +561,34 @@ function normalizeStatus(s) {
 // ---------------------------------------------------------------------------
 //  默认传输层（node:http）
 // ---------------------------------------------------------------------------
+
+/**
+ * B3：原始流打开器——prefetch 只取首片后在回调里 destroy，不缓冲 body。
+ * 与 rqbit-client.defaultOpenStream 同构。
+ */
+function defaultOpenStream(opts) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    let req = null;
+    const done = (fn, v) => { if (!settled) { settled = true; if (timer) clearTimeout(timer); fn(v); } };
+    try {
+      req = http.request(opts.href, { method: opts.method, headers: opts.headers }, (res) => {
+        done(resolve, { status: res.statusCode, headers: res.headers, res });
+      });
+    } catch (err) {
+      done(reject, err);
+      return;
+    }
+    timer = setTimeout(() => {
+      try { req.destroy(new Error('timeout')); } catch (_) {}
+      done(reject, Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
+    }, opts.timeoutMs || DEFAULT_TIMEOUT_MS);
+    req.on('error', (err) => done(reject, err));
+    if (opts.body !== undefined && opts.body !== null) req.write(opts.body);
+    req.end();
+  });
+}
 
 function httpTransport(opts, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -450,5 +619,5 @@ function httpTransport(opts, timeoutMs) {
 
 module.exports = {
   createTorrserverClient, buildPath, streamRangeHeader, classifyError, normalizeStatus, ERR,
-  DEFAULT_TIMEOUT_MS,
+  DEFAULT_TIMEOUT_MS, DEFAULT_PREFETCH_BYTES, MAX_PREFETCH_BYTES, DEFAULT_PREFETCH_TIMEOUT_MS,
 };
