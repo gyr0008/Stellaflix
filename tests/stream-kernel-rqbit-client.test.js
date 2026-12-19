@@ -46,6 +46,8 @@ function loadClientModule() {
     Number,
     RegExp,
     Error,
+    setTimeout,
+    clearTimeout,
   };
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox, { filename: 'rqbit-client.js' });
@@ -275,4 +277,127 @@ test('B1-client：凭据在全部方法返回值与错误中零出现', async ()
   assert.strictEqual(flat.includes(PASS), false, '返回值不得含口令');
   assert.strictEqual(flat.includes(BASE), false, '返回值不得含 baseUrl');
   assert.strictEqual(flat.toLowerCase().includes('basic '), false, '返回值不得含鉴权头');
+});
+
+// ---- R2-2：冷启动预热（prefetch）契约 -------------------------------------
+
+/** 伪造一条可手动推进的响应流（仅 prefetch 使用，不走 transport）。 */
+function fakeRes() {
+  const handlers = {};
+  const res = {
+    on(ev, fn) { (handlers[ev] = handlers[ev] || []).push(fn); return res; },
+    destroy() { res._destroyed = true; (handlers.close || []).forEach((f) => f()); },
+    resume() { res._resumed = true; },
+    _emit(ev, arg) { (handlers[ev] || []).forEach((f) => f(arg)); },
+    _destroyed: false,
+    _resumed: false,
+  };
+  return res;
+}
+
+function clientWithStream(status, res, seen) {
+  return mod.createRqbitClient({
+    baseUrl: BASE, authUser: USER, authPassword: PASS,
+    openStream: (opts) => { if (seen) seen.push(opts); return Promise.resolve({ status, headers: { 'content-range': 'bytes 0-4095/4096' }, res }); },
+  });
+}
+
+test('R2-2-client：prefetch 带认证发小 Range，收到首片即断开', async () => {
+  const seen = [];
+  const res = fakeRes();
+  const c = clientWithStream(206, res, seen);
+  const p = c.prefetch(3, {});
+  await new Promise((r) => setTimeout(r, 0)); // 等监听器挂上
+  res._emit('data', Buffer.alloc(4096));
+  res._emit('end'); // 服务端提前收尾：已取到字节即算暖成功
+  const out = await p;
+  assert.deepStrictEqual(plain(out), {
+    ok: true,
+    data: { status: 206, contentRange: 'bytes 0-4095/4096', receivedBytes: 4096 },
+  });
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(seen[0].method, 'GET');
+  assert.ok(seen[0].href.endsWith('/torrents/3/stream/0'), seen[0].href);
+  assert.strictEqual(seen[0].headers.Range, 'bytes=0-' + (mod.DEFAULT_PREFETCH_BYTES - 1));
+  assert.strictEqual(seen[0].headers.Authorization.startsWith('Basic '), true);
+  assert.strictEqual(res._destroyed, true, '暖够首片应主动断开，不缓冲整部影片');
+});
+
+test('R2-2-client：prefetch 非 2xx 归一 HTTP_<status>，不误报成功', async () => {
+  const res = fakeRes();
+  const c = clientWithStream(404, res, null);
+  const out = await c.prefetch(3, {});
+  assert.deepStrictEqual(plain(out), { ok: false, error: 'HTTP_404' });
+  assert.strictEqual(res._resumed, true, '非 2xx 应丢弃响应体');
+});
+
+test('R2-2-client：prefetch 打开失败按传输错误归一（不泄漏上下文）', async () => {
+  const c = mod.createRqbitClient({
+    baseUrl: BASE, authUser: USER, authPassword: PASS,
+    openStream: () => Promise.reject(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })),
+  });
+  const out = await c.prefetch(3, {});
+  assert.deepStrictEqual(plain(out), { ok: false, error: 'RQBIT_TIMEOUT' });
+  assert.strictEqual(JSON.stringify(out).includes(BASE), false);
+});
+
+test('R2-2-client：prefetch 起点/下标/上限口径（maxBytes 封顶 MAX_PREFETCH_BYTES）', async () => {
+  const seen = [];
+  const res = fakeRes();
+  const c = clientWithStream(206, res, seen);
+  const p = c.prefetch(7, { fileIndex: 2, start: 1000, maxBytes: 999999999 });
+  await new Promise((r) => setTimeout(r, 0));
+  res._emit('data', Buffer.alloc(16));
+  res._emit('end');
+  const out = await p;
+  assert.strictEqual(out.ok, true);
+  assert.ok(seen[0].href.endsWith('/torrents/7/stream/2'), seen[0].href);
+  assert.strictEqual(seen[0].headers.Range, 'bytes=1000-' + (1000 + mod.MAX_PREFETCH_BYTES - 1));
+
+  const bad = await c.prefetch('', {});
+  assert.deepStrictEqual(plain(bad), { ok: false, error: 'RQBIT_INVALID_ARGUMENT' });
+  assert.strictEqual(seen.length, 1, '空 taskId 不应发请求');
+});
+
+test('R2-2-client：取满 maxBytes 即主动断开，不等 end', async () => {
+  const res = fakeRes();
+  const c = clientWithStream(206, res, null);
+  let ended = false;
+  res.on('end', () => { ended = true; });
+  const p = c.prefetch(1, { maxBytes: 8 }); // 上限内自定义小值，取满即断
+  await new Promise((r) => setTimeout(r, 0));
+  res._emit('data', Buffer.alloc(8));
+  const out = await p;
+  assert.deepStrictEqual(plain(out), { ok: true, data: { status: 206, contentRange: 'bytes 0-4095/4096', receivedBytes: 8 } });
+  assert.strictEqual(res._destroyed, true);
+  assert.strictEqual(ended, false, '无需等服务端收尾');
+});
+
+test('R2-2-client：body 阶段无字节到达也必须有界——超时归一 RQBIT_TIMEOUT', async () => {
+  const res = fakeRes(); // 只挂监听器，永不 emit：模拟冷启动回 206 却不给分片
+  const c = mod.createRqbitClient({
+    baseUrl: BASE, authUser: USER, authPassword: PASS,
+    openStream: () => Promise.resolve({ status: 206, headers: {}, res }),
+  });
+  const t0 = Date.now();
+  const out = await c.prefetch(1, { timeoutMs: 40 });
+  const dt = Date.now() - t0;
+  assert.deepStrictEqual(plain(out), { ok: false, error: 'RQBIT_TIMEOUT' });
+  assert.ok(dt < 2000, '应在超时预算内返回，实际 ' + dt + 'ms');
+  assert.strictEqual(res._destroyed, true, '超时应断开套接字');
+});
+
+test('R2-2-client：空响应体不算暖成功；end 且 0 字节归一失败', async () => {
+  const resBuf = fakeRes();
+  const cBuf = mod.createRqbitClient({
+    baseUrl: BASE, authUser: USER, authPassword: PASS,
+    openStream: () => Promise.resolve({ status: 206, headers: {}, res: Buffer.alloc(0) }),
+  });
+  assert.deepStrictEqual(plain(await cBuf.prefetch(1, {})), { ok: false, error: 'RQBIT_REQUEST_FAILED' });
+
+  const c = clientWithStream(206, resBuf, null);
+  const p = c.prefetch(1, {});
+  await new Promise((r) => setTimeout(r, 0));
+  resBuf._emit('end'); // 一个字节都没有
+  assert.deepStrictEqual(plain(await p), { ok: false, error: 'RQBIT_REQUEST_FAILED' });
 });

@@ -394,3 +394,55 @@ test('B2-ipc：list 行不携带 magnet/凭据等敏感字段', async () => {
   assert.strictEqual(Object.prototype.hasOwnProperty.call(row, 'magnet'), false);
   assert.strictEqual(JSON.stringify(row).indexOf('@'), -1);
 });
+
+test('R2-2：add 成功后后台预热首片（prefetch 目标文件下标）', async () => {
+  const pre = [];
+  const s = setup({
+    client: {
+      prefetch: (id, opts) => { pre.push([id, opts]); return Promise.resolve({ ok: true, data: { receivedBytes: 262144 } }); },
+    },
+  });
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  await new Promise((r2) => setTimeout(r2, 30)); // 预热刻意不阻塞返回，稍候再断言
+  assert.deepStrictEqual(norm(pre), [['task-1', { fileIndex: 0 }]], '应以选中文件下标预热');
+});
+
+test('R2-2：预热永不返回也不阻塞加任务（真 fire-and-forget）', async () => {
+  let preCalls = 0;
+  const s = setup({
+    client: {
+      // 模拟最坏情况：rqbit 接受了请求但迟迟不给字节（挂起的 Promise）
+      prefetch: () => { preCalls += 1; return new Promise(() => {}); },
+    },
+  });
+  const t0 = Date.now();
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  const dt = Date.now() - t0;
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+  assert.ok(dt < 500, '加任务不得等待预热，实际 ' + dt + 'ms');
+  assert.strictEqual(preCalls, 1);
+});
+
+test('R2-2：预热失败不得拖累加任务；缓存命中路径同样预热', async () => {
+  const badPre = [];
+  const s = setup({
+    client: {
+      prefetch: (id, opts) => { badPre.push([id, opts]); return Promise.reject(new Error('boom')); },
+    },
+  });
+  const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
+  assert.strictEqual(r.ok, true, '预热异常不得影响加任务结果');
+
+  const pre = [];
+  const s2 = setup({
+    client: {
+      prefetch: (id, opts) => { pre.push([id, opts]); return Promise.resolve({ ok: false, error: 'HTTP_404' }); },
+    },
+  });
+  await s2.handlers[CH.add](s2.env.trusted(), { magnet: MAGNET });
+  const r2 = await s2.handlers[CH.add](s2.env.trusted(), { magnet: MAGNET });
+  assert.strictEqual(r2.data.cached, true, '应命中缓存');
+  await new Promise((r3) => setTimeout(r3, 30));
+  assert.strictEqual(pre.length, 2, '新加与缓存命中各预热一次');
+});

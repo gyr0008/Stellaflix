@@ -41,6 +41,12 @@ const http = require('http');
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_BASE_URL = 'http://127.0.0.1:3030';
 
+// R2-2 冷启动预热（prefetch）口径：只拉首个小区间用于「暖内核 + 催首片」，
+// 不是下载；默认 256KiB 上限、20s 超时，均为可覆盖的保守值。
+const DEFAULT_PREFETCH_BYTES = 262144;
+const MAX_PREFETCH_BYTES = 1048576;
+const DEFAULT_PREFETCH_TIMEOUT_MS = 20000;
+
 /** 固定错误串（不含任何 URL / 凭据信息）。 */
 const ERR = {
   TIMEOUT: 'RQBIT_TIMEOUT',
@@ -114,6 +120,9 @@ function createRqbitClient(cfg) {
     Number.isFinite(Number(opts && opts.timeoutMs)) && Number(opts.timeoutMs) > 0
       ? Number(opts.timeoutMs) : timeoutMs);
   const transport = typeof c.transport === 'function' ? c.transport : defaultTransport;
+  // 原始流打开器：仅 prefetch 使用（Range 拉首片）。与 transport 分开，因为 transport
+  // 会把响应体整块读进内存（JSON API 场景），不能用于长流。测试可注入 cfg.openStream。
+  const openStream = typeof c.openStream === 'function' ? c.openStream : defaultOpenStream;
 
   /** 底层请求：返回 {status, headers, body}；异常向上传到 classify。 */
   async function rawRequest(method, pathname, opts) {
@@ -248,6 +257,79 @@ function createRqbitClient(cfg) {
   }
 
   /**
+   * R2-2 冷启动预热：对 `/torrents/{id}/stream/{idx}` 发一个小 Range 请求，
+   * 让 rqbit 提前向 peer 取回首片，避免用户点播放/seek 时首个区间因哈希校验阻塞。
+   * 语义是「暖内核」，不是下载：默认最多收 256KiB，且响应头与 body 两阶段都有超时
+   * （默认各 20s）；一旦暖到字节即视为成功并主动断开，失败只返回固定错误串。
+   * 调用方（主进程）只记日志、不影响加任务结果。
+   *
+   * @param {string|number} id
+   * @param {{fileIndex?:number, start?:number, maxBytes?:number, timeoutMs?:number}} [options]
+   */
+  async function prefetch(id, options) {
+    if (id === undefined || id === null || id === '') return { ok: false, error: ERR.ARG };
+    const o = options || {};
+    const idx = Number.isInteger(o.fileIndex) && o.fileIndex >= 0 ? o.fileIndex : 0;
+    const maxBytes = Math.max(1, Math.min(
+      Number.isFinite(Number(o.maxBytes)) && Number(o.maxBytes) > 0 ? Math.floor(Number(o.maxBytes)) : DEFAULT_PREFETCH_BYTES,
+      MAX_PREFETCH_BYTES));
+    // 起点只接受安全整数：内部调用固定传 0，这里只是把不变量固化，避免拼出荒谬 Range。
+    const startNum = Number(o.start);
+    const start = Number.isSafeInteger(startNum) && startNum >= 0 ? startNum : 0;
+    const timeoutMs = Number.isFinite(Number(o.timeoutMs)) && Number(o.timeoutMs) > 0
+      ? Number(o.timeoutMs) : DEFAULT_PREFETCH_TIMEOUT_MS;
+    const href = baseUrl + buildPath('/torrents/' + encodeURIComponent(id) + '/stream/' + idx);
+    const headers = { Authorization: authorization, Range: 'bytes=' + start + '-' + (start + maxBytes - 1) };
+
+    let opened;
+    try {
+      opened = await openStream({ href, method: 'GET', headers, timeoutMs });
+    } catch (err) {
+      return { ok: false, error: classifyError(err) };
+    }
+    const status = opened.status;
+    const openedHeaders = (opened && opened.headers && typeof opened.headers === 'object') ? opened.headers : {};
+    if (status !== 200 && status !== 206) {
+      // 排空并断开，避免错误响应被服务端挂着导致套接字游离
+      try { opened.res && opened.res.resume && opened.res.resume(); } catch (_) {}
+      try { opened.res && opened.res.destroy && opened.res.destroy(); } catch (_) {}
+      return { ok: false, error: 'HTTP_' + status };
+    }
+    const res = opened.res;
+    // 注入的 openStream 若直接给 Buffer/字符串体（无事件接口），按长度判定：0 字节不算暖成功。
+    if (!res || typeof res.on !== 'function') {
+      const len = res && res.length !== undefined ? res.length : (res ? String(res).length : 0);
+      return len > 0
+        ? { ok: true, data: { status, contentRange: String(openedHeaders['content-range'] || ''), receivedBytes: len } }
+        : { ok: false, error: ERR.REQUEST };
+    }
+    return await new Promise((resolve) => {
+      let got = 0;
+      let done = false;
+      let deadline = null;
+      const finish = (ok, errCode) => {
+        if (done) return;
+        done = true;
+        if (deadline) clearTimeout(deadline);
+        try { res.destroy && res.destroy(); } catch (_) {}
+        resolve(ok
+          ? { ok: true, data: { status, contentRange: String(openedHeaders['content-range'] || ''), receivedBytes: got } }
+          : { ok: false, error: errCode || ERR.REQUEST });
+      };
+      // P1：响应头到达后 body 阶段同样要有界——冷启动时 rqbit 可能回 206 却迟迟不给字节，
+      // 没有这道截止，Promise 会永久挂起、socket 累积。已暖到字节则视为成功。
+      deadline = setTimeout(() => finish(got > 0, ERR.TIMEOUT), timeoutMs);
+      res.on('data', (chunk) => {
+        got += chunk.length;
+        if (got >= maxBytes) finish(true);
+      });
+      res.on('end', () => finish(got > 0));
+      res.on('error', () => finish(false));
+      res.on('close', () => finish(got > 0));
+    });
+  }
+
+  /**
    * 本地流 URL（含 Basic Auth userinfo）——**仅限主进程内部使用**。
    * B2 凭据收紧后不再经 IPC 下发渲染层：渲染层只拿 redactedStreamUrl()，
    * 认证头由主进程在创建 mpv overlay 时按 taskId 注入 --http-header-fields。
@@ -281,7 +363,7 @@ function createRqbitClient(cfg) {
 
   return {
     health, list, info, stats, addMagnet, updateOnlyFiles,
-    pause, resume, remove, streamUrl, redactedStreamUrl, authHeader, redactedBaseUrl,
+    pause, resume, remove, prefetch, streamUrl, redactedStreamUrl, authHeader, redactedBaseUrl,
     __internals: { buildPath, classifyError, parseJsonBody, baseUrl },
   };
 }
@@ -355,6 +437,34 @@ function numOrZero(v) { return typeof v === 'number' && Number.isFinite(v) ? v :
 //  默认传输层（node:http）
 // ---------------------------------------------------------------------------
 
+/**
+ * 原始流打开器：立即返回响应元信息与可中断的 res 流（不缓冲 body）。
+ * prefetch 只取首片后在 finish 里 destroy，避免把整部影片读进内存。
+ */
+function defaultOpenStream(opts) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    let req = null;
+    const done = (fn, v) => { if (!settled) { settled = true; if (timer) clearTimeout(timer); fn(v); } };
+    try {
+      req = http.request(opts.href, { method: opts.method, headers: opts.headers }, (res) => {
+        done(resolve, { status: res.statusCode, headers: res.headers, res });
+      });
+    } catch (err) {
+      done(reject, err);
+      return;
+    }
+    timer = setTimeout(() => {
+      try { req.destroy(new Error('timeout')); } catch (_) {}
+      done(reject, Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
+    }, opts.timeoutMs || DEFAULT_TIMEOUT_MS);
+    req.on('error', (err) => done(reject, err));
+    if (opts.body !== undefined && opts.body !== null) req.write(opts.body);
+    req.end();
+  });
+}
+
 function httpTransport(opts, timeoutMs) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -382,4 +492,7 @@ function httpTransport(opts, timeoutMs) {
   });
 }
 
-module.exports = { createRqbitClient, buildPath, classifyError, ERR, DEFAULT_TIMEOUT_MS };
+module.exports = {
+  createRqbitClient, buildPath, classifyError, ERR, DEFAULT_TIMEOUT_MS,
+  DEFAULT_PREFETCH_BYTES, MAX_PREFETCH_BYTES, DEFAULT_PREFETCH_TIMEOUT_MS,
+};

@@ -256,7 +256,18 @@ function diagnoseRqbitExecutable(cfg) {
  * 构造 rqbit 启动参数数组——绝不拼接 shell 字符串。
  * 注意：全局选项必须在 `server start` 子命令之前，`--persistence-location`
  * 与 OUTPUT_FOLDER 属于 `server start`。
- * o.listenIp 默认 127.0.0.1；改成 0.0.0.0 / :: 会把 BT 监听暴露到局域网。
+ *
+ * 入站连接说明（R2-2 真机登记）：
+ *   o.listenIp 默认 127.0.0.1 —— BT 监听只绑回环，内核「只出不进」：可以主动连 tracker/DHT/其他
+ *   peer 取流，但公网 peer 无法反向连入本机，未做端口映射时 swarm 入站受限、吞吐偏低（实测 live_tcp
+ *   与下行明显低于可入站环境）。这是有意默认，避免把 P2P 监听口暴露到局域网。
+ *   需要改善入站的进阶做法（自行评估风险后操作）：
+ *     1) 首选：在路由器上对 BT 监听端口做端口映射（UPnP 已在参数里禁用）——这一步才是
+ *        让公网 peer 能反向连入的关键；
+ *     2) 或在应用配置里把 streamKernel.listenIp 改为 0.0.0.0 / 本机局域网 IP，并自行放行
+ *        防火墙。注意：只改绑定而不做端口映射/NAT，公网 peer 依旧连不进来，且监听面变大
+ *        会把 BT 口暴露到所在网络，仅建议在受信网络使用。
+ *   两种做法都不改变「不做种」口径（播毕/删除即 forget，非常驻做种）。
  */
 function buildLaunchArgs(opts) {
   const o = opts || {};

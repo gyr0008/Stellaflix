@@ -255,6 +255,25 @@ function streamTotalBytes(files) {
   return total;
 }
 
+/**
+ * R2-2 未决风险①处置：冷启动预热（prefetch）。
+ * 元数据落地 / 缓存命中后，后台发一个小 Range 请求催 rqbit 取首片，降低「点播放或 seek 时
+ * 首个区间因哈希校验阻塞数十秒」的概率。刻意不 await、失败只记日志：预热是优化而非正确性
+ * 前提，绝不拖累加任务返回。注意它只暖起始区间，跨区 seek 仍取决于该处分片是否已到。
+ */
+function prewarmStream(client, taskId, fileIndex, tag) {
+  if (!client || typeof client.prefetch !== 'function' || taskId === undefined || taskId === null || taskId === '') return;
+  const idx = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : 0;
+  try {
+    Promise.resolve(client.prefetch(String(taskId), { fileIndex: idx }))
+      .then(function (r) {
+        _log('stream prewarm ' + tag + ' ok=' + !!(r && r.ok)
+          + (r && r.ok ? ' bytes=' + (r.data && r.data.receivedBytes) : ' err=' + ((r && r.error) || 'none')));
+      })
+      .catch(function (e) { _log('stream prewarm ' + tag + ' failed ' + normalizeStreamError(e)); });
+  } catch (_) {}
+}
+
 /** 等待 metadata：轮询 info 直到有文件列表；内核不可用 → NOT_AVAILABLE；超时 → METADATA_TIMEOUT。 */
 async function waitForStreamMetadata(client, taskId, rt) {
   // C1 返修：与 addMagnet 同一预算口径，且带 30s 下限（避免配置过小造成空等误报）
@@ -655,6 +674,7 @@ function initIpc(options) {
           rt.store.touch(btih);
           rt.store.setLocked(btih, true); // 在用锁：起播/下载中不被 LRU 淘汰
           const idx = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : (existing.selected[0] || 0);
+          prewarmStream(liveClient, existing.taskId, idx, 'cache');
           return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: idx } };
         }
         _log('stream cache stale btih=' + btih + ' taskId=' + existing.taskId);
@@ -705,6 +725,9 @@ function initIpc(options) {
         const sel = await client.updateOnlyFiles(taskId, [chosen]);
         if (!sel || !sel.ok) _log('stream select failed btih=' + btih);
       }
+      // R2-2：后台暖首片，不阻塞返回。放在 updateOnlyFiles 之后，避免分片跨文件边界时
+      // 白拉其他文件的共享分片、或 file selection 变更打断进行中的预热流。
+      prewarmStream(client, taskId, chosen, 'add');
       return {
         ok: true,
         data: { btih, taskId, name: entry.name, cached: false, fileIndex: chosen, fileCount: meta.files.length },

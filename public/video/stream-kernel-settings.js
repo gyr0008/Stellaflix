@@ -125,6 +125,13 @@
     var statusEl = el('div', 'sfv-tmdb-settings-note', '内核状态：读取中…');
     card.appendChild(statusEl);
 
+    // R2-2 真机登记②的口径说明：默认只出不进，避免用户误以为「已开启内核就一定快」。
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      '入站说明：BT 监听默认只绑本机（127.0.0.1），仅主动连出、不接受外网入站；'
+      + '改善入站的首选是路由器端口映射（UPnP 已禁用）。也可在受信网络把配置 '
+      + 'streamKernel.listenIp 改为 0.0.0.0／局域网 IP 并放行防火墙——只做这一步而不做 '
+      + '端口映射/NAT，公网 peer 仍连不进来，且监听口会暴露到所在网络，风险自负。'));
+
     var errEl = el('div', 'sfv-tmdb-settings-err');
     errEl.style.display = 'none';
     card.appendChild(errEl);

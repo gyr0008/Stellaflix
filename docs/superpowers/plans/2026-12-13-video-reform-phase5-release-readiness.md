@@ -233,7 +233,7 @@
 - 证据：`_scratch/r2-2/`（magnet.json / swarm-probe.json / range-evidence.json / peers-evidence.json / rqbit-console.log）。
 - **Range 矩阵 PASS**：head/mid/tail/mid-again 均 `206` + 正确 `content-range` + 实收 4096B（热任务上 <10ms）；`suffix-control`（`bytes=-4096`）不受支持（客户端 45s 超时无响应）——与既有结论一致：**播放器必须使用显式起点区间**。首次 mid 请求在冷启动/校验期曾超时，属暂态；销项说明见下。
 - **peers**（8×10s 采样，`_scratch/r2-2/peers-evidence.json`）：公网 swarm 稳定连入；热态 `live_tcp` 15~17、`live_seeders` 14~15、`seen` 340→426、`known` ≈428~434、`dead` ~320、`queued` 0~21；下行 0.33~0.69 MiB/s，任务从 initializing（103MB）走到 live 且进度持续推进到 50.3%（2.93Gi/5.82Gi），ETA 收敛。协议面与采样前一次试探（live_tcp 峰值 5、0.03~0.2 MiB/s）差异为并发实例清理前后对比，以此段为准。
-- 未决风险（登记，不在本批修）：① `--listen-ip 127.0.0.1` 只出不进，未开端口映射时 swarm 入站受限、吞吐偏低；② suffix range 不受支持需在起播/seek 参数构造处保证显式起点；③ 冷启动后首次随机区间可能因校验阻塞数十秒，起播前应预热/预取。
+- 未决风险（原始登记）：① `--listen-ip 127.0.0.1` 只出不进，未开端口映射时 swarm 入站受限、吞吐偏低；② suffix range 不受支持需在起播/seek 参数构造处保证显式起点；③ 冷启动后首次随机区间可能因校验阻塞数十秒，起播前应预热/预取。**处置见下节「R2-2 未决风险处置」**（①③已处置，②保持开放）。
 
 ### R2-2 应用内 ±60s seek（PASS）
 
@@ -243,6 +243,20 @@
 - 取样轨迹（`_scratch/r2-4-seek/qa6-steps.json` 的 `seek_plus60`/`seek_minus60.samples`）：plus60 从 65.0 匀速走到 67.0（2s），minus60 从 7.0 走到 9.0，说明 seek 命中且播放连续、无卡顿回退。
 - 证据截图：`outputs/r2-2-seek-qa/shots/`（k01 进入 → k06 起播 → k07 起播稳定 → k08-seek-plus60 / k08-seek-minus60 跳转瞬间 → k10 跳后 → k11 离开后）。离开页面后 players=0 / overlays=0 / topWindows=0，无残留。
 - 备注（如实登记）：本地 swarm 秒级完成下载（stats `finished=true`），本次验证的是**渲染层 seek → IPC → mpv → rqbit Range** 链路的时序与落点，不等价于公网弱网下的 seek 冷启动；冷启动预取风险仍按上文未决风险③登记。
+
+### R2-2 未决风险处置（2026-12-19）
+
+**① 冷启动预热（prefetch）——已落地（缓解，非消除）**
+- `desktop/stream-kernel/rqbit-client.js` 新增 `prefetch(id, {fileIndex,start,maxBytes,timeoutMs})`：对 `/torrents/{id}/stream/{idx}` 发一个小 Range 请求（默认 256KiB、上限 1MiB、20s 超时），收到首片即主动断开，失败只归一固定错误串。为不把整部影片读进内存，传输层新增独立的「原始流打开器」`openStream`（与 JSON API 的 `transport` 分离），并支持测试注入。
+- `desktop/ipc-video.js` 新增 `prewarmStream()`：新加任务元数据落地后与缓存命中路径各调一次，**刻意不 await**（预热是优化而非正确性前提，失败只记日志）；多文件种子的预热放在 `updateOnly_files` 之后，避免跨文件共享分片白拉或选择集变更打断预热流。口径说明：只暖起始区间；跨区 seek 仍取决于目标分片是否已到，弱网下首次深跳仍有阻塞可能。
+- 回归用例：`tests/stream-kernel-rqbit-client.test.js` 新增 7 例，覆盖 Range/认证头与「取满即断」、非 2xx 归一、打开失败归一、起点/封顶口径与空 taskId、**body 阶段无字节到达的超时兜底**、空响应体不误报成功；`tests/stream-kernel-ipc.test.js` 新增 3 例，覆盖 add 后预热带目标文件下标、预热异常不影响结果且缓存命中也预热、**预热永不返回也不阻塞加任务**。响应头与 body 两阶段均有超时（默认各 20s），body 阶段不再无界；已暖到字节即算成功。
+
+**② `--listen-ip 127.0.0.1` 只出不进——已给出说明与配置引导**
+- 代码侧：`desktop/stream-kernel/index.js` 的 `buildLaunchArgs` 文档块写明默认回环＝仅主动连出、公网 peer 无法反向连入，并给出两条进阶路径（路由器端口映射 / 受信网络改 `streamKernel.listenIp` 并自行放行防火墙），同时注明这会把监听口暴露到所在网络、风险自负。
+- 用户侧：流式内核设置弹窗（`public/video/stream-kernel-settings.js`）新增「入站说明」常驻提示，避免用户误以为「开了内核就一定快」。
+- 未改动默认绑定（维持 127.0.0.1），因为放开监听面属于安全权衡，不应由本批替用户决定。
+
+**③ suffix range 不受支持**：维持开放。当前起播/seek 均构造显式起点区间，未见实际触发；若后续出现 suffix 用法需登记缺陷。
 
 ### R2-3：GUI 安装向导 + SmartScreen + 杀软实扫（PASS）
 
