@@ -11,6 +11,8 @@
  *      → 自动 download.addTorrent({url:magnet}) + toast，不弹手动面板；
  *   D2. C5.5 未命中清单（非回落错误码 / 未知 reason）→ 仍走原手动失败面板；
  *   D3. C5.5 自动转失败（桥不可用）→ 回落手动面板；同候选不重复自动转；
+ *   D5. C5.5 错误文案归一：带 IP/端口/res.body 的原文不得泄漏进 toast/面板；
+ *   D6. C5.5 bar 停滞钮自动失败后清去重标记，同轮再次点击可重试；
  *   D4. C5.5 三处回落清单（本文件 / route.js / player-bar）逐项相等；
  *   E. 代次守卫：旧候选迟到回调不得顶掉新起播（起播序号令牌）；
  *   F. C3 边看边删：用户关闭 → 对本轮 btih remove(deleteFiles=true)；
@@ -307,6 +309,72 @@ test('D3 自动转失败（桥不可用/addTorrent 失败）→ 回落手动面�
   assert.strictEqual(ctxBar.sf.torrentPlayback.isOpen(), false, '自动转成功后应关闭播放层');
 });
 
+test('D5 自动转失败原文（IP/端口/res.body）只泛化展示，不泄漏进 toast/面板', async () => {
+  const raw = 'add torrent failed: <html>192.168.1.5:8080/qbt resp body</html>';
+  const toasts = [];
+  const ctx = load({
+    route: () => Promise.resolve({ ok: true, data: { decision: 'qbt', reason: 'MODE_OFF' } }),
+  });
+  ctx.sf.detail.toast = (m) => toasts.push(String(m));
+  ctx.sf.download.addTorrent = () => Promise.resolve({ ok: false, error: raw });
+  ctx.sf.torrentPlayback.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+
+  const tip = ctx.body.querySelector('.sfv-torrent-panel-tip');
+  assert.ok(tip, '自动转失败应回落手动面板');
+  assert.match(tip.textContent, /自动转完整下载失败/, '应给固定中文提示');
+  const shown = [
+    tip.textContent,
+    ctx.body.querySelector('.sfv-torrent-status').textContent,
+    toasts.join('|'),
+  ].join('|');
+  for (const frag of ['192.168.1.5', '8080', '<html>', 'resp body']) {
+    assert.strictEqual(shown.indexOf(frag), -1, 'UI 不得泄漏远端原文片段：' + frag);
+  }
+
+  // 手动「转完整下载」失败路径同样只呈现固定文案
+  fire(findBtn(ctx, '转完整下载'), 'click');
+  await flush();
+  assert.ok(toasts.some((t) => /转完整下载失败/.test(t)), '手动失败应有固定提示');
+  for (const frag of ['192.168.1.5', '8080', '<html>', 'resp body']) {
+    assert.strictEqual(toasts.join('|').indexOf(frag), -1, 'toast 不得泄漏原文片段：' + frag);
+  }
+});
+
+test('D6 bar 停滞「转完整下载」自动失败后，再次点击可重试（去重标记已清除）', async () => {
+  let n = 0;
+  const gate = deferred();
+  const ctx = load();
+  ctx.sf.detail.toast = () => {};
+  ctx.sf.download.addTorrent = () => {
+    n += 1;
+    if (n === 1) return Promise.resolve({ ok: false, error: 'QBT_UNREACHABLE' });
+    return gate.p;
+  };
+  ctx.sf.torrentPlayback.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  const stalled = ctx.events.find((e) => e.ev === 'stalled');
+  assert.ok(stalled, '应订阅 stalled 事件');
+  stalled.cb({});
+  const fb = ctx.body.querySelector('#huilian-fallback-qbt');
+  assert.ok(fb, '停滞面板应提供「转完整下载」');
+
+  fire(fb, 'click');
+  await flush();
+  assert.strictEqual(n, 1, '首次点击发起一次自动转');
+  assert.ok(/自动转完整下载失败/.test(ctx.body.querySelector('.sfv-torrent-panel-tip').textContent),
+    '失败应收敛到层内失败面板');
+  assert.deepStrictEqual(ctx.sf.torrentPlayback._test._getAutoQbtTried(), [],
+    '失败必须清除 autoQbtTried，否则按钮静默失效');
+
+  fire(fb, 'click'); // 第二次不再被去重吞掉
+  await flush();
+  assert.strictEqual(n, 2, '同轮失败后应可再次点击重试');
+  gate.res({ ok: true, data: {} });
+  await flush();
+  assert.strictEqual(ctx.sf.torrentPlayback.isOpen(), false, '重试成功应收起播放层');
+});
+
 test('D4 C5.5 三处回落清单逐项相等（本文件 / route.js / player-bar 内联表）', () => {
   const route = require('../desktop/stream-kernel/route');
   const tpSrc = read('torrent-playback.js');
@@ -506,7 +574,12 @@ test('G 纯函数（沙盒内直读）：pickNextCandidate/statusText/describeEr
   assert.strictEqual(T.pickNextCandidate([A, { title: '无磁' }, B], {}, A), B, '无 magnet 候选跳过');
 
   assert.match(T.describeError('TORZNAB_NO_INDEXERS'), /索引器/);
-  assert.match(T.describeError('SOME_UNKNOWN'), /SOME_UNKNOWN/, '未知码原样带出便于报障');
+  assert.match(T.describeError('SOME_UNKNOWN'), /操作失败/, '未收录串只做泛化展示');
+  assert.strictEqual(
+    T.describeError('add torrent failed: 192.168.1.5:8080 <html>resp body</html>'),
+    '操作失败，请稍后重试',
+    '桥层原始 message（含 IP/端口/响应体）绝不回显');
+  assert.match(T.describeError('QBT_UNREACHABLE'), /qBt/, '已知 qBt 固定码有中文映射');
   assert.match(T.statusText({ state: 'downloading', progress: 0.5, seeders: 3 }), /下载中.*50%/);
   assert.match(T.statusText({ state: 'live' }), /下载中/, '内核 list state=live 应有中文映射');
   assert.match(T.statusText({ state: 'whatever' }), /whatever/, '未知状态原样呈现不臆造');

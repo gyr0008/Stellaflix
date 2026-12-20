@@ -165,6 +165,15 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 - **测试**：`tests/b5-torrent-playback.test.js` 扩至 17 例——四 route reason 自动分支、addMagnet/getUrl FALLBACK 自动分支（断言入参 magnet、流式任务回收、qBt 不被 download.delete）、非清单手动分支、自动失败回落与手动重试、bar 连点去重、三处清单一致性用例（含反向断言）。b5 全绿；相关套件 91/91。
 - **回归**：`node tests/run-all.js` 实测 **372/374**，余 2 失败均为并发会话新增模块的钉桩差异（`bundle-modules` / `platform-login-removal`，现场 135 vs 钉死 134），与本批无关；`npm run bundle` + `npm run bundle:check` 通过（bundle 产物按脚本改动重建）。
 
+#### C5.5 评审返修（C5.5-R1，2026-12-20）
+
+- **P2 错误文案归一**：`torrent-playback.describeError` 对**未收录 error 串**只做泛化展示（统一兜底「操作失败，请稍后重试」），不再把桥层原始 message 拼进 toast/面板——download.* 边界可能回传带 IP/端口/res.body 的原文；新增 `QBT_UNREACHABLE` / `QBT_NOT_FOUND` / `QBT_ADD_FAILED` 中文映射备用；头注释「桥层错误已是固定英文串」已纠正为「一律归一、未收录不泄露原文」。新增 D5 用例：模拟主进程返回含 IP/端口/`res.body` 的 message，断言 UI 只出现固定中文文案、零原文泄漏（自动与手动两条路径均覆盖）。
+- **P3 bar 回落按钮静默失效**：`autoFallbackToQbt` 在失败（桥不可用 / 缺 magnet / addTorrent 失败）时立即清除该候选的 `autoQbtTried` 标记，保证同一轮内再次点击 bar 停滞「转完整下载」可重新发起并获反馈；失败统一收敛到层内失败面板，避免 bar 降级面板与层内面板语义混淆。新增 D6 用例（首次失败清标记 → 二次点击重试成功关层）。
+- **P3 注释/结构**：删除头注释失真的「单文件 ≤ 500 行」；`convertToQbt(c,o,seq,handlers)` 成为唯一转换核心（只发起 addTorrent + 归一结果，不弹 toast/面板/关层），自动路径仅额外注入 toast/close/去重与失败回落，手动路径只注入提示文案，消除两份实现漂移。
+- **口径明确（登记）**：仅 **route reason 四值** 与 **addMagnet / getUrl 命中 FALLBACK_ERRORS** 的返回码才自动转 qBt；**播放中停滞（bar stalled）仍需用户点击**「转完整下载」，不自动触发。
+- **真机项登记（本环境不可得，待真机）**：① qBt 实机连通性（qbt-add 首启改密/连不上时 UI 是否只呈现固定中文文案、日志不含原文）；② 自动转收尾时序（addTorrent 返回 ok 后 qBt 任务在列表可见、已入队流式任务回收无残留、层/bar 收起时机）；③ 同一 magnet 是否被 qBt 重复入队（qBt 自身去重 vs `autoQbtTried` 各管一段）；④ bar 停滞按钮在「自动失败 → 同轮重试」链路中的可达性与反馈。
+- **测试**：`tests/b5-torrent-playback.test.js` 由 17 例扩至 **19 例**（新增 D5/D6），b5 全绿；全量回归见下条。
+
 ### C6 全量回归 + 收口（七期 C4）
 
 - 全量回归两种口径；回填进度表；CHANGELOG 增 v0.1.5 待发版草稿（不发布）；真机清单更新；遗留汇总（含体积变化、是否建议重打包）。

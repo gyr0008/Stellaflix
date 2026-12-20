@@ -14,7 +14,9 @@
  *
  * 安全：渲染层全程只拿无凭据 URL；Authorization 由主进程在 mpv-overlay-create
  * 内按 taskId 注入（见 desktop/ipc-video.js）。候选标题为远端不可信文本，
- * 一律走 textContent，禁止 innerHTML。错误码只展示固定英文串归一后的中文文案。
+ * 一律走 textContent，禁止 innerHTML。错误串一律经 describeError 归一为固定中文
+ * 文案——download.* 等桥接边界可能回传带 IP/端口/响应体的原始 message，
+ * 未收录串只做泛化展示，绝不把原文拼进 toast/面板（详见该函数注释）。
  *
  * 依赖：window.stellaflixVideo.{stream,download}（desktop/preload-video.js 白名单）、
  *       SFV.huilianPlayerBar（播控条）。
@@ -24,7 +26,8 @@
  * 不再仅弹手动面板；非清单错误仍走原失败面板。判据三处同源：本文件
  * QBT_ROUTE_REASONS / FALLBACK_ERROR_CODES、desktop/stream-kernel/route.js、
  * huilian-player-bar.js 内联表（一致性用例钉桩，见 tests/b5-torrent-playback.test.js）。
- * 单文件 ≤ 500 行；vm 沙盒可加载（无 document 时仅跑状态机，UI 方法安全空转）。
+ * 职责保持单一（候选 → 任务 → 起播编排）；vm 沙盒可加载（无 document 时仅跑
+ * 状态机，UI 方法安全空转）。
  */
 (function (global) {
   'use strict';
@@ -193,11 +196,16 @@
   }
 
   /**
-   * 固定错误码 → 中文文案。桥层错误已是固定英文串（不含 URL/凭据），此处只做展示归一。
-   * 未收录的码原样带出，便于用户报障，绝不拼接原始 message（可能含内部信息）。
+   * 固定错误码 → 中文文案。**未收录的串一律泛化展示，不拼接原文**：download.* 等
+   * 桥接边界未必回固定英文串（qbt-add 失败可能带 IP/端口/res.body），原样带出会把
+   * 内部/远端信息拼进 toast/面板。报障请查主进程日志（只记固定码 + btih）。
+   * 新增已知固定码时在此补中文映射即可；未知串只呈现统一兜底文案。
    */
   function describeError(code) {
     var map = {
+      QBT_UNREACHABLE: '完整下载服务不可达，请检查 qBt 是否在运行',
+      QBT_NOT_FOUND: '未找到 qBittorrent 程序',
+      QBT_ADD_FAILED: '加入完整下载任务失败',
       STREAM_UNAVAILABLE: '流式播放不可用（桌面版未就绪）',
       STREAM_DISABLED: '流式内核已在设置中关闭',
       STREAM_NOT_FRIENDLY: '该种子为多文件且当前处于灰度模式，已交完整下载',
@@ -230,7 +238,8 @@
       TORRSERVER_UNREADABLE: '流式内核分发包不可读'
     };
     var k = String(code || '');
-    return map[k] || ('种子任务失败（' + (k || 'UNKNOWN') + '）');
+    // 未收录串（含桥层原始 message）：只做泛化展示，绝不回显原文。
+    return map[k] || '操作失败，请稍后重试';
   }
 
   /** 路由 reason → 中文（route.js REASON 固定串）。 */
@@ -474,44 +483,56 @@
 
   /**
    * C5.5：交 qBt 的完整下载转换核心（自动分支与手动按钮共用，避免两份漂移）。
-   * 成功 → toast 固定文案 + 关闭本层；失败 → 仅 toast 固定文案（由调用方决定后续面板）。
+   * 只做「发起 addTorrent + 归一结果」，**不**弹 toast/面板、不关层——后续动作由调用方
+   * 按场景注入（handlers.success/fail/unavailable/missingMagnet）。失败原因一律经
+   * describeError 泛化，绝不外带原始 message（可能含 IP/端口/res.body）。
    * 注意：本函数只起 qBt 任务，**不**把该任务记入 addedBtihs，故边看边删/退出清理
    * 都不会误删 qBt 完整下载（qBt 任务本就不受边看边删约束）。
    */
-  function convertToQbt(c, o, seq) {
+  function convertToQbt(c, o, seq, handlers) {
+    var h = handlers || {};
     var b = bridge();
     var magnet = c && c.magnet;
     if (!b || !b.download || typeof b.download.addTorrent !== 'function') {
-      toast('下载桥不可用，无法转完整下载');
+      if (h.unavailable) h.unavailable();
       return Promise.resolve(false);
     }
-    if (!magnet) { toast('缺少可回传的磁力地址'); return Promise.resolve(false); }
+    if (!magnet) {
+      if (h.missingMagnet) h.missingMagnet();
+      return Promise.resolve(false);
+    }
     return Promise.resolve(b.download.addTorrent({ url: magnet })).then(function (res) {
       if (seq !== startSeq) return true; // 已作废旧代次：不提示、不再关层
       if (!res || !res.ok) {
-        toast('转完整下载失败：' + describeError((res && res.error) || 'BT_ADD_FAILED'));
+        if (h.fail) h.fail((res && res.error) || 'BT_ADD_FAILED');
         return false;
       }
-      toast('已改用完整下载（qBt）');
-      api.close();
+      if (h.success) h.success();
       return true;
     }).catch(function () {
-      if (seq === startSeq) toast('转完整下载失败');
+      if (seq === startSeq && h.fail) h.fail('BT_ADD_FAILED');
       return false;
     });
   }
 
-  /** 手动/面板「转完整下载」：走共享转换核心（失败仅提示，不重复弹面板）。 */
+  /** 手动/面板「转完整下载」：共享核心 + 手动文案（失败仅提示，不重复弹面板）。 */
   function fallbackToQbt(c, o, seq) {
     if (seq !== startSeq) return;
-    convertToQbt(c, o, seq);
+    convertToQbt(c, o, seq, {
+      success: function () { toast('已改用完整下载（qBt）'); api.close(); },
+      fail: function (code) { toast('转完整下载失败：' + describeError(code)); },
+      unavailable: function () { toast('下载桥不可用，无法转完整下载'); },
+      missingMagnet: function () { toast('缺少可回传的磁力地址'); }
+    });
   }
 
   /**
    * C5.5 自动转 qBt：命中封闭清单时调用，**不弹手动面板**。
    * - 同一候选每轮只自动一次（autoQbtTried），避免连点/迟到回调造成重复起任务；
-   * - 桥不可用 / 缺 magnet / addTorrent 失败 → 回落原手动失败面板并提示，
-   *   保留「换源重试 / 手动转完整下载 / 关闭」（与未命中清单时同口径）。
+   *   但**失败即清除标记**，保证同一轮内再次点击（如 bar 停滞钮）可重试并获反馈，
+   *   不再静默失效；
+   * - 失败统一回落原手动失败面板（换源重试 / 手动转完整下载 / 关闭，与未命中清单同口径），
+   *   避免 bar 降级面板与层内失败面板各说各话。
    * @param {string} [hit] 命中的 reason/code（用于判断是否全局策略拒绝换源）
    */
   function autoFallbackToQbt(c, o, seq, hit) {
@@ -519,29 +540,20 @@
     var id = candidateId(c);
     if (id && autoQbtTried[id]) return; // 同一候选不重复自动转
     if (id) autoQbtTried[id] = true;
-    var b = bridge();
-    var magnet = c && c.magnet;
-    if (!b || !b.download || typeof b.download.addTorrent !== 'function' || !magnet) {
-      fail('BT_ADD_FAILED', '自动转完整下载失败（下载桥不可用），请手动重试', c, o, seq,
-        !(hit === 'MODE_OFF' || hit === 'KERNEL_QBT'));
-      return;
+    var canRetry = !(hit === 'MODE_OFF' || hit === 'KERNEL_QBT');
+    function settleFailure(text) {
+      if (id) delete autoQbtTried[id]; // 失败即放开去重：同轮可再次点击重试
+      fail('BT_ADD_FAILED', text, c, o, seq, canRetry);
     }
     setStatus('正在转完整下载…');
-    Promise.resolve(b.download.addTorrent({ url: magnet })).then(function (res) {
-      if (seq !== startSeq) return;
-      if (!res || !res.ok) {
-        fail((res && res.error) || 'BT_ADD_FAILED',
-          '自动转完整下载失败：' + describeError((res && res.error) || 'BT_ADD_FAILED'),
-          c, o, seq, !(hit === 'MODE_OFF' || hit === 'KERNEL_QBT'));
-        return;
-      }
-      toast('已改用完整下载（qBt）');
-      api.close(); // 复用 close 语义：拆层/销 bar/回收已入队流式任务（未建成则幂等空转）
-    }).catch(function () {
-      if (seq === startSeq) {
-        fail('BT_ADD_FAILED', '自动转完整下载失败，请手动重试', c, o, seq,
-          !(hit === 'MODE_OFF' || hit === 'KERNEL_QBT'));
-      }
+    convertToQbt(c, o, seq, {
+      success: function () {
+        toast('已改用完整下载（qBt）');
+        api.close(); // 复用 close 语义：拆层/销 bar/回收已入队流式任务（未建成则幂等空转）
+      },
+      fail: function (code) { settleFailure('自动转完整下载失败：' + describeError(code)); },
+      unavailable: function () { settleFailure('自动转完整下载失败（下载桥不可用），请手动重试'); },
+      missingMagnet: function () { settleFailure('自动转完整下载失败（缺少磁力地址），请手动重试'); }
     });
   }
 
