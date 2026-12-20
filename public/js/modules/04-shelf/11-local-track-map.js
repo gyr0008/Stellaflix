@@ -228,6 +228,26 @@ function findLocalLyricFile(audioFile, maps) {
   return candidates.length ? candidates[0] : null;
 }
 /**
+ * 读取并解析旁挂歌词文件（B1）：KRC/QRC 先解密解压，再按扩展名/内容分发到多格式解析器，
+ * 统一产出结构化行与可回写的标准 LRC 文本。下游（06-lyrics 等）仍只认 `[mm:ss.xx]`，
+ * 所以这里同时给出序列化文本；解析不出时间轴时退回原始文本，保持既有降级行为。
+ * @param {object} file 歌词文件。
+ * @returns {Promise<{text:string, lines:Array<object>, format:string, offset:number}>} 解析结果。
+ */
+async function readLocalSidecarLyric(file) {
+  if (!file) return { text: '', lines: [], format: 'none', offset: 0 };
+  var bytes = await readLocalTextFileBytes(file);
+  var rawText = bytes ? await decodeLyricFileBuffer(bytes) : '';
+  var parsed = parseSidecarLyricText(rawText, localLyricFileExt(file));
+  var hasLines = !!(parsed && parsed.lines && parsed.lines.length);
+  return {
+    text: hasLines ? parsed.text : String(rawText || ''),
+    lines: parsed ? parsed.lines : [],
+    format: parsed ? parsed.format : 'none',
+    offset: parsed ? parsed.offset : 0
+  };
+}
+/**
  * 构建本地封面文件索引。大文件夹导入时避免 filter/forEach 链式中间数组，降低导入前主线程分配。
  * @param {FileList|Array<object>} files 导入文件集合。
  * @returns {{byPath: object, byBase: object, byLoose: object, byDirNamed: object}} 封面匹配索引。

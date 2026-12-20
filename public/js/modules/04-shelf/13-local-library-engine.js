@@ -213,11 +213,13 @@ async function parseLocalTrackMetadata(song, folderPath) {
       song.lyricSource = song.lyricSource || 'embedded';
       hasLyric = true;
     }
-    // 旁挂歌词：同目录歌词文件走 readLocalLyricText（= 参照库 L33833 的旁挂入口，
-    // 内部按内容特征分 KRC/QRC 加密与明文，改后缀名也能认出来）。
+    // 旁挂歌词：同目录歌词文件走 readLocalSidecarLyric（B1）——内部先按内容特征解密
+    // KRC/QRC，再按扩展名/内容分发到 SRT/ASS/VTT/TTML/增强 LRC 等解析器，产出统一行模型
+    // 并序列化回标准 LRC 文本；解析不出时间轴时退回原始文本（既有降级行为不变）。
     if (!hasLyric && song.localLyricFile) {
       try {
-        var sideText = await readLocalLyricText(song.localLyricFile);
+        var sidecar = await readLocalSidecarLyric(song.localLyricFile);
+        var sideText = sidecar && sidecar.text ? sidecar.text : '';
         if (sideText) {
           song.localLyricText = sideText;
           song.lyric = sideText;

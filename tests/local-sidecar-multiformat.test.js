@@ -1,0 +1,358 @@
+'use strict';
+
+// 歌词能力补齐 B1：旁挂多格式时间轴解析回归。
+// 覆盖 SRT / ASS / SSA / WebVTT / TTML / 增强型 LRC（含 [offset:]）与 KRC/QRC 明文，
+// 统一入口 parseSidecarLyricText 的行模型、坏例降级、序列化回写与引擎读取接线。
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function read(p) { return fs.readFileSync(path.join(__dirname, '..', p), 'utf8'); }
+function stripHeader(src) {
+  const lines = src.split('\n');
+  let i = 0;
+  while (i < lines.length && (lines[i].startsWith('//') || lines[i].trim() === '')) i += 1;
+  return lines.slice(i).join('\n');
+}
+function near(actual, expected, eps = 1e-6, message = '') {
+  if (typeof eps === 'string') { message = eps; eps = 1e-6; }
+  assert.ok(Math.abs(Number(actual) - Number(expected)) <= eps, message || `期望约 ${expected}，实际 ${actual}`);
+}
+function emptyLines(result) {
+  assert.equal(Array.isArray(result.lines) && result.lines.length, 0, '应为空行');
+}
+
+function boot() {
+  const store = new Map();
+  const context = {
+    Array, ArrayBuffer, Blob, Buffer, Error, Intl, JSON, Math, Number, Object, Promise, String,
+    Uint8Array, Int32Array, TextDecoder, URL, atob, btoa, Response, DecompressionStream,
+    console: { warn: () => {}, log: () => {} },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+    },
+    hydrateCustomCover: (song) => song,
+    songCustomLyricKey: (song) => (song && song.name ? 'key:' + song.name : ''),
+    LOCAL_LYRIC_PICK_STORE_KEY: 'stellaflix-local-lyric-picks-v1',
+    localLyricPicks: {},
+    localLyricPicksHydrated: false,
+    window: { TextDecoder },
+  };
+  vm.runInNewContext(
+    stripHeader(read('public/js/modules/04-shelf/11-local-track-map.js')) + '\n'
+    + stripHeader(read('public/js/modules/04-shelf/10-local-tag-parser.js')),
+    context
+  );
+  return context;
+}
+
+const SRT = [
+  '1',
+  '00:00:01,000 --> 00:00:04,000',
+  '第一句歌词',
+  '',
+  '2',
+  '00:00:05,500 --> 00:00:07,000',
+  '第二句 <b>加粗</b>',
+  '',
+].join('\n');
+
+const VTT = [
+  'WEBVTT',
+  '',
+  '1',
+  '00:01.000 --> 00:04.000',
+  '第一句歌词',
+  '',
+  '2',
+  '00:05.500 --> 00:07.000',
+  '第二句 &amp; 尾声',
+  '',
+].join('\n');
+
+const ASS = [
+  '[Script Info]',
+  'Title: 测试',
+  '',
+  '[V4+ Styles]',
+  'Format: Name, Fontname',
+  'Style: Default,,12',
+  '',
+  '[Events]',
+  'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  'Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,第一句歌词',
+  'Dialogue: 0,0:00:05.50,0:00:07.00,Default,,0,0,0,,第二句,含逗号',
+  '',
+].join('\n');
+
+const SSA = [
+  '[Script Info]',
+  'Title: 测试',
+  '',
+  '[V4 Styles]',
+  'Format: Name, Fontname',
+  'Style: Default,,12',
+  '',
+  '[Events]',
+  'Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  'Dialogue: Marked=0,0:00:01.00,0:00:04.00,Default,,0,0,0,,SSA 第一句',
+  '',
+].join('\n');
+
+const TTML = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="zh">',
+  '<body><div>',
+  '<p begin="00:00:01.500" end="00:00:04.000">第一句 <span>歌词</span></p>',
+  '<p begin="00:00:05.000" end="00:00:07.000">第二句 &amp; 尾声</p>',
+  '</div></body>',
+  '</tt>',
+].join('\n');
+
+const ENHANCED_LRC = [
+  '[ti:歌名]',
+  '[ar:歌手]',
+  '[offset:-200]',
+  '[00:01.50]<0,120>逐<120,130>字',
+  '[00:04.00]整行歌词',
+  '',
+].join('\n');
+
+const KRC_PLAIN = [
+  '[ar:测试歌手]',
+  '[offset:500]',
+  '[4898,1738]<0,312,0>海<312,293,0>阔<605,293,0>天',
+  '[7000,1500]<0,400,0>空',
+  '',
+].join('\n');
+
+const QRC_PLAIN = [
+  '[1000,500]你(0,150)好(150,200)世界(350,150)',
+  '[2000,600]<0,250>第<250,250>二',
+  '',
+].join('\n');
+
+test('SRT：正例产出正确的行级时间轴与文本', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(SRT, 'srt');
+  assert.equal(r.format, 'srt');
+  assert.equal(r.lines.length, 2);
+  near(r.lines[0].start, 1.0);
+  near(r.lines[0].t, 1.0);
+  assert.equal(r.lines[0].text, '第一句歌词');
+  near(r.lines[1].start, 5.5);
+  assert.equal(r.lines[1].text, '第二句 加粗', '应剥掉字幕标记');
+});
+
+test('SRT：坏例（无时间轴/空内容）安全降级为空行', () => {
+  const ctx = boot();
+  emptyLines(ctx.parseSidecarLyricText('没有时间轴的纯文本', 'srt'));
+  emptyLines(ctx.parseSidecarLyricText('', 'srt'));
+  emptyLines(ctx.parseSidecarLyricText(null, 'srt'));
+});
+
+test('ASS：正例按 Format 的 Text 字段取正文并保留转义逗号', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(ASS, 'ass');
+  assert.equal(r.lines.length, 2);
+  near(r.lines[0].start, 1.0);
+  assert.equal(r.lines[0].text, '第一句歌词');
+  near(r.lines[1].start, 5.5);
+  assert.equal(r.lines[1].text, '第二句,含逗号');
+});
+
+test('ASS：坏例（只有 [Script Info]）安全降级为空行', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText('[Script Info]\nTitle: 无事件段\n', 'ass');
+  emptyLines(r);
+});
+
+test('SSA：正例走同一解析器且不吃 [V4 Styles] 段', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(SSA, 'ssa');
+  assert.equal(r.format, 'ssa');
+  assert.equal(r.lines.length, 1);
+  near(r.lines[0].start, 1.0);
+  assert.equal(r.lines[0].text, 'SSA 第一句');
+});
+
+test('SSA：坏例（空文件）安全降级为空行', () => {
+  const ctx = boot();
+  emptyLines(ctx.parseSidecarLyricText('', 'ssa'));
+});
+
+test('WebVTT：正例解析时钟与实体', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(VTT, 'vtt');
+  assert.equal(r.lines.length, 2);
+  near(r.lines[0].start, 1.0);
+  assert.equal(r.lines[0].text, '第一句歌词');
+  near(r.lines[1].start, 5.5);
+  assert.equal(r.lines[1].text, '第二句 & 尾声', '应解码 XML 实体');
+});
+
+test('WebVTT：坏例（只有头与 NOTE 块）安全降级为空行', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText('WEBVTT\n\nNOTE 无时间轴\n', 'vtt');
+  emptyLines(r);
+});
+
+test('TTML：正例解析 p 的 begin/end 并剥内部 span', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(TTML, 'ttml');
+  assert.equal(r.lines.length, 2);
+  near(r.lines[0].start, 1.5);
+  assert.equal(r.lines[0].text, '第一句 歌词');
+  near(r.lines[1].start, 5.0);
+  assert.equal(r.lines[1].text, '第二句 & 尾声');
+});
+
+test('TTML：坏例（无 p 节点）安全降级为空行', () => {
+  const ctx = boot();
+  emptyLines(ctx.parseSidecarLyricText('<tt><body><div></div></body></tt>', 'ttml'));
+});
+
+test('增强 LRC：[offset:] 生效，[ti/ar] 不进歌词行，逐字可用', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(ENHANCED_LRC, 'lrc');
+  near(r.offset, -0.2);
+  assert.equal(r.lines.length, 2, '元数据行不得成为歌词行');
+  near(r.lines[0].start, 1.3, '00:01.50 加 -200ms');
+  assert.equal(r.lines[0].text, '逐字');
+  assert.ok(Array.isArray(r.lines[0].words) && r.lines[0].words.length === 2, '应产出逐字');
+  near(r.lines[0].words[0].start, 1.3);
+  near(r.lines[0].words[1].start, 1.42);
+  near(r.lines[1].start, 3.8, '00:04.00 加 -200ms');
+  assert.equal(r.lines[1].text, '整行歌词');
+});
+
+test('增强 LRC：坏例（只有元数据）安全降级为空行', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText('[ti:只有元数据]\n[ar:歌手]\n[al:专辑]', 'lrc');
+  emptyLines(r);
+  assert.equal(r.text, '');
+});
+
+test('KRC 明文：解密产物不再退化为裸文本，行级与逐字时间都可用', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(KRC_PLAIN, 'krc');
+  assert.equal(r.format, 'krc');
+  near(r.offset, 0.5);
+  assert.equal(r.lines.length, 2);
+  near(r.lines[0].start, 5.398, '4898ms + 500ms');
+  assert.equal(r.lines[0].text, '海阔天');
+  assert.ok(r.lines[0].words && r.lines[0].words.length === 3, '应产出逐字');
+  near(r.lines[0].words[1].start, 5.398 + 0.312);
+  near(r.lines[1].start, 7.5);
+});
+
+test('QRC 明文：圆括号逐字标注产出文本与逐字', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(QRC_PLAIN, 'qrc');
+  assert.equal(r.format, 'qrc');
+  assert.equal(r.lines.length, 2);
+  near(r.lines[0].start, 1.0);
+  assert.equal(r.lines[0].text, '你好世界');
+  assert.ok(r.lines[0].words && r.lines[0].words.length === 4, '应产出逐字');
+  near(r.lines[0].words[0].start, 1.0);
+  near(r.lines[1].start, 2.0);
+  assert.equal(r.lines[1].text, '第二');
+});
+
+test('未知扩展名：按内容嗅探格式（SRT/LRC/KRC）', () => {
+  const ctx = boot();
+  assert.equal(ctx.parseSidecarLyricText(SRT, '').format, 'srt');
+  assert.equal(ctx.parseSidecarLyricText('[00:01.00]嗅探', '').format, 'lrc');
+  assert.equal(ctx.parseSidecarLyricText('[1000,500]<0,120>嗅', '').format, 'krc');
+});
+
+test('序列化回标准 LRC 后可被再次解析（下游桥）', () => {
+  const ctx = boot();
+  const first = ctx.parseSidecarLyricText(SRT, 'srt');
+  assert.ok(first.text.indexOf('[00:01.000]') === 0, '首行应为 LRC 时间标签');
+  const second = ctx.parseSidecarLyricText(first.text, 'lrc');
+  assert.equal(second.lines.length, first.lines.length);
+  for (let i = 0; i < first.lines.length; i++) {
+    near(second.lines[i].start, first.lines[i].start);
+    assert.equal(second.lines[i].text, first.lines[i].text);
+  }
+});
+
+test('readLocalSidecarLyric：File 字节经解码后给出结构化行与 LRC 文本', async () => {
+  const ctx = boot();
+  const bytes = new Uint8Array(Buffer.from(SRT, 'utf8'));
+  const file = { name: 'song.srt', arrayBuffer: async () => bytes };
+  const out = await ctx.readLocalSidecarLyric(file);
+  assert.equal(out.format, 'srt');
+  assert.equal(out.lines.length, 2);
+  assert.equal(out.text, ctx.serializeLyricLinesToLrc(out.lines));
+  assert.ok(out.text.indexOf('[00:01.000]第一句歌词') >= 0);
+});
+
+test('readLocalSidecarLyric：解析不出时间轴时退回原始文本', async () => {
+  const ctx = boot();
+  const raw = '纯文本没有时间轴';
+  const bytes = new Uint8Array(Buffer.from(raw, 'utf8'));
+  const file = { name: 'song.txt', arrayBuffer: async () => bytes };
+  const out = await ctx.readLocalSidecarLyric(file);
+  assert.equal(out.lines.length, 0, '应为空行');
+  assert.equal(out.text, raw, '无时间轴时保持既有降级行为');
+});
+
+test('引擎接线：旁挂 SRT 经 readLocalSidecarLyric 进入 song.lyric（标准 LRC 文本）', async () => {
+  const root = 'D:\\Music';
+  const enc = (p) => 'http://127.0.0.1:3000/api/local-file?path=' + encodeURIComponent(p);
+  const audioPath = root + '\\track.flac';
+  const lrcPath = root + '\\track.srt';
+  const srtBytes = Buffer.from(SRT, 'utf8');
+  const mk = (fullPath, name, type, size) => ({
+    name, fullPath, filePath: fullPath, url: enc(fullPath), relativePath: name, webkitRelativePath: name,
+    size, lastModified: 1, type,
+  });
+  const context = {
+    Array, Blob, URL, Error, Intl, Map, Math, Number, Object, Promise, String, TextDecoder, Uint8Array, atob, btoa,
+    LOCAL_ASSET_LIGHT_SCAN_BYTES: 4 * 1024 * 1024,
+    console: { warn: () => {}, log: () => {} },
+    hydrateCustomCover: (song) => song,
+    playQueue: [], currentIdx: -1,
+    localLibraryDbState: { probed: false, available: false, promise: null, status: null },
+    callLocalLibraryDb: (method, a) => {
+      if (method === 'loadLocalLibraryDbRoot') {
+        return Promise.resolve({
+          ok: true, folderPath: a, savedAt: 1,
+          files: [mk(audioPath, 'track.flac', 'audio/flac', 10), mk(lrcPath, 'track.srt', 'application/x-subrip', srtBytes.length)],
+          index: { records: {} },
+        });
+      }
+      if (method === 'readLocalLibraryDbAssets') return Promise.resolve({ ok: true, records: {} });
+      if (method === 'readLocalLibraryDbLyrics') return Promise.resolve({ ok: true, records: {} });
+      return Promise.resolve(null);
+    },
+    window: {
+      desktopWindow: {
+        isDesktop: true,
+        readLocalFileRange: (fp) => {
+          if (fp !== lrcPath) return Promise.resolve({ ok: true, base64Chunks: [], byteLength: 0 });
+          return Promise.resolve({ ok: true, base64Chunks: [srtBytes.toString('base64')], byteLength: srtBytes.length });
+        },
+      },
+    },
+  };
+  vm.runInNewContext(
+    stripHeader(read('public/js/modules/04-shelf/11-local-track-map.js')) + '\n'
+    + stripHeader(read('public/js/modules/04-shelf/10-local-tag-parser.js')) + '\n'
+    + stripHeader(read('public/js/modules/04-shelf/13-local-library-engine.js')),
+    context
+  );
+  await context.hydrateLocalLibraryRoot(root);
+  const res = await context.parseLocalLibraryRootMetadata(root);
+  assert.equal(res.ok, true);
+  const song = context.getLocalLibraryTracks()[0];
+  assert.equal(song.hasLyric, true);
+  assert.ok(String(song.lyric).indexOf('[00:01.000]第一句歌词') >= 0, 'song.lyric 应为标准 LRC 文本');
+  assert.ok(String(song.localLyricText).indexOf('[00:05.500]第二句 加粗') >= 0, 'localLyricText 应同步');
+});

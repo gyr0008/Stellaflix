@@ -452,6 +452,587 @@ async function readLocalLyricText(file) {
   var bytes = await readLocalTextFileBytes(file);
   return bytes ? await decodeLyricFileBuffer(bytes) : '';
 }
+// ============================================================================
+// 旁挂/内嵌多格式歌词时间轴解析（歌词能力补齐 B1）
+// 目标：SRT / ASS / SSA / WebVTT / TTML / 增强型 LRC（含逐字与 [offset:]）统一成
+//   与在线层一致的行模型（start/t/text，逐字字段可选），并可序列化回标准 LRC 文本，
+//   让仍只认 [mm:ss.xx] 的下游（06-lyrics 等）无需改造即可显示时间轴。
+// 边界：只做旁路新增，不重构既有解析器；M4A/AAC 内嵌提取不在本批范围。
+// 说明：行对象同时给 start 与 t（同值），既满足旁挂行模型的 start/text 口径，
+//   也与在线层 parseLyricText/parseYrcText 的 t/text 形状兼容，便于后续批次复用。
+// ============================================================================
+var LOCAL_SIDECAR_CLOCK_TAG_BODY_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+var LOCAL_SIDECAR_MS_HEADER_TAG_RE = /^\s*\[(\d+)\s*,\s*(\d+)(?:\s*,\s*\d+)?\]/;
+var LOCAL_SIDECAR_OFFSET_TAG_RE = /^\s*\[\s*offset\s*:\s*([+-]?\d+(?:\.\d+)?)\s*\]/i;
+var LOCAL_SIDECAR_INLINE_ANGLE_RE = /<([^<>]*)>/g;
+var LOCAL_SIDECAR_INLINE_PAREN_RE = /\(([^()]*)\)/g;
+
+/**
+ * 归一化歌词文本：去 BOM、统一换行。
+ * @param {*} text 原始文本。
+ * @returns {string} 归一化后的文本。
+ */
+function sidecarLyricNormalizeText(text) {
+  return String(text == null ? '' : text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+}
+/**
+ * LRC 风格时钟转秒。`mm:ss.xx` 与 `mm:ss` 都收；小数位按位权换算（.5 = 0.5 秒）。
+ * @param {string} min 分。
+ * @param {string} sec 秒。
+ * @param {string} frac 小数秒。
+ * @returns {number} 秒数。
+ */
+function sidecarLyricClockToSeconds(min, sec, frac) {
+  var minutes = parseInt(min, 10) || 0;
+  var seconds = parseInt(sec, 10) || 0;
+  var fraction = String(frac == null ? '' : frac);
+  var fracSeconds = fraction ? (parseInt(fraction, 10) || 0) / Math.pow(10, Math.min(3, fraction.length)) : 0;
+  return Math.max(0, minutes * 60 + seconds + fracSeconds);
+}
+/**
+ * 时分秒时钟转秒（SRT/VTT/TTML 用）。
+ * @param {string} hour 时（可空）。
+ * @param {string} minute 分。
+ * @param {string} second 秒。
+ * @param {string} frac 小数秒。
+ * @returns {number} 秒数。
+ */
+function sidecarLyricHmsToSeconds(hour, minute, second, frac) {
+  var hours = hour ? (parseInt(hour, 10) || 0) : 0;
+  var minutes = parseInt(minute, 10) || 0;
+  var seconds = parseInt(second, 10) || 0;
+  var fraction = String(frac == null ? '' : frac);
+  var fracSeconds = fraction ? (parseInt(fraction, 10) || 0) / Math.pow(10, Math.min(3, fraction.length)) : 0;
+  return Math.max(0, hours * 3600 + minutes * 60 + seconds + fracSeconds);
+}
+/**
+ * ASS/SSA 的 `h:mm:ss.cc` 时间转秒。
+ * @param {*} raw 原始时间字段。
+ * @returns {number} 秒数；解析失败返回 0。
+ */
+function sidecarLyricAssTimeToSeconds(raw) {
+  var m = String(raw == null ? '' : raw).trim().match(/^(\d+):(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?$/);
+  if (!m) return 0;
+  var frac = m[4] ? (parseInt(m[4], 10) || 0) / Math.pow(10, Math.min(2, m[4].length)) : 0;
+  return Math.max(0, (parseInt(m[1], 10) || 0) * 3600 + (parseInt(m[2], 10) || 0) * 60 + (parseInt(m[3], 10) || 0) + frac);
+}
+/**
+ * 解码常见 XML/HTML 实体，TTML/VTT 文本用。
+ * @param {string} text 原文。
+ * @returns {string} 解码后文本。
+ */
+function sidecarLyricDecodeXmlEntities(text) {
+  return String(text || '')
+    .replace(/&#x([0-9a-fA-F]+);/g, function (_, hex) {
+      var code = parseInt(hex, 16);
+      return isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, function (_, dec) {
+      var code = parseInt(dec, 10);
+      return isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+}
+/**
+ * 剥掉字幕/歌词标记：尖括号样式标签、ASS 覆盖标签、硬换行。
+ * 圆点括号不在这里处理——非数字的括号是歌词正文，数字括号在扫描时间标签时按需剔除。
+ * @param {string} text 原文。
+ * @returns {string} 剥标记后的文本。
+ */
+function sidecarLyricStripMarkup(text) {
+  return String(text || '')
+    .replace(/\[\s*(?:ti|ar|al|by|re|ve|length|author)\s*:[^\]]*\]/gi, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\{[^}]*\}/g, '')
+    .replace(/\\[Nnh]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+/**
+ * 整行只有一个方括号组时，取出括号内容，用于区分元数据行与时间行。
+ * @param {string} row 行文本。
+ * @returns {string|null} 括号内容；不是整行单组时返回 null。
+ */
+function sidecarLyricSingleBracketInner(row) {
+  var m = String(row || '').match(/^\s*\[([^\]]*)\]\s*$/);
+  return m ? m[1] : null;
+}
+/**
+ * 判断方括号内容是否是 LRC 时钟（而不是 ti/ar/offset 这类元数据）。
+ * @param {*} inner 括号内容。
+ * @returns {boolean} 是否时钟。
+ */
+function sidecarLyricIsClockInner(inner) {
+  return /^\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?$/.test(String(inner == null ? '' : inner));
+}
+/**
+ * 把内联时间标签内容解析成毫秒。支持 `<mm:ss.xx>`、`<偏移,时长[,未知]>` 两种形态。
+ * 单个纯数字不算（避免把年份/数量误当时间）。
+ * @param {*} raw 标签内容。
+ * @param {number} lineStartMs 行起始毫秒。
+ * @param {number} lineDurMs 行时长毫秒。
+ * @returns {{startMs:number, durMs:number}|null} 解析结果。
+ */
+function sidecarLyricParseTimingValues(raw, lineStartMs, lineDurMs) {
+  var content = String(raw == null ? '' : raw).trim();
+  if (!content) return null;
+  var clock = content.match(/^(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?$/);
+  var valueMs = clock ? sidecarLyricClockToSeconds(clock[1], clock[2], clock[3]) * 1000 : NaN;
+  var nums = [];
+  if (!clock) {
+    content.split(',').forEach(function (part) {
+      var n = Number(String(part).trim());
+      if (isFinite(n)) nums.push(n);
+    });
+    if (nums.length < 2) return null;
+    valueMs = nums[0];
+  }
+  if (!isFinite(valueMs) || valueMs < 0) return null;
+  var durMs = nums.length > 1 ? nums[1] : 0;
+  var startMs;
+  if (valueMs >= lineStartMs - 0.5 && valueMs <= lineStartMs + lineDurMs + 500) startMs = valueMs;
+  else if (valueMs < lineStartMs || lineDurMs <= 0) startMs = lineStartMs + valueMs;
+  else startMs = valueMs;
+  return { startMs: Math.max(0, startMs), durMs: durMs > 0 ? durMs : 0 };
+}
+/**
+ * 扫描正文里的内联时间标签（KRC 尖括号前缀、QRC/YRC 圆括号标注），同时把这些标签从
+ * 文本里剔掉，避免污染歌词正文。非数字括号（如“(合唱)”）保留。
+ * @param {string} body 行正文。
+ * @param {number} lineStartMs 行起始毫秒。
+ * @param {number} lineDurMs 行时长毫秒。
+ * @param {boolean} allowParen 是否把圆括号当作时间标签。
+ * @returns {{timings: Array<object>, text: string}} 时间标签与剔除后的正文。
+ */
+function sidecarLyricScanInlineTimings(body, lineStartMs, lineDurMs, allowParen) {
+  var hits = [];
+  function scan(re) {
+    re.lastIndex = 0;
+    var m;
+    while ((m = re.exec(body))) hits.push({ index: m.index, end: re.lastIndex, raw: m[1] });
+  }
+  scan(LOCAL_SIDECAR_INLINE_ANGLE_RE);
+  if (allowParen) scan(LOCAL_SIDECAR_INLINE_PAREN_RE);
+  hits.sort(function (a, b) { return (a.index - b.index) || (a.end - b.end); });
+  var timings = [], spans = [], cursor = 0;
+  for (var i = 0; i < hits.length; i++) {
+    if (hits[i].index < cursor) continue;
+    var v = sidecarLyricParseTimingValues(hits[i].raw, lineStartMs, lineDurMs);
+    if (!v) continue;
+    timings.push(v);
+    spans.push({ index: hits[i].index, end: hits[i].end });
+    cursor = hits[i].end;
+  }
+  var text = '', pos = 0;
+  for (var k = 0; k < spans.length; k++) {
+    text += body.slice(pos, spans[k].index);
+    pos = spans[k].end;
+  }
+  text += body.slice(pos);
+  return { timings: timings, text: text };
+}
+/**
+ * 把时间标签摊到字符上，生成逐字行模型。标签数与字符数不一致时按位置比例分配，
+ * 同组字符平分该组时长；没有时间标签时返回空数组（仅行级时间轴）。
+ * @param {string} text 已剥标记的正文。
+ * @param {Array<object>} timings 时间标签。
+ * @param {number} lineStartSec 行起始秒。
+ * @param {number} lineDurSec 行时长秒。
+ * @param {string} source 来源标记。
+ * @returns {Array<object>} 逐字数组。
+ */
+function sidecarLyricBuildWords(text, timings, lineStartSec, lineDurSec, source) {
+  var chars = Array.from(String(text || ''));
+  if (!chars.length || !timings || !timings.length) return [];
+  var bucketCount = Math.min(chars.length, timings.length);
+  var buckets = [];
+  for (var b = 0; b < bucketCount; b++) buckets.push([]);
+  for (var c = 0; c < chars.length; c++) {
+    buckets[Math.min(bucketCount - 1, Math.floor(c * bucketCount / chars.length))].push(c);
+  }
+  var words = [];
+  for (var b2 = 0; b2 < bucketCount; b2++) {
+    var timing = timings[b2];
+    var group = buckets[b2];
+    var groupDur = timing.durMs > 0 ? timing.durMs / 1000 : Math.max(0.06, (lineDurSec || 0.8));
+    var perChar = Math.max(0.04, groupDur / group.length);
+    for (var k = 0; k < group.length; k++) {
+      var ci = group[k];
+      var startSec = timing.startMs / 1000;
+      words.push({
+        text: chars[ci],
+        start: startSec,
+        t: startSec,
+        d: perChar,
+        c0: ci,
+        c1: ci + 1,
+        source: source
+      });
+    }
+  }
+  return words;
+}
+/**
+ * 解析一行正文：剔除内联时间标签并生成逐字（可选）。
+ * @param {string} body 行正文。
+ * @param {number} lineStartSec 行起始秒。
+ * @param {number} lineDurSec 行时长秒。
+ * @param {string} source 来源标记。
+ * @param {boolean} allowParen 是否识别圆括号时间标签。
+ * @returns {{text:string, words?:Array<object>}|null} 解析结果；空正文返回 null。
+ */
+function sidecarLyricParseBody(body, lineStartSec, lineDurSec, source, allowParen) {
+  var scanned = sidecarLyricScanInlineTimings(body, lineStartSec * 1000, lineDurSec * 1000, allowParen);
+  var text = sidecarLyricStripMarkup(scanned.text);
+  if (!text) return null;
+  var words = sidecarLyricBuildWords(text, scanned.timings, lineStartSec, lineDurSec, source);
+  return { text: text, words: words.length ? words : null };
+}
+/**
+ * 构造行对象。逐字起始时间同样应用 offset，避免只偏移行级、不偏移逐字。
+ * @param {number} startSec 已应用 offset 的生效起始秒。
+ * @param {string} text 正文。
+ * @param {string} source 来源标记。
+ * @param {number} durationMs 行时长毫秒（可空）。
+ * @param {Array<object>} words 逐字数组（可空）。
+ * @returns {object} 行对象。
+ */
+function sidecarLyricMakeLine(startSec, text, source, durationMs, words) {
+  var start = Math.max(0, Number(startSec) || 0);
+  var line = { start: start, t: start, text: text, source: source };
+  if (durationMs > 0) line.duration = durationMs / 1000;
+  if (words && words.length) line.words = words;
+  return line;
+}
+/**
+ * 把 offset（秒）折算进整行与逐字时间；负偏移按 0 截断。
+ * @param {object} line 行对象。
+ * @param {number} offsetSec 偏移秒。
+ * @returns {void}
+ */
+function sidecarLyricShiftLineByOffset(line, offsetSec) {
+  if (!line || !offsetSec) return;
+  var offset = Number(offsetSec) || 0;
+  line.start = Math.max(0, line.start + offset);
+  line.t = line.start;
+  if (line.words && line.words.length) {
+    line.words.forEach(function (word) {
+      word.start = Math.max(0, (Number(word.start) || 0) + offset);
+      word.t = word.start;
+    });
+  }
+}
+/**
+ * 收口行集合：去空、按起始时间稳定排序、推断时长并限制在 [0.45,12] 秒（与在线层一致）。
+ * @param {Array<object>} lines 原始行。
+ * @returns {Array<object>} 收口后的行。
+ */
+function finalizeSidecarLyricLines(lines) {
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    if (!line) continue;
+    line.text = String(line.text || '').trim();
+    if (!line.text) continue;
+    out.push(line);
+  }
+  out.sort(function (a, b) { return a.start - b.start; });
+  for (var j = 0; j < out.length; j++) {
+    var next = out[j + 1];
+    var inferred = next && next.start > out[j].start ? next.start - out[j].start : 4.8;
+    if (!isFinite(out[j].duration) || out[j].duration <= 0) out[j].duration = inferred;
+    out[j].duration = Math.max(0.45, Math.min(12, out[j].duration));
+    out[j].charCount = Math.max(1, out[j].charCount || String(out[j].text).length);
+  }
+  return out;
+}
+/**
+ * 通用逐字时间轴解析：同时收 `[ms,dur]` 头（KRC/QRC/YRC）与 `[mm:ss.xx]` 头（LRC/增强 LRC），
+ * 正文里的内联时间标签交给 sidecarLyricParseBody。`[offset:]` 元数据在此生效并折算进每行。
+ * @param {string} text 明文歌词文本。
+ * @param {{source:string, allowParen:boolean}} opts 来源标记与是否识别圆括号时间标签。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string}} 解析结果。
+ */
+function sidecarLyricParseTimedRows(text, opts) {
+  opts = opts || {};
+  var source = opts.source || 'lrc';
+  var allowParen = !!opts.allowParen;
+  var rows = sidecarLyricNormalizeText(text).split('\n');
+  var lines = [];
+  var offsetMs = 0;
+  for (var r = 0; r < rows.length; r++) {
+    var row = rows[r];
+    if (!row.trim()) continue;
+    var offMatch = row.match(LOCAL_SIDECAR_OFFSET_TAG_RE);
+    if (offMatch) { offsetMs = Number(offMatch[1]) || 0; continue; }
+    var singleInner = sidecarLyricSingleBracketInner(row);
+    if (singleInner != null && !sidecarLyricIsClockInner(singleInner)) continue;
+    var head = row.match(LOCAL_SIDECAR_MS_HEADER_TAG_RE);
+    if (head) {
+      var headStartMs = Number(head[1]) || 0;
+      var headDurMs = Number(head[2]) || 0;
+      var headBody = row.slice(head[0].length);
+      var headParsed = sidecarLyricParseBody(headBody, headStartMs / 1000, headDurMs / 1000, source, allowParen);
+      if (headParsed) {
+        var headLine = sidecarLyricMakeLine(headStartMs / 1000, headParsed.text, source, headDurMs, headParsed.words);
+        sidecarLyricShiftLineByOffset(headLine, offsetMs / 1000);
+        lines.push(headLine);
+      }
+      continue;
+    }
+    var clockRe = new RegExp(LOCAL_SIDECAR_CLOCK_TAG_BODY_RE.source, 'g');
+    var tags = [], m;
+    while ((m = clockRe.exec(row))) {
+      tags.push({ t: sidecarLyricClockToSeconds(m[1], m[2], m[3]), index: m.index, end: clockRe.lastIndex });
+    }
+    if (!tags.length) continue;
+    var interleaved = false;
+    for (var i = 0; i + 1 < tags.length; i++) {
+      if (row.slice(tags[i].end, tags[i + 1].index).trim()) { interleaved = true; break; }
+    }
+    if (interleaved) {
+      for (var s = 0; s < tags.length; s++) {
+        var seg = row.slice(tags[s].end, s + 1 < tags.length ? tags[s + 1].index : row.length);
+        var segParsed = sidecarLyricParseBody(seg, tags[s].t, 0, source, allowParen);
+        if (segParsed) {
+          var segLine = sidecarLyricMakeLine(tags[s].t, segParsed.text, source, 0, segParsed.words);
+          sidecarLyricShiftLineByOffset(segLine, offsetMs / 1000);
+          lines.push(segLine);
+        }
+      }
+      continue;
+    }
+    var bodyOnly = row.replace(clockRe, '');
+    var bodyParsed = sidecarLyricParseBody(bodyOnly, tags[0].t, 0, source, allowParen);
+    if (!bodyParsed) continue;
+    for (var t2 = 0; t2 < tags.length; t2++) {
+      var clockLine = sidecarLyricMakeLine(tags[t2].t, bodyParsed.text, source, 0, bodyParsed.words);
+      sidecarLyricShiftLineByOffset(clockLine, offsetMs / 1000);
+      lines.push(clockLine);
+    }
+  }
+  return { lines: finalizeSidecarLyricLines(lines), offset: offsetMs / 1000, format: source, source: source };
+}
+/**
+ * 增强型 LRC：`[mm:ss.xx]` 行时间 + `<mm:ss.xx>`/`<偏移,时长>` 逐字 + `[offset:]` 生效。
+ * @param {string} text LRC 文本。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string}} 解析结果。
+ */
+function parseEnhancedLrcText(text) {
+  return sidecarLyricParseTimedRows(text, { source: 'lrc', allowParen: false });
+}
+/**
+ * KRC 明文：`[行起始ms,行时长ms]<字偏移,字时长,未知>字…`；`[ti/ar/offset]` 等元数据不进歌词行。
+ * @param {string} text KRC 明文。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string}} 解析结果。
+ */
+function parseKrcLyricText(text) {
+  return sidecarLyricParseTimedRows(text, { source: 'krc', allowParen: false });
+}
+/**
+ * QRC 明文：`[行起始ms,行时长ms]` + `(偏移,时长)` 标注；也兼容 `[mm:ss.xx]` + `<...>` 形态。
+ * @param {string} text QRC 明文。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string}} 解析结果。
+ */
+function parseQrcLyricText(text) {
+  return sidecarLyricParseTimedRows(text, { source: 'qrc', allowParen: true });
+}
+/**
+ * YRC 明文：`[行起始ms,行时长ms](字偏移,字时长,未知)字…`。
+ * @param {string} text YRC 明文。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string}} 解析结果。
+ */
+function parseYrcLyricText(text) {
+  return sidecarLyricParseTimedRows(text, { source: 'yrc', allowParen: true });
+}
+/**
+ * SRT 字幕：序号 + `hh:mm:ss,mmm --> hh:mm:ss,mmm` + 多行正文。
+ * @param {string} text SRT 文本。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string}} 解析结果。
+ */
+function parseSrtText(text) {
+  var rows = sidecarLyricNormalizeText(text).split('\n');
+  var lines = [];
+  for (var i = 0; i < rows.length; i++) {
+    var m = rows[i].match(/(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})/);
+    if (!m) continue;
+    var start = sidecarLyricHmsToSeconds(m[1], m[2], m[3], m[4]);
+    var end = sidecarLyricHmsToSeconds(m[5], m[6], m[7], m[8]);
+    var bodyRows = [];
+    var j = i + 1;
+    while (j < rows.length && rows[j].trim()) { bodyRows.push(rows[j]); j++; }
+    var body = sidecarLyricDecodeXmlEntities(sidecarLyricStripMarkup(bodyRows.join(' ')));
+    if (body) lines.push(sidecarLyricMakeLine(start, body, 'srt', end > start ? (end - start) * 1000 : 0));
+    i = j - 1;
+  }
+  return { lines: finalizeSidecarLyricLines(lines), offset: 0, format: 'srt', source: 'srt' };
+}
+/**
+ * ASS/SSA 字幕：解析 [Events] 段的 Dialogue 行，按 Format 声明的 Text 字段取正文。
+ * @param {string} text ASS/SSA 文本。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string}} 解析结果。
+ */
+function parseAssText(text) {
+  var rows = sidecarLyricNormalizeText(text).split('\n');
+  var lines = [];
+  var inEvents = false;
+  var textFieldIndex = 9;
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    var trimmed = row.trim();
+    if (!trimmed) continue;
+    if (trimmed.charAt(0) === '[') {
+      inEvents = /^\[\s*events\s*\]$/i.test(trimmed);
+      continue;
+    }
+    if (!inEvents) continue;
+    if (/^format\s*:/i.test(trimmed)) {
+      var names = trimmed.slice(trimmed.indexOf(':') + 1).split(',').map(function (s) { return s.trim().toLowerCase(); });
+      var idx = names.indexOf('text');
+      if (idx >= 0) textFieldIndex = idx;
+      continue;
+    }
+    if (!/^dialogue\s*:/i.test(trimmed)) continue;
+    // 先保护转义逗号，避免正文里的逗号被当成字段分隔。
+    var rest = trimmed.slice(trimmed.indexOf(':') + 1).split('\\,').join('\u0001');
+    var parts = rest.split(',');
+    if (parts.length <= textFieldIndex) continue;
+    var start = sidecarLyricAssTimeToSeconds(parts[1]);
+    var end = sidecarLyricAssTimeToSeconds(parts[2]);
+    var body = sidecarLyricStripMarkup(parts.slice(textFieldIndex).join(',')).replace(/\u0001/g, ',');
+    if (body) lines.push(sidecarLyricMakeLine(start, body, 'ass', end > start ? (end - start) * 1000 : 0));
+  }
+  return { lines: finalizeSidecarLyricLines(lines), offset: 0, format: 'ass', source: 'ass' };
+}
+/**
+ * WebVTT 字幕：`WEBVTT` 头可选，`mm:ss.mmm --> mm:ss.mmm`（可带小时）+ 正文直到空行。
+ * @param {string} text VTT 文本。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string}} 解析结果。
+ */
+function parseVttText(text) {
+  var rows = sidecarLyricNormalizeText(text).split('\n');
+  var lines = [];
+  for (var i = 0; i < rows.length; i++) {
+    var m = rows[i].match(/(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{1,3})\s*-->\s*(\d{1,2}:)?(\d{1,2}):(\d{2})[.,](\d{1,3})/);
+    if (!m) continue;
+    var start = sidecarLyricHmsToSeconds(m[1], m[2], m[3], m[4]);
+    var end = sidecarLyricHmsToSeconds(m[5], m[6], m[7], m[8]);
+    var bodyRows = [];
+    var j = i + 1;
+    while (j < rows.length && rows[j].trim()) { bodyRows.push(rows[j]); j++; }
+    var body = sidecarLyricDecodeXmlEntities(sidecarLyricStripMarkup(bodyRows.join(' ')));
+    if (body) lines.push(sidecarLyricMakeLine(start, body, 'vtt', end > start ? (end - start) * 1000 : 0));
+    i = j - 1;
+  }
+  return { lines: finalizeSidecarLyricLines(lines), offset: 0, format: 'vtt', source: 'vtt' };
+}
+/**
+ * TTML 时长属性转秒：`12.5s` / `hh:mm:ss.mmm` / `mm:ss.mmm` / `ss.mmm`。
+ * @param {*} raw 属性值。
+ * @returns {number|null} 秒数；无法解析返回 null。
+ */
+function sidecarLyricTtmlTimeToSeconds(raw) {
+  var value = String(raw == null ? '' : raw).trim();
+  var sec = value.match(/^(\d+(?:\.\d+)?)s$/i);
+  if (sec) return Number(sec[1]) || 0;
+  var clock = value.match(/^(?:(\d+):)?(\d{1,2}):(\d{2}(?:\.\d+)?)$/);
+  if (clock) {
+    var hours = clock[1] ? parseInt(clock[1], 10) || 0 : 0;
+    return hours * 3600 + (parseInt(clock[2], 10) || 0) * 60 + (parseFloat(clock[3]) || 0);
+  }
+  var short = value.match(/^(\d{1,2}):(\d{2}(?:\.\d+)?)$/);
+  if (short) return (parseInt(short[1], 10) || 0) * 60 + (parseFloat(short[2]) || 0);
+  return null;
+}
+/**
+ * TTML：抓 `<p begin=".." end="..">正文</p>`，剥内部 span 标记并解码实体。
+ * @param {string} text TTML 文本。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string}} 解析结果。
+ */
+function parseTtmlText(text) {
+  var src = sidecarLyricNormalizeText(text);
+  var lines = [];
+  var re = /<p\b([^>]*)>([\s\S]*?)<\/p\s*>/gi;
+  var m;
+  while ((m = re.exec(src))) {
+    var attrs = m[1] || '';
+    var beginRaw = (attrs.match(/\bbegin\s*=\s*"([^"]*)"/i) || attrs.match(/\bbegin\s*=\s*'([^']*)'/i) || [])[1];
+    var endRaw = (attrs.match(/\bend\s*=\s*"([^"]*)"/i) || attrs.match(/\bend\s*=\s*'([^']*)'/i) || [])[1];
+    var begin = beginRaw != null ? sidecarLyricTtmlTimeToSeconds(beginRaw) : null;
+    if (begin == null) continue;
+    var end = endRaw != null ? sidecarLyricTtmlTimeToSeconds(endRaw) : null;
+    var body = sidecarLyricDecodeXmlEntities(sidecarLyricStripMarkup(m[2]));
+    if (!body) continue;
+    lines.push(sidecarLyricMakeLine(begin, body, 'ttml', end != null && end > begin ? (end - begin) * 1000 : 0));
+  }
+  return { lines: finalizeSidecarLyricLines(lines), offset: 0, format: 'ttml', source: 'ttml' };
+}
+/**
+ * 判定旁挂歌词格式：优先扩展名，其次按内容特征嗅探。
+ * @param {string} text 明文文本。
+ * @param {*} ext 扩展名（可带点头）。
+ * @returns {string} 格式标识。
+ */
+function sidecarLyricDetectFormat(text, ext) {
+  var e = String(ext == null ? '' : ext).trim().toLowerCase().replace(/^\./, '');
+  if (['srt', 'vtt', 'ass', 'ssa', 'ttml', 'lrc', 'txt', 'yrc', 'krc', 'qrc'].indexOf(e) >= 0) return e;
+  var head = sidecarLyricNormalizeText(text).slice(0, 4096);
+  if (/^\s*WEBVTT/.test(head)) return 'vtt';
+  if (/\[Script Info\]/i.test(head)) return 'ass';
+  if (/<\s*tt[\s>]/i.test(head) || /<\?xml[\s\S]{0,400}?<\s*tt[\s>]/i.test(head)) return 'ttml';
+  if (/\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->/.test(head)) return 'srt';
+  if (/\d{1,2}:\d{2}[.,]\d{1,3}\s*-->/.test(head)) return 'vtt';
+  if (/\[\d+\s*,\s*\d+\]/.test(head)) return 'krc';
+  if (/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(head)) return 'lrc';
+  return e || 'unknown';
+}
+/**
+ * 把解析出的行序列化回标准 LRC 文本：每行 `[mm:ss.xxx]正文`。
+ * offset 已在行时间里生效，不再单独输出 `[offset:]`（下游 06-lyrics 不认该标签）。
+ * @param {Array<object>} lines 行集合。
+ * @returns {string} LRC 文本；空集合返回空串。
+ */
+function serializeLyricLinesToLrc(lines) {
+  if (!Array.isArray(lines) || !lines.length) return '';
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    if (!line || !String(line.text || '').trim()) continue;
+    out.push(formatLrcTimestamp(Math.round((Number(line.start) || 0) * 1000)) + String(line.text));
+  }
+  return out.join('\n');
+}
+/**
+ * 旁挂歌词统一入口：按扩展名/内容分发到各格式解析器，输出行模型与可回写的 LRC 文本。
+ * 任何格式解析失败都降级为空行，不抛异常。
+ * @param {string} text 明文歌词文本（KRC/QRC 应为解密后文本）。
+ * @param {*} ext 扩展名（可带点头）。
+ * @returns {{lines:Array<object>, offset:number, format:string, source:string, text:string}} 解析结果。
+ */
+function parseSidecarLyricText(text, ext) {
+  var format = sidecarLyricDetectFormat(text, ext);
+  var result = { lines: [], offset: 0, format: format, source: 'none' };
+  try {
+    if (format === 'srt') result = parseSrtText(text);
+    else if (format === 'ass' || format === 'ssa') result = parseAssText(text);
+    else if (format === 'vtt') result = parseVttText(text);
+    else if (format === 'ttml') result = parseTtmlText(text);
+    else if (format === 'krc') result = parseKrcLyricText(text);
+    else if (format === 'qrc') result = parseQrcLyricText(text);
+    else if (format === 'yrc') result = parseYrcLyricText(text);
+    else result = parseEnhancedLrcText(text);
+  } catch (e) {
+    result = { lines: [], offset: 0, format: format, source: 'none' };
+  }
+  return {
+    lines: result.lines || [],
+    offset: result.offset || 0,
+    format: format,
+    source: result.source || format,
+    text: serializeLyricLinesToLrc(result.lines)
+  };
+}
 /**
  * 把主进程返回的 base64 分块直接写入唯一最终数组，避免整段 atob 二进制字符串峰值。
  * @param {Array<string>} chunks base64 字符串块。
