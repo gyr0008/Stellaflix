@@ -422,6 +422,99 @@ function scheduleTrackSwitchFallbackLyrics(song, token, delay) {
     applyPreferredLyricsForCurrent(true);
   }, Math.max(multiLineDelay, Number(delay) || 720));
 }
+// ==== B2：可配置获取顺序（数据驱动短路）====
+// 顺序来自 07-fetch-order.js（stellaflix-lyric-fetch-order-v1）；未挂该模块时
+// 回退到既有隐式链（fetchLyricLegacyChain），保证旧加载面/单测行为不变。
+// 每级只复用既有取词函数，本段不重写任何平台请求逻辑。
+var LYRIC_LOCAL_TIER_KINDS = { embedded: 1, 'sidecar-word': 1, 'sidecar-lrc': 1 };
+var LYRIC_ONLINE_TIER_KINDS = { 'online-word': 1, 'online-lrc': 1 };
+
+function lyricStoredTextHasWordTiming(text) {
+  if (typeof lyricTextHasWordTiming === 'function') {
+    try { return !!lyricTextHasWordTiming(text); } catch (_e) { /* fallthrough */ }
+  }
+  return /<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})>/.test(String(text || ''));
+}
+
+// 本地级（内嵌/旁挂）响应：从既有歌曲字段取词，不发起网络。
+function lyricLocalTierResponse(tierId, song) {
+  if (!song || typeof song !== 'object') return null;
+  var source = String(song.lyricSource || '');
+  if (tierId === 'inline') {
+    if (source === 'custom' || source === 'sidecar') return null;
+  } else if (source !== 'sidecar') {
+    return null;
+  }
+  var text = String(song.lyric || song.localLyricText || '').trim();
+  if (!text) return null;
+  if (tierId === 'sidecar-word' && !lyricStoredTextHasWordTiming(text)) return null;
+  return { lyric: text };
+}
+
+// 在线级响应：从一个已取回的 lx 载荷里挑对应形态，避免重复请求。
+function lyricOnlineTierResponse(tierId, payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  if (tierId === 'online-word') {
+    if (!String(payload.yrc || '').trim() && !String(payload.lxlyric || '').trim()) return null;
+    var wordResponse = { yrc: payload.yrc || '', lxlyric: payload.lxlyric || '' };
+    if (payload.tlyric) wordResponse.tlyric = payload.tlyric;
+    if (payload.ytlrc) wordResponse.ytlrc = payload.ytlrc;
+    return wordResponse;
+  }
+  if (!String(payload.lyric || '').trim()) return null;
+  var lrcResponse = { lyric: payload.lyric };
+  if (payload.tlyric) lrcResponse.tlyric = payload.tlyric;
+  return lrcResponse;
+}
+
+function lyricFetchPlanForSong(song) {
+  if (typeof resolveLyricFetchPlan !== 'function') return null;
+  try {
+    var order = typeof readLyricFetchOrder === 'function' ? readLyricFetchOrder() : null;
+    return resolveLyricFetchPlan(order, { song: song });
+  } catch (_e) {
+    return null;
+  }
+}
+
+// 既有隐式链（保留为回退）：缓存 → 直接 lx 取词/搜索 → 空白再搜索。
+async function fetchLyricLegacyChain(song, songOrId, token, attempt) {
+  var lxSourceName = lxLyricSourceForSong(song || songOrId);
+  if (!lxSourceName) {
+    // 无 lx 源映射（汽水/Spotify/自定义源/未识别）→ 用歌名+歌手在已启用 LX 源聚合搜索补齐歌词
+    var searched = await fetchLxLyricViaSearch(song || songOrId);
+    if (searched) {
+      var sState = applyFetchedLyricResponse(song, token, searched);
+      if (sState && sState.usableLyric) return;
+    }
+    if (token !== trackSwitchToken) return;
+    cancelPendingTrackFallbackLyrics();
+    setOriginalLyricsState(withLyricFallbackForSong(song || currentLyricSong(), []), false, 'fallback', [], 'none');
+    applyPreferredLyricsForCurrent(true);
+    return;
+  }
+  var r = await fetchLxLyricPayload(song || songOrId);
+  if (!r) {
+    // 取词失败（含无映射）→ 搜索补齐
+    var s1 = await fetchLxLyricViaSearch(song || songOrId);
+    if (s1) {
+      var st1 = applyFetchedLyricResponse(song, token, s1);
+      if (st1 && st1.usableLyric) return;
+    }
+    return;
+  }
+  var state = applyFetchedLyricResponse(song, token, r);
+  if (!state) return;
+  if (state.usableLyric) return;
+  // 取到但空白 → 搜索补齐（填补没有的空白）
+  var s2 = await fetchLxLyricViaSearch(song || songOrId);
+  if (s2) {
+    var st2 = applyFetchedLyricResponse(song, token, s2);
+    if (st2 && st2.usableLyric) return;
+  }
+  if (shouldRetryStartupLyricFetch(song, token, attempt)) scheduleStartupLyricFetchRetry(song, token, attempt);
+}
+
 async function fetchLyric(songOrId, token, attempt) {
   attempt = Math.max(0, Number(attempt) || 0);
   var song;
@@ -435,40 +528,55 @@ async function fetchLyric(songOrId, token, attempt) {
         return;
       }
     }
-    var lxSourceName = lxLyricSourceForSong(song || songOrId);
-    if (!lxSourceName) {
-      // 无 lx 源映射（汽水/Spotify/自定义源/未识别）→ 用歌名+歌手在已启用 LX 源聚合搜索补齐歌词
-      var searched = await fetchLxLyricViaSearch(song || songOrId);
-      if (searched) {
-        var sState = applyFetchedLyricResponse(song, token, searched);
-        if (sState && sState.usableLyric) return;
-      }
+    var plan = lyricFetchPlanForSong(song);
+    if (!plan) {
+      // 未挂 07-fetch-order.js：保持既有隐式链，行为完全不变。
+      return await fetchLyricLegacyChain(song, songOrId, token, attempt);
+    }
+    var onlinePayload = null;
+    var onlinePayloadResolved = false;
+    var searchResponse = null;
+    var searchResolved = false;
+    for (var i = 0; i < plan.tiers.length; i++) {
+      // 异步失效守卫：切歌后立刻停链，避免旧曲结果污染新曲（沿用 trackSwitchToken 代次）。
       if (token !== trackSwitchToken) return;
-      cancelPendingTrackFallbackLyrics();
-      setOriginalLyricsState(withLyricFallbackForSong(song || currentLyricSong(), []), false, 'fallback', [], 'none');
-      applyPreferredLyricsForCurrent(true);
-      return;
-    }
-    var r = await fetchLxLyricPayload(song || songOrId);
-    if (!r) {
-      // 取词失败（含无映射）→ 搜索补齐
-      var s1 = await fetchLxLyricViaSearch(song || songOrId);
-      if (s1) {
-        var st1 = applyFetchedLyricResponse(song, token, s1);
-        if (st1 && st1.usableLyric) return;
+      var tier = plan.tiers[i];
+      var response = null;
+      if (LYRIC_LOCAL_TIER_KINDS[tier.kind]) {
+        response = lyricLocalTierResponse(tier.id, song);
+      } else if (LYRIC_ONLINE_TIER_KINDS[tier.kind]) {
+        if (!onlinePayloadResolved) {
+          onlinePayload = await fetchLxLyricPayload(song || songOrId);
+          onlinePayloadResolved = true;
+          if (token !== trackSwitchToken) return;
+        }
+        response = lyricOnlineTierResponse(tier.id, onlinePayload);
+      } else if (tier.kind === 'search') {
+        if (!searchResolved) {
+          searchResponse = await fetchLxLyricViaSearch(song || songOrId);
+          searchResolved = true;
+          if (token !== trackSwitchToken) return;
+        }
+        response = searchResponse;
       }
+      if (!response) continue;
+      var state = applyFetchedLyricResponse(song, token, response, LYRIC_LOCAL_TIER_KINDS[tier.kind] ? { persist: false } : undefined);
+      if (!state) continue;
+      if (state.usableLyric) return;
+      // 取到但不可用 → 按配置顺序继续下一级（短路只对「可用」生效）。
+    }
+    if (token !== trackSwitchToken) return;
+    var hasOnlineTier = plan.tiers.some(function (tier) {
+      return LYRIC_ONLINE_TIER_KINDS[tier.kind];
+    });
+    if (hasOnlineTier) {
+      if (shouldRetryStartupLyricFetch(song, token, attempt)) scheduleStartupLyricFetchRetry(song, token, attempt);
       return;
     }
-    var state = applyFetchedLyricResponse(song, token, r);
-    if (!state) return;
-    if (state.usableLyric) return;
-    // 取到但空白 → 搜索补齐（填补没有的空白）
-    var s2 = await fetchLxLyricViaSearch(song || songOrId);
-    if (s2) {
-      var st2 = applyFetchedLyricResponse(song, token, s2);
-      if (st2 && st2.usableLyric) return;
-    }
-    if (shouldRetryStartupLyricFetch(song, token, attempt)) scheduleStartupLyricFetchRetry(song, token, attempt);
+    // 无在线级（仅本地/搜索，或全部不可用）：与既有「无 lx 映射」分支一致，立即落兜底标题。
+    cancelPendingTrackFallbackLyrics();
+    setOriginalLyricsState(withLyricFallbackForSong(song || currentLyricSong(), []), false, 'fallback', [], 'none');
+    applyPreferredLyricsForCurrent(true);
   } catch (e) {
     if (token !== trackSwitchToken) return;
     cancelPendingTrackFallbackLyrics();

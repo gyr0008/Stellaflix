@@ -309,7 +309,7 @@ function readModulePathsFromLoader() {
   return [...m[1].matchAll(/'((?:[^'\\]|\\.)*)'/g)].map((x) => x[1]);
 }
 
-test('② bundle 现场计数在 bundle-modules.test.js 内同步重数（11-15 重数 128→133 模块/17 段）', () => {
+test('② bundle 现场计数在 bundle-modules.test.js 内同步重数（128→133→134 模块/17 段）', () => {
   const bundleTest = read('tests/bundle-modules.test.js');
   const paths = readModulePathsFromLoader();
   const lenM = bundleTest.match(/assert\.strictEqual\(paths\.length, (\d+)\)/);
@@ -325,7 +325,9 @@ test('② bundle 现场计数在 bundle-modules.test.js 内同步重数（11-15 
   // misc-root 散文件劈成两段 ⇒ 125+3 = 128 模块 / 15+2 = 17 段（二次合并副本现场实算）。
   // 11-15 现场重数 128→133：新增 06-lyrics/14-metadata-probe.js、06-lyrics/15-metadata-backfill.js、
   // 12-folia/03-folia-focus-chrome.js（+3）与 00-state/09a-resource-ledger.js、00-state/08a-bounded-cache.js（+2）。
-  assert.equal(paths.length, 133, '11-15 重数后 modulePaths 应为 133');
+  // 风格探测批 +1→134：03-beat/07-style-probe.js（按歌曲风格自动选 SF/DJ）。
+  // 歌词能力 B2 +1→135：06-lyrics/07-fetch-order.js（可配置获取顺序 + 歌词界面模式）。
+  assert.equal(paths.length, 135, '歌词能力 B2 后 modulePaths 应为 135');
   assert.equal(runM[1], '17', '分段数以合并树装载器实算为准');
 });
 

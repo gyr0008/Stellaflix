@@ -112,6 +112,8 @@ var CUSTOM_LYRIC_FONT_STORE_KEY = 'stellaflix-custom-lyric-fonts-v1';
 var CUSTOM_LYRIC_FONT_MAX_COUNT = 6;
 var CUSTOM_LYRIC_FONT_MAX_BYTES = 3.6 * 1024 * 1024;
 var LYRIC_LAYOUT_STORE_KEY = 'stellaflix-lyric-layout-v1';
+// B2：可配置歌词获取顺序 + 「歌词界面」模式（一个键同时承载顺序与界面模式，见 06-lyrics/07-fetch-order.js）。
+var LYRIC_FETCH_ORDER_STORE_KEY = 'stellaflix-lyric-fetch-order-v1';
 var CURRENT_FX_AUTOSAVE_STORE_KEY = 'stellaflix-current-fx-autosave-v1';
 var CURRENT_FX_AUTOSAVE_SCHEMA = 'current-fx-autosave-v2';
 var VISUAL_PRESET_SCHEMA = 'skull-preset-v2';

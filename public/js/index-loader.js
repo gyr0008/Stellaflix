@@ -134,6 +134,8 @@
     'js/modules/05-playback/21-local-special-liked.js',
     'js/modules/05-playback/22-replay-gain.js',
     'js/modules/05-playback/23-backup-restore.js',
+    // B2：歌词获取顺序/界面模式设置模块，须在取词链 00 之前声明（其函数在调用期解析，顺序仅影响加载）。
+    'js/modules/06-lyrics/07-fetch-order.js',
     'js/modules/06-lyrics/00-lyrics-fetch-parse.js',
     'js/modules/06-lyrics/01-playlist-panel-shell.js',
     'js/modules/06-lyrics/02-playlist-detail.js',
