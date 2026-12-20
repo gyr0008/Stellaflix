@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Stellaflix Taskbar Lyrics</title>
+  <style>
+    /* 任务栏歌词：单行、透明底、恒点击穿透（主进程已 setIgnoreMouseEvents）。
+       渲染逻辑只做「当前句展示 + 逐字填充着色」，行模型与归一化复用 overlay-preload.js。 */
+    :root{
+      --tb-base:#eaf4ff;
+      --tb-sung:#ffffff;
+      --tb-glow:rgba(156,255,223,.55);
+    }
+    html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;user-select:none}
+    body{display:flex;align-items:center;justify-content:center;font-family:Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",Arial,sans-serif;}
+    body.vertical{writing-mode:vertical-rl;text-orientation:mixed;}
+    #tb-line{
+      max-width:100%;
+      overflow:hidden;
+      white-space:nowrap;
+      text-overflow:ellipsis;
+      font-size:13px;
+      line-height:1;
+      letter-spacing:.2px;
+      color:var(--tb-base);
+      text-shadow:0 1px 2px rgba(0,0,0,.72),0 0 6px rgba(0,0,0,.38);
+      pointer-events:none;
+    }
+    #tb-line .w{display:inline-block;transition:color .08s linear;text-shadow:inherit;}
+    #tb-line .w.sung{color:var(--tb-sung);text-shadow:0 1px 2px rgba(0,0,0,.78),0 0 8px var(--tb-glow);}
+    #tb-line .w.partial{color:var(--tb-sung);opacity:.92;}
+    #tb-empty{color:rgba(234,244,255,.32);font-size:12px;pointer-events:none;}
+  </style>
+</head>
+<body>
+  <div id="tb-line" role="status" aria-live="off"></div>
+  <script>
+  (function () {
+    'use strict';
+    var lineEl = document.getElementById('tb-line');
+    var state = {
+      enabled: false,
+      text: '',
+      line: null,
+      progress: 0,
+      progressSpan: 4.8,
+      playing: false,
+      receivedAt: 0,
+      vertical: false
+    };
+    var rafId = 0;
+
+    function clamp01(v) {
+      var n = Number(v);
+      if (!isFinite(n)) return 0;
+      return Math.max(0, Math.min(1, n));
+    }
+
+    function normalizeLine(line) {
+      if (window.desktopOverlay && typeof window.desktopOverlay.normalizeLyricsLine === 'function') {
+        return window.desktopOverlay.normalizeLyricsLine(line);
+      }
+      if (!line || typeof line !== 'object') return null;
+      var text = String(line.text == null ? '' : line.text);
+      if (!text) return null;
+      return {
+        text: text,
+        start: Math.max(0, Number(line.start) || 0),
+        end: Math.max(0, Number(line.end) || 0),
+        duration: Math.max(0, Number(line.duration) || 0),
+        index: Number(line.index) || 0,
+        translation: String(line.translation || ''),
+        words: Array.isArray(line.words) ? line.words : [],
+        wordsDegraded: line.wordsDegraded === true
+      };
+    }
+
+    function wordFillFraction(p0, p1, p) {
+      if (window.desktopOverlay && typeof window.desktopOverlay.wordFillFraction === 'function') {
+        return window.desktopOverlay.wordFillFraction(p0, p1, p);
+      }
+      if (!(p1 > p0)) return p >= p1 ? 1 : 0;
+      return Math.max(0, Math.min(1, (p - p0) / (p1 - p0)));
+    }
+
+    function lineProgress(now) {
+      var span = Math.max(0.2, Number(state.progressSpan) || 4.8);
+      var base = clamp01(state.progress);
+      if (!state.playing) return base;
+      var elapsed = Math.max(0, now - (state.receivedAt || now)) / 1000;
+      return clamp01(base + elapsed / span);
+    }
+
+    function renderWords(line, progress) {
+      var words = line && Array.isArray(line.words) ? line.words : [];
+      var span = Math.max(0.001, (Number(line.end) || 0) - (Number(line.start) || 0));
+      var frag = document.createDocumentFragment();
+      var any = false;
+      for (var i = 0; i < words.length; i += 1) {
+        var w = words[i] || {};
+        var text = String(w.text == null ? '' : w.text);
+        if (!text) continue;
+        var ws = Math.max(0, Number(w.start) || 0);
+        var wd = Math.max(0, Number(w.duration) || 0);
+        var p0 = span > 0 ? (ws - (Number(line.start) || 0)) / span : 0;
+        var p1 = span > 0 ? (ws + wd - (Number(line.start) || 0)) / span : p0;
+        var fill = wordFillFraction(p0, p1, progress);
+        var spanEl = document.createElement('span');
+        spanEl.className = 'w' + (fill >= 1 ? ' sung' : fill > 0 ? ' partial' : '');
+        spanEl.textContent = text;
+        frag.appendChild(spanEl);
+        any = true;
+      }
+      if (!any) return false;
+      lineEl.textContent = '';
+      lineEl.appendChild(frag);
+      return true;
+    }
+
+    function renderPlain(text, progress) {
+      lineEl.textContent = '';
+      var spanEl = document.createElement('span');
+      spanEl.className = 'w';
+      spanEl.style.backgroundImage = 'linear-gradient(90deg, var(--tb-sung) ' + Math.round(progress * 100) + '%, var(--tb-base) ' + Math.round(progress * 100) + '%)';
+      spanEl.style.webkitBackgroundClip = 'text';
+      spanEl.style.backgroundClip = 'text';
+      spanEl.style.webkitTextFillColor = 'transparent';
+      spanEl.style.color = 'transparent';
+      spanEl.textContent = text || '';
+      lineEl.appendChild(spanEl);
+    }
+
+    function render(now) {
+      var line = normalizeLine(state.line);
+      var text = (line && line.text) || String(state.text || '');
+      if (!text) {
+        lineEl.textContent = '';
+        return;
+      }
+      var progress = lineProgress(now);
+      if (line && !line.wordsDegraded && !renderWords(line, progress)) {
+        renderPlain(text, progress);
+      } else if (!line) {
+        renderPlain(text, progress);
+      }
+    }
+
+    function tick() {
+      render(performance.now());
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function startLoop() {
+      if (rafId) return;
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function stopLoop() {
+      if (!rafId) return;
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+
+    function applyState(payload) {
+      if (!payload || typeof payload !== 'object') return;
+      state.enabled = payload.enabled !== false;
+      state.text = String(payload.text == null ? '' : payload.text);
+      state.line = payload.line || null;
+      state.progress = clamp01(payload.progress);
+      state.progressSpan = Math.max(0.2, Number(payload.progressSpan) || 4.8);
+      state.playing = payload.playing === true;
+      state.receivedAt = performance.now();
+      // 竖向任务栏：窗口是窄高条，文案竖排更易读。
+      var vertical = Number(payload.width) > 0 && Number(payload.height) > 0 && Number(payload.width) < Number(payload.height);
+      if (vertical !== state.vertical) {
+        state.vertical = vertical;
+        document.body.classList.toggle('vertical', vertical);
+      }
+      if (state.enabled) startLoop();
+      else stopLoop();
+      render(state.receivedAt);
+    }
+
+    if (window.desktopOverlay && typeof window.desktopOverlay.onLyricsState === 'function') {
+      window.desktopOverlay.onLyricsState(applyState);
+    } else {
+      // 无桥时保持空态，不抛错（平台不支持 / 预加载缺失都不应让窗口崩）。
+      lineEl.textContent = '';
+    }
+  })();
+  </script>
+</body>
+</html>

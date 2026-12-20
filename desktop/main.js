@@ -30,6 +30,8 @@ const { FullDesktopModeRuntime } = require('./full-desktop-mode-runtime');
 const { purgeStaleLoginCredentials } = require('./stale-login-credential-purge');
 const { createCoverWallpaperRuntime } = require('./cover-wallpaper-runtime');
 const { ensureTaskbarVisible, restoreTaskbarSync } = require('./desktop-taskbar-runtime');
+// B4：Windows 任务栏歌词（吸附窗）。纯逻辑模块，主进程只负责接线与生命周期。
+const { createTaskbarLyricRuntime } = require('./taskbar-lyric-runtime');
 const { createMiniPlayerRuntime } = require('./mini-player-runtime');
 // B4：诊断日志边界与崩溃报告脱敏（纯策略模块，测试可直接 require）。
 const diagLogPolicy = require('./diag-log-policy');
@@ -250,6 +252,14 @@ const miniPlayerRuntime = createMiniPlayerRuntime({
   isQuitting: () => appQuitting,
   icon: APP_ICON_ICO,
   userDataDir: () => app.getPath('userData'),
+});
+// B4：任务栏歌词运行时。overlayUrl 用闭包延迟读取，避免依赖其后文定义顺序。
+const taskbarLyricRuntime = createTaskbarLyricRuntime({
+  BrowserWindow,
+  screen,
+  platform: process.platform,
+  preloadPath: path.join(__dirname, 'overlay-preload.js'),
+  overlayUrl: () => overlayUrl('taskbar-lyrics.html'),
 });
 let wallpaperEngineCaptureSourceId = '';
 let wallpaperEngineCaptureGrant = null;
@@ -3064,6 +3074,31 @@ function broadcastDesktopLyricsEnabledState(enabled) {
   }
 }
 
+// B4：任务栏歌词接线。开关 flag 走既有的 desktop-lyrics IPC 通道（渲染层只放行白名单字段），
+// 有 taskbarLyrics 布尔值时按开关处理，否则只做当前句转发；两条路径都不得影响桌面浮窗语义。
+function syncTaskbarLyricToggle(payload, preferredBounds) {
+  if (!payload || typeof payload !== 'object') return false;
+  if (typeof payload.taskbarLyrics !== 'boolean') return false;
+  try {
+    taskbarLyricRuntime.setEnabled(payload.taskbarLyrics, payload, preferredBounds || null);
+  } catch (e) {
+    console.warn('[TaskbarLyric] setEnabled failed:', e && e.message ? e.message : e);
+  }
+  return true;
+}
+
+function mainWindowBoundsForTaskbar() {
+  return mainWindow && typeof mainWindow.getBounds === 'function' ? mainWindow.getBounds() : null;
+}
+
+function forwardTaskbarLyricPayload(payload) {
+  try {
+    taskbarLyricRuntime.update(payload || {});
+  } catch (e) {
+    console.warn('[TaskbarLyric] update failed:', e && e.message ? e.message : e);
+  }
+}
+
 function positionDesktopLyricsWindow(payload = desktopLyricsState, options = {}) {
   if (!desktopLyricsWindow || desktopLyricsWindow.isDestroyed()) return;
   const shouldUseManualBounds = desktopLyricsUserBounds && !options.force;
@@ -5626,6 +5661,8 @@ ipcMain.handle('stellaflix-desktop-lyrics-set-enabled', async (_event, enabled, 
     } else {
       closeDesktopLyricsWindow();
     }
+    // B4：任务栏歌词跟随同一份 payload。开关 flag 优先，否则只转发当前句。
+    if (!syncTaskbarLyricToggle(payload || {}, mainWindowBoundsForTaskbar())) forwardTaskbarLyricPayload(payload || {});
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message || 'DESKTOP_LYRICS_FAILED' };
@@ -5643,6 +5680,8 @@ ipcMain.handle('stellaflix-desktop-lyrics-update', async (_event, payload) => {
     } else {
       desktopLyricsState = nextState;
     }
+    // B4：任务栏歌词转发当前句（含逐字行模型），渲染页复用 overlay-preload 桥。
+    if (!syncTaskbarLyricToggle(payload || {}, mainWindowBoundsForTaskbar())) forwardTaskbarLyricPayload(payload || {});
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message || 'DESKTOP_LYRICS_UPDATE_FAILED' };
@@ -7244,6 +7283,14 @@ if (!_lock) {
     }
     const handleDisplayLayoutChanged = (_event, _display, changedMetrics) => {
       positionDesktopLyricsWindow();
+      // B4：任务栏移动 / 插拔屏 / DPI 变化时重算吸附边。
+      try {
+        taskbarLyricRuntime.handleDisplayChanged(
+          mainWindow && typeof mainWindow.getBounds === 'function' ? mainWindow.getBounds() : null
+        );
+      } catch (e) {
+        console.warn('[TaskbarLyric] display reconcile failed:', e && e.message ? e.message : e);
+      }
       positionWallpaperWindow(Array.isArray(changedMetrics) ? 'display-metrics-changed' : 'display-layout-changed');
       coverWallpaperRuntime.reconcile(Array.isArray(changedMetrics) ? 'display-metrics-changed' : 'display-layout-changed');
       if (fullDesktopModeRuntime.getStatus('display-layout-clamp').enabled !== true) {
@@ -7307,6 +7354,9 @@ if (!_lock) {
     try { closeLocalLibraryWatcher(); } catch (e) { console.warn('[Quit] library watcher:', e && e.message); }
     try { closeLocalLibraryStore(); } catch (e) { console.warn('[Quit] library store:', e && e.message); }
     try { if (localServer && localServer.close) localServer.close(); } catch (e) { console.warn('[Quit] local server:', e && e.message); }
+    // B4：任务栏歌词窗随应用退出清理，幂等且失败不阻断退出。放在 closeLocalLibraryStore 之后，
+    // 避免把 inline-handler-definitions 的 before-quit 清理顺序契约撑出窗口。
+    try { taskbarLyricRuntime.dispose(); } catch (e) { console.warn('[Quit] taskbar lyric:', e && e.message); }
     if (tray) {
       try { tray.destroy(); } catch (e) {}
       tray = null;
