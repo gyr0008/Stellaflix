@@ -105,7 +105,7 @@ SFV.globalPlayer = {
 
 ## 9. 风险与「待真机」
 
-- **退出清理缺口（新登记，待主人确认）**：`main.js` before-quit（约 :7312-7419）只 `mpvController.shutdown()+downloadManager.shutdown()`，**不停 stream-kernel**（`desktop/stream-kernel/index.js:618 stop()` 生产路径无人调），且 `stream-store` 索引持久化 appData。播着直接关窗会留下 TorrServer 进程与任务/文件。方案 A＝退出时若有在播/残留任务即 `remove(deleteFiles=true)`；B＝启动时对账回收残留。建议 A，C3/C6 落地。
+- **退出清理缺口（已定案）**：`main.js` before-quit（约 :7312-7419）只 `mpvController.shutdown()+downloadManager.shutdown()`，**不停 stream-kernel**（`desktop/stream-kernel/index.js:618 stop()` 生产路径无人调），且 `stream-store` 索引持久化 appData。主人拍板采用**退出即删**：before-quit 补停内核 + 残留任务 `remove(deleteFiles=true)`，对内核未启动/索引缺失容错；不做启动对账。C3 落地、C6 真机验证。
 - 并发会话 WIP：规模远超固定清单（实测 git status 条目以百计，含 `detail-source.js`、`daily-hot-api.js`、`NOTICE.md`、`lx-source-host.js`、`public/js/modules/*`、`public/css/*`）。**每批提交前先 `git status` 枚举，逐 hunk 隔离**，禁止 `-A/-u/.`、stash/reset/push。
 - bundle：删 SFV_SCRIPTS 后必须 `npm run bundle`，硬性完成标准＝`node tests/run-all.js` 通过且 `npm run bundle:check` 无差异（`build:win` 前置会校验，产物缺失/过期直接失败）。产物不入库。
 - vendor 回收：删世界专属 vendor 前核对 `vendor/maptiler/LICENSES.md` 与 NOTICE/第三方清单口径；harness html 随删。
@@ -120,9 +120,9 @@ C1（质量分级/排序增强）不依赖删页，可立即开工；C3（全局
 
 **已闭环（本轮 v2 修订）**：§3 补 index.html:2379 module、vendor 资产、作用域 CSS、harness、server 块边界；§2/§3 补 online-nav case；§4 补非 BT 换源与 eof UI 矛盾；§5 补 startMagnet/挂载位置/退出钩子；§7 补回落谓词迁移；§8 补测试三态与 bundle 点名；§9 补退出清理与通用 WIP 策略。
 
-**待主人确认（执行前）**：
-1. SPECIAL_PROTO 删页后语义：A 直连起播 / B 提示去详情页选源（§5）。
-2. 退出应用时任务清理：A 退出即删 / B 启动对账回收（§9）。
+**已拍板（2026-12-20，主人确认）**：
+1. SPECIAL_PROTO → **A 直连起播**：`play-orchestrator.js:162` 改调 `SFV.globalPlayer.startMagnet(magnet,{name,view})`，删除「去汇联看进度」文案。
+2. 退出清理 → **A 退出即删**：`main.js` before-quit 补 stream-kernel 停进程 + 残留任务 `remove(deleteFiles=true)`（对内核未启动/索引缺失容错）；不做启动对账。
 
 **需在主计划同步的两处口径**（本轮已改）：
 - 计划 §3-C2 前置「`getUrl(...,{preload})` 仅在 cached 时透传」与事实不符 → 已改为「getUrl 无 preload 参数；preload/prefetch 通道在 kernel client 层已具备」。
