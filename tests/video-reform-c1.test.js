@@ -11,7 +11,7 @@
  *   3. forget(deleteFiles=false) 保留文件的「残留占用」记账：计入缓存总量、
  *      淘汰时最旧残留优先回收、随索引持久化、重新入索引不重复计数。
  *
- * 手法：ipc-video 用 vm 沙盒 + stub；stream-store / rqbit-client 直接真实模块 + 临时目录。
+ * 手法：ipc-video 用 vm 沙盒 + stub；stream-store / torrserver-client 直接真实模块 + 临时目录。
  * 运行：node --test tests/video-reform-c1.test.js
  */
 const test = require('node:test');
@@ -26,8 +26,8 @@ const IPC_SRC = fs.readFileSync(path.join(ROOT, 'desktop', 'ipc-video.js'), 'utf
 const realBtih = require('../desktop/stream-kernel/btih');
 const route = require('../desktop/stream-kernel/route');
 const { createStreamStore, INDEX_VERSION } = require('../desktop/stream-kernel/stream-store');
-const { KERNEL_DEFAULTS } = require('../desktop/stream-kernel');
-const rqbitClient = require('../desktop/stream-kernel/rqbit-client');
+const { TORRSERVER_DEFAULTS } = require('../desktop/stream-kernel');
+const torrserverClient = require('../desktop/stream-kernel/torrserver-client');
 
 const MAGNET = 'magnet:?xt=urn:btih:43519d14444904f6015e1a0d92018068fb0a49fa&tr=https%3A%2F%2Fa%2Fannounce';
 const BTIH = '43519d14444904f6015e1a0d92018068fb0a49fa';
@@ -145,40 +145,22 @@ function addVia(overrides) {
   return handlers['stellaflix-video:stream-add']({}, { magnet: MAGNET }).then((r) => ({ r, rt }));
 }
 
-test('C1-ipc：add/元数据预算默认下限 30s，并随 addMagnet 请求显式下发', async () => {
+test('C1-ipc：add/元数据阶段预算下限 30s；TorrServer add 仅提交磁力', async () => {
   const { mod } = loadIpc({ cfg: { mediaLibrary: {}, streamKernel: { mode: 'on' } } });
   assert.ok(mod.STREAM_ADD_METADATA_TIMEOUT_MS >= 30000, '预算下限应 ≥30s');
 
-  // 测试注入的 rt 未给 addMetadataTimeoutMs → 回落 metadataTimeoutMs / 下限
-  const a = await addVia({ metadataTimeoutMs: undefined });
-  assert.strictEqual(a.r.ok, true, JSON.stringify(a.r));
-  assert.strictEqual(a.rt.calls.addMagnet[0][1].timeoutMs, 30000, '缺省应取 ≥30s 下限');
-
-  const b = await addVia({ metadataTimeoutMs: 120000 });
-  assert.strictEqual(b.rt.calls.addMagnet[0][1].timeoutMs, 120000, '允许配置上浮');
-
-  const c = await addVia({ metadataTimeoutMs: 5 });
-  assert.strictEqual(c.rt.calls.addMagnet[0][1].timeoutMs, 30000, '过小的配置值不得击穿下限');
+  // 旧内核退役后桥接层不再下发 outputFolder/timeout；预算由元数据轮询等待口径承担
+  for (const md of [undefined, 120000, 5]) {
+    const a = await addVia({ metadataTimeoutMs: md });
+    assert.strictEqual(a.r.ok, true, JSON.stringify(a.r));
+    assert.strictEqual(a.rt.calls.addMagnet[0][0], MAGNET);
+    assert.strictEqual(a.rt.calls.addMagnet[0][1], undefined, 'TorrServer 不需要输出目录/请求超时选项');
+  }
 });
 
-test('C1-预算：内核与 rqbit-client 默认超时常量均 ≥30s（客户端不得先于桥接层超时）', () => {
-  assert.ok(KERNEL_DEFAULTS.timeoutMs >= 30000, 'KERNEL_DEFAULTS.timeoutMs 应 ≥30s');
-  assert.ok(rqbitClient.DEFAULT_TIMEOUT_MS >= 30000, 'rqbit-client 默认超时应 ≥30s');
-});
-
-test('C1-client：addMagnet 支持单次请求超时覆盖并透传到传输层', async () => {
-  const seen = [];
-  const transport = async (opts) => {
-    seen.push(opts);
-    return { status: 200, headers: {}, body: JSON.stringify({ id: 9 }) };
-  };
-  const c = rqbitClient.createRqbitClient({
-    baseUrl: 'http://127.0.0.1:45678', authUser: 'u', authPassword: 'p', transport,
-  });
-  const r = await c.addMagnet(MAGNET, { outputFolder: '/tmp/x', timeoutMs: 45000 });
-  assert.strictEqual(r.ok, true);
-  assert.strictEqual(r.data, 9);
-  assert.strictEqual(seen[0].timeoutMs, 45000, '单次超时应透传到底层请求');
+test('C1-预算：内核默认超时常量 ≥30s（客户端不得先于桥接层超时）', () => {
+  assert.ok(TORRSERVER_DEFAULTS.timeoutMs >= 30000, 'TORRSERVER_DEFAULTS.timeoutMs 应 ≥30s');
+  assert.ok(torrserverClient.DEFAULT_TIMEOUT_MS >= 30000, 'torrserver-client 默认超时应 ≥30s');
 });
 
 // ---------------------------------------------------------------------------

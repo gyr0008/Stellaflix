@@ -23,7 +23,7 @@
     checking: '校验中',
     moving: '移动中',
     error: '出错',
-    // B2 流式任务（rqbit）状态；qBt 既有键不变
+    // B2 流式任务（TorrServer）状态；qBt 既有键不变
     streaming: '流式下载中',
     cached: '可播（缓存）'
   };

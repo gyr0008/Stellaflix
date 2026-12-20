@@ -70,7 +70,7 @@
       streaming: '缓冲中', downloading: '下载中', paused: '已暂停',
       checking: '校验中', cached: '已缓存', finished: '已完成',
       stalled: '停滞', meta: '等待元数据', error: '出错',
-      // rqbit 内核 stats/v1 的 state（live/paused/finished/error）：live=活跃下载。
+      // 内核 list 的 state（live/paused/finished/error）：live=活跃下载。
       live: '下载中'
     };
     var k = String(s || '').toLowerCase();

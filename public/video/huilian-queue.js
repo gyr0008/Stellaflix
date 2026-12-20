@@ -136,8 +136,8 @@
 
   /*
    * B3/D12：任务行健康度文案（纯函数）。只展示调用方确实携带的字段：
-   * seeders 由主进程从内核归一结果转发（rqbit=stats/v1 live_seeders，
-   * TorrServer=connected_seeders）；leechers 两侧内核均未提供，显示 --。
+   * seeders 由主进程从内核归一结果转发（TorrServer=connected_seeders）；
+   * leechers 内核未提供，显示 --。
    * dlRateMbps 为 MiB/s。
    */
   function formatHealth(row) {

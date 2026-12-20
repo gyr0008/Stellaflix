@@ -45,16 +45,6 @@
   ],
   "extraResources": [
     {
-      "from": "_up_/resources/rqbit",
-      "to": "resources/rqbit",
-      "filter": ["**/*"]
-    },
-    {
-      "from": "licenses/rqbit",
-      "to": "resources/licenses/rqbit",
-      "filter": ["**/*"]
-    },
-    {
       "from": "_up_/media",
       "to": "resources/media",
       "filter": ["**/*", "!*.7z", "!*.zip", "!*.tar.gz"]

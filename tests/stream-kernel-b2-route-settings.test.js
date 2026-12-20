@@ -56,14 +56,15 @@ test('B2-btih：magnetKind 区分 v1 / v2 / hybrid / unknown', () => {
 //  二、route 决策矩阵（含 B2 实测结论）
 // ===========================================================================
 
-test('B2-route：normalizeKernel 白名单归一（缺省/非法 → torrserver）', () => {
+test('B2-route：normalizeKernel 白名单归一（缺省/非法/已退役 → torrserver）', () => {
   assert.equal(route.normalizeKernel(undefined), 'torrserver');
   assert.equal(route.normalizeKernel(''), 'torrserver');
   assert.equal(route.normalizeKernel('yolo'), 'torrserver');
-  assert.equal(route.normalizeKernel('rqbit'), 'rqbit');
+  // B6：旧内核值在 route 层归一到现默认，不会指向不存在的引擎
+  assert.equal(route.normalizeKernel('rqbit'), 'torrserver');
   assert.equal(route.normalizeKernel('qbt'), 'qbt');
   assert.equal(route.DEFAULT_KERNEL, 'torrserver');
-  assert.deepEqual([...route.KERNELS], ['torrserver', 'rqbit', 'qbt']);
+  assert.deepEqual([...route.KERNELS], ['torrserver', 'qbt']);
 });
 
 test('B2-route：torrserver 放行 hybrid（实测三关通过），纯 v2 回落 qBt', () => {
@@ -77,13 +78,17 @@ test('B2-route：torrserver 放行 hybrid（实测三关通过），纯 v2 回�
   });
 });
 
-test('B2-route：rqbit 对 v2/hybrid 均不支持；qbt 内核恒 qBt', () => {
-  for (const m of [V2_ONLY, HYBRID]) {
+test('B6-route：旧内核值迁移后按 torrserver 决策；qbt 内核恒 qBt', () => {
+  // 旧配置 defaultKernel='rqbit' 在 route 层归一为 torrserver，v1/hybrid 均放行内核
+  for (const m of [V1, HYBRID]) {
     const r = route.resolveStreamRoute({ magnet: m, mode: 'on', defaultKernel: 'rqbit' });
-    assert.equal(r.decision, 'qbt', m.slice(0, 24));
-    assert.equal(r.reason, 'V2_UNSUPPORTED');
-    assert.equal(r.kernel, null);
+    assert.equal(r.defaultKernel, 'torrserver');
+    assert.equal(r.decision, 'kernel');
+    assert.equal(r.kernel, 'torrserver');
   }
+  const v = route.resolveStreamRoute({ magnet: V2_ONLY, mode: 'on', defaultKernel: 'rqbit' });
+  assert.equal(v.decision, 'qbt', '纯 v2 仍回落 qBt');
+  assert.equal(v.reason, 'V2_UNSUPPORTED');
   const q = route.resolveStreamRoute({ magnet: V1, mode: 'on', defaultKernel: 'qbt' });
   assert.deepEqual(norm(q), {
     mode: 'on', defaultKernel: 'qbt', kernel: 'qbt', decision: 'qbt', reason: 'KERNEL_QBT',
@@ -101,9 +106,6 @@ test('B2-route：kernel × mode × 文件数 × 种子类型矩阵', () => {
     ['torrserver', 'off', V1, 1, 'qbt', 'MODE_OFF'],
     ['torrserver', 'on', HYBRID, 1, 'kernel', 'OK'],
     ['torrserver', 'on', V2_ONLY, 1, 'qbt', 'V2_UNSUPPORTED'],
-    ['rqbit', 'on', V1, 1, 'kernel', 'OK'],
-    ['rqbit', 'on', HYBRID, 1, 'qbt', 'V2_UNSUPPORTED'],
-    ['rqbit', 'on', V2_ONLY, 1, 'qbt', 'V2_UNSUPPORTED'],
     ['qbt', 'on', V1, 1, 'qbt', 'KERNEL_QBT'],
     ['qbt', 'gray', V1, 1, 'qbt', 'KERNEL_QBT'],
     ['qbt', 'off', V1, 1, 'qbt', 'MODE_OFF'], // mode=off 优先于 KERNEL_QBT
@@ -155,13 +157,13 @@ test('B2-settings：DEFAULT_STREAM_KERNEL 缺省 on + torrserver + TorrServer �
 
 test('B2-settings：新键只收白名单与合法类型（布尔/范围/正数）', () => {
   const out = settingsStore.normalizeOverrides({
-    defaultKernel: 'rqbit',
+    defaultKernel: 'qbt',
     port: 45678,
     cacheSizeBytes: 128 * 1024 * 1024,
     disableUpload: false,
     listenIp: ' 0.0.0.0 ',
   });
-  assert.equal(out.defaultKernel, 'rqbit');
+  assert.equal(out.defaultKernel, 'qbt');
   assert.equal(out.port, 45678);
   assert.equal(out.cacheSizeBytes, 128 * 1024 * 1024);
   assert.equal(out.disableUpload, false);
@@ -186,11 +188,11 @@ test('B2-settings：旧覆盖层迁移——旧信封只带回旧键，其余由
     // 旧版本用户覆盖层：只有 mode/executable/maxCacheBytes
     fs.writeFileSync(file, JSON.stringify({
       version: 1,
-      overrides: { mode: 'gray', executable: 'C:\\old\\rqbit.exe', maxCacheBytes: 2048 },
+      overrides: { mode: 'gray', executable: 'C:\\old\\TorrServer.exe', maxCacheBytes: 2048 },
     }), 'utf8');
     const ov = settingsStore.readOverrides(file);
     assert.equal(ov.mode, 'gray');
-    assert.equal(ov.executable, 'C:\\old\\rqbit.exe');
+    assert.equal(ov.executable, 'C:\\old\\TorrServer.exe');
     assert.equal(ov.maxCacheBytes, 2048);
     assert.equal('defaultKernel' in ov, false, '旧文件不含新键，不伪造用户意图');
 
@@ -206,9 +208,34 @@ test('B2-settings：旧覆盖层迁移——旧信封只带回旧键，其余由
   }
 });
 
-test('B2-settings：显式 legacy defaultKernel=rqbit 覆盖层被保留（迁移不篡改用户选择）', () => {
+test('B6-settings：旧覆盖层 defaultKernel=已退役值 读时迁移为 torrserver', () => {
+  // 直接归一：退役内核不保留、指向现默认引擎
   const out = settingsStore.normalizeOverrides({ defaultKernel: 'rqbit' });
-  assert.equal(out.defaultKernel, 'rqbit');
+  assert.equal(out.defaultKernel, 'torrserver');
+  assert.equal(settingsStore.KERNELS.has('rqbit'), false);
+  assert.equal(settingsStore.KERNELS.has('torrserver'), true);
+
+  // 落盘旧文件经 readOverrides 同样迁移（不篡改其余键）
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-b6-mig-'));
+  try {
+    const file = path.join(dir, settingsStore.SETTINGS_FILE_NAME);
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      overrides: { mode: 'on', defaultKernel: 'rqbit', maxCacheBytes: 2048 },
+    }), 'utf8');
+    const ov = settingsStore.readOverrides(file);
+    assert.equal(ov.defaultKernel, 'torrserver');
+    assert.equal(ov.mode, 'on');
+    assert.equal(ov.maxCacheBytes, 2048);
+
+    // writeOverrides 读-合并-写后，退役值不会原样留在磁盘
+    const merged = settingsStore.writeOverrides(file, { port: 45678 });
+    assert.equal(merged.defaultKernel, 'torrserver');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(raw.overrides.defaultKernel, 'torrserver');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ===========================================================================
@@ -228,13 +255,13 @@ test('B2-config：init 缺省 mode=on + defaultKernel=torrserver + TorrServer �
     assert.equal(sk.listenIp, '127.0.0.1');
     assert.equal(sk.maxCacheBytes, 10737418240);
 
-    // 运行期覆盖：合法新键生效
+    // 运行期覆盖：合法新键生效；旧内核值经归一迁移为 torrserver
     videoConfig.applyStreamKernelOverrides({
       defaultKernel: 'rqbit', port: 45678, cacheSizeBytes: 1024 * 1024,
       disableUpload: false, listenIp: '0.0.0.0',
     });
     const sk2 = videoConfig.get().streamKernel;
-    assert.equal(sk2.defaultKernel, 'rqbit');
+    assert.equal(sk2.defaultKernel, 'torrserver');
     assert.equal(sk2.port, 45678);
     assert.equal(sk2.cacheSizeBytes, 1024 * 1024);
     assert.equal(sk2.disableUpload, false);
@@ -242,7 +269,7 @@ test('B2-config：init 缺省 mode=on + defaultKernel=torrserver + TorrServer �
 
     // 非法内核被白名单归一丢弃，既有合法值不被改写（与 mode 同口径）
     videoConfig.applyStreamKernelOverrides({ defaultKernel: 'hacked' });
-    assert.equal(videoConfig.get().streamKernel.defaultKernel, 'rqbit');
+    assert.equal(videoConfig.get().streamKernel.defaultKernel, 'torrserver');
     // 非法 mode 不改值（白名单归一丢弃）
     videoConfig.applyStreamKernelOverrides({ mode: 'hacked' });
     assert.equal(videoConfig.get().streamKernel.mode, 'on');

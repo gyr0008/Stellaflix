@@ -53,7 +53,7 @@
     var player = bridge && bridge.player;
     // B2：流式任务起播源解析优先级——显式 stream_url（snake/camel）> 按 stream_btih
     // 经 bridge.stream.getUrl 取无凭据本地 Range URL > qBt 的 content_path。
-    // 渲染层永不接触 rqbit 凭据；主进程按 taskId 注入 Authorization（见 preload/ipc-video）。
+    // 渲染层永不接触内核凭据；主进程按 taskId 注入 Authorization（见 preload/ipc-video）。
     var streamUrl = file.stream_url || file.streamUrl || '';
 
     var playerId = null;
@@ -373,7 +373,7 @@
         // 流式源走 mpv streaming profile（缓存/预读/网络超时，见 mpv-controller）；
         // qBt 本地文件不传 profile，保持既有边播边删参数不变（回落路径不受影响）。
         profile: src.profile || undefined,
-        // B2：主进程据此解析 rqbit Basic Auth 头注入 --http-header-fields（凭据不下发渲染层）
+        // B2：主进程据此解析内核 Basic Auth 头注入 --http-header-fields（凭据不下发渲染层）
         streamTaskId: src.streamTaskId,
         streamBtih: file.stream_btih,
         x: r.x, y: r.y, width: r.width, height: r.height,

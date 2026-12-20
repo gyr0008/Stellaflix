@@ -115,7 +115,7 @@ function fakeRuntime(overrides) {
       return Promise.resolve({ ok: true, data: {} });
     },
     streamUrl: (id, idx) => { calls.streamUrl.push([id, idx]); return 'http://user:pw@127.0.0.1:9/torrents/' + id + '/stream/' + idx; },
-    // 真实 rqbit-client：渲染层只拿脱敏 URL，凭据头仅主进程持有
+    // 真实内核客户端：渲染层只拿脱敏 URL，凭据头仅主进程持有
     redactedStreamUrl: (id, idx) => 'http://127.0.0.1:9/torrents/' + id + '/stream/' + idx,
     authHeader: () => 'Basic dGVzdDp0ZXN0',
   };
@@ -175,7 +175,7 @@ test('B2-ipc：stream-* 四通道均已注册且全部走发送方校验（伪�
   }
 });
 
-test('B2-ipc：add 成功——output_folder 指向 store 任务目录，索引落 btih/taskId/fileIndex', async () => {
+test('B6-ipc：add 成功——TorrServer addMagnet 仅收磁力，索引落 btih/taskId/fileIndex', async () => {
   const s = setup();
   const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET, name: '忽略我' });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
@@ -183,11 +183,10 @@ test('B2-ipc：add 成功——output_folder 指向 store 任务目录，索引�
   assert.strictEqual(r.data.taskId, 'task-1');
   assert.strictEqual(r.data.fileIndex, 0);
   assert.strictEqual(r.data.cached, false);
-  // C1：add 请求显式携带 add/元数据阶段预算（夹具 metadataTimeoutMs=60s → 60s）
-  assert.deepStrictEqual(norm(s.rt.calls.addMagnet[0][1]), {
-    outputFolder: '/fake/StellaMedia/cache/stream/' + BTIH,
-    timeoutMs: 60000,
-  });
+  // TorrServer 由引擎自管缓存/落盘，桥接层只提交磁力（不传 outputFolder）
+  assert.strictEqual(s.rt.calls.addMagnet.length, 1);
+  assert.strictEqual(s.rt.calls.addMagnet[0][0], MAGNET);
+  assert.strictEqual(s.rt.calls.addMagnet[0][1], undefined);
   const entry = s.rt.store.get(BTIH);
   assert.ok(entry, '索引应写入');
   assert.strictEqual(entry.name, '演示电影', '名称以 metadata 为准');
@@ -205,7 +204,7 @@ test('B2-ipc：同 btih 再添加命中缓存，不重复调内核', async () =>
 });
 
 test('R2-1：缓存条目在内核里已不存在时销账重加（重启后残留 taskId 不得卡死）', async () => {
-  // 真机场景：应用重启后 rqbit 进程已退出，索引里的 taskId 在内核 list 中查不到
+  // 真机场景：应用重启后内核进程已退出，索引里的 taskId 在内核 list 中查不到
   const s = setup({ client: { list: () => Promise.resolve({ ok: true, data: [] }) } });
   s.rt.store.put({
     btih: BTIH, magnet: MAGNET, name: '旧任务', taskId: 'gone-9',
@@ -268,7 +267,7 @@ test('B2-ipc：url 成功——等首个可读前缀后返回本地 Range URL �
   await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
   const r = await s.handlers[CH.url](s.env.trusted(), { btih: BTIH });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
-  assert.strictEqual(r.data.url, 'http://127.0.0.1:9/torrents/task-1/stream/0');
+  assert.strictEqual(r.data.url, 'http://127.0.0.1:9/torrents/task-1/stream/1');
   assert.ok(s.rt.calls.touch.indexOf(BTIH) >= 0, '起播应更新 lastPlayedAt');
 });
 
@@ -312,8 +311,8 @@ test('B2-ipc：错误归一——内部绝对路径不外泄，只出固定码',
   assert.strictEqual(normalizeStreamError(new Error('ENOENT: C:\\secret\\path\\no-such-file')), STREAM_ERR.INTERNAL);
   const ioErr = new Error('boom'); ioErr.code = 'STREAM_STORE_IO';
   assert.strictEqual(normalizeStreamError(ioErr), STREAM_ERR.STORE_FAILED);
-  assert.strictEqual(normalizeStreamError('RQBIT_INVALID_MAGNET'), STREAM_ERR.INVALID_MAGNET);
-  assert.strictEqual(normalizeStreamError('RQBIT_TIMEOUT'), 'RQBIT_TIMEOUT', 'rqbit 固定串原样透传');
+  assert.strictEqual(normalizeStreamError('TORRSERVER_TIMEOUT'), 'TORRSERVER_TIMEOUT', 'TorrServer 固定串原样透传');
+  assert.strictEqual(normalizeStreamError('TORRSERVER_RETIRED_KERNEL_CODE'), STREAM_ERR.INTERNAL, '非白名单固定串收敛为 INTERNAL');
   assert.strictEqual(normalizeStreamError('HTTP_503'), STREAM_ERR.KERNEL_ERROR);
   // 渲染层拿到的字符串不得包含盘符路径
   assert.strictEqual(/[A-Za-z]:\\\\/.test(normalizeStreamError(new Error('fail D:/x/y'))), false);
@@ -344,7 +343,7 @@ test('B2-ipc：url 只回无凭据 URL——含 userinfo 的 streamUrl 绝不下
   await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
   const r = await s.handlers[CH.url](s.env.trusted(), { btih: BTIH });
   assert.strictEqual(r.ok, true);
-  assert.strictEqual(r.data.url, 'http://127.0.0.1:9/torrents/task-1/stream/0');
+  assert.strictEqual(r.data.url, 'http://127.0.0.1:9/torrents/task-1/stream/1');
   assert.strictEqual(r.data.url.indexOf('@'), -1, 'URL 不得含 userinfo');
   assert.strictEqual(s.rt.calls.streamUrl.length, 0, '不得调用含凭据的 streamUrl');
   assert.strictEqual(r.data.taskId, 'task-1', 'taskId 可回传（供主进程注入认证头）');
@@ -355,7 +354,7 @@ test('B2-ipc：overlay-create 按 taskId 在主进程注入 Authorization；未�
   await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
   const overlayCh = 'stellaflix-video:mpv-overlay-create';
   const okRes = await s.handlers[overlayCh](s.env.trusted(), {
-    url: 'http://127.0.0.1:9/torrents/task-1/stream/0', streamTaskId: 'task-1',
+    url: 'http://127.0.0.1:9/torrents/task-1/stream/1', streamTaskId: 'task-1',
   });
   assert.strictEqual(okRes.ok, true);
   const o = s.overlayCalls[s.overlayCalls.length - 1];
@@ -384,7 +383,7 @@ test('B2-ipc：url 对陈旧 taskId 快速失败——不空耗 90s stall 预算
 
 test('B2-ipc：delete 在内核不可用时清索引幂等成功（recovered，不阻塞 UI）', async () => {
   const s = setup();
-  s.rt.kernel.start = () => Promise.reject(new Error('RQBIT_NOT_FOUND'));
+  s.rt.kernel.start = () => Promise.reject(new Error('TORRSERVER_NOT_FOUND'));
   s.rt.kernel.state.running = false;
   s.rt.kernel.client = null;
   s.rt.store.put({ btih: BTIH, name: 'x', taskId: 'task-1', selected: [0] });
@@ -415,14 +414,14 @@ test('R2-2：add 成功后后台预热首片（prefetch 目标文件下标）', 
   const r = await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
   await new Promise((r2) => setTimeout(r2, 30)); // 预热刻意不阻塞返回，稍候再断言
-  assert.deepStrictEqual(norm(pre), [['task-1', { fileIndex: 0 }]], '应以选中文件下标预热');
+  assert.deepStrictEqual(norm(pre), [['task-1', { fileIndex: 1 }]], '应以 TorrServer 选中文件下标（1 起）预热');
 });
 
 test('R2-2：预热永不返回也不阻塞加任务（真 fire-and-forget）', async () => {
   let preCalls = 0;
   const s = setup({
     client: {
-      // 模拟最坏情况：rqbit 接受了请求但迟迟不给字节（挂起的 Promise）
+      // 模拟最坏情况：内核接受了请求但迟迟不给字节（挂起的 Promise）
       prefetch: () => { preCalls += 1; return new Promise(() => {}); },
     },
   });
@@ -459,7 +458,7 @@ test('R2-2：预热失败不得拖累加任务；缓存命中路径同样预热'
 
 // ---------------------------------------------------------------- 六期 B5：续播 fromlast
 
-test('B5-ipc：url 续播口径——fromlast 透传内核流 URL（rqbit 忽略，TorrServer 生效）', async () => {
+test('B5-ipc：url 续播口径——fromlast 透传 TorrServer 流 URL', async () => {
   const seen = [];
   const s = setup({
     client: {
@@ -469,10 +468,10 @@ test('B5-ipc：url 续播口径——fromlast 透传内核流 URL（rqbit 忽略
   await s.handlers[CH.add](s.env.trusted(), { magnet: MAGNET });
   const r = await s.handlers[CH.url](s.env.trusted(), { btih: BTIH, fromlast: true });
   assert.strictEqual(r.ok, true, JSON.stringify(r));
-  assert.deepStrictEqual(norm(seen), [['task-1', 0, { fromlast: true }]], '显式续播应透传 fromlast');
+  assert.deepStrictEqual(norm(seen), [['task-1', 1, { fromlast: true }]], '显式续播应透传 fromlast（TorrServer 下标 1 起）');
 
   await s.handlers[CH.url](s.env.trusted(), { btih: BTIH });
-  assert.deepStrictEqual(norm(seen[1]), ['task-1', 0, { fromlast: false }], '缺省不得带 fromlast');
+  assert.deepStrictEqual(norm(seen[1]), ['task-1', 1, { fromlast: false }], '缺省不得带 fromlast');
 });
 
 test('B5-preload：getUrl 白名单签名携带可选 fromlast', () => {

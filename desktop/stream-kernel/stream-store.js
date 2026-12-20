@@ -5,7 +5,7 @@
  * ----------------------------------------------------------------------------
  * 「视频功能深度改革」方向 B · Batch B2 新增。职责（对齐上游设计 §3.8）：
  *   - btih 索引：同 btih 再次添加命中同一 store 目录，不重复占盘；
- *   - 缓存布局：<cacheDir>/stream/<btih>/（rqbit output_folder 即此目录）；
+ *   - 缓存布局：<cacheDir>/stream/<btih>/（内核输出目录即此目录）；
  *   - LRU 淘汰：按 maxCacheBytes 上限，从「最久未播」开始删数据；
  *   - 会话持久化：索引落 appData（StellaMedia）下的 stream-index.json，非 tmpdir；
  *   - 索引读写原子化（tmp + rename），文件损坏时按磁盘目录重建。
@@ -56,7 +56,7 @@ function normalizeEntry(btih, raw) {
   const selected = Array.isArray(raw.selected)
     ? raw.selected.filter((n) => Number.isInteger(n) && n >= 0).slice(0, 1000)
     : [];
-  // B3：文件索引快照（内核下标 + 名称/体积）。TorrServer 为 1 起、rqbit 为 0 起，
+  // B3：文件索引快照（内核下标 + 名称/体积）。TorrServer 为 1 起，
   // 原样保留各内核语义；缺失时按数组顺序兜底（见 ipc-video.kernelFileSnapshot）。
   const files = Array.isArray(raw.files)
     ? raw.files.slice(0, 1000).map((f) => ({

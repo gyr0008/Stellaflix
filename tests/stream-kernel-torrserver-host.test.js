@@ -129,10 +129,8 @@ function loadKernel(opts) {
         'os': require('node:os'),
         'path': require('node:path'),
         'crypto': require('node:crypto'),
-        './rqbit-client': { createRqbitClient: () => ({ health: async () => ({ ok: true }) }) },
         './torrserver-client': clientStub,
         './torrserver-dist': distStub,
-        './dist-manifest': {},
         '../win32-job-object': jobStub,
       };
       return Object.prototype.hasOwnProperty.call(map, id) ? map[id] : {};
@@ -191,9 +189,9 @@ test('B1-ts-host：buildTorrserverLaunchArgs 为纯数组、回环、含 --httpa
   }
 });
 
-test('B1-ts-host：normalizeTorrserverCfg 只收 torrserver 专属键（不误用 rqbit executable）', () => {
+test('B1-ts-host：normalizeTorrserverCfg 只收 torrserver 专属键（不误用顶层旧 executable）', () => {
   const h = loadKernel({});
-  const c = h.mod.normalizeTorrserverCfg({ executable: 'C:/rqbit/rqbit.exe', torrserver: { executable: 'C:/ts/TorrServer.exe' } });
+  const c = h.mod.normalizeTorrserverCfg({ executable: 'C:/old/kernel.exe', torrserver: { executable: 'C:/ts/TorrServer.exe' } });
   assert.strictEqual(c.executable, 'C:/ts/TorrServer.exe');
   const d = h.mod.normalizeTorrserverCfg({});
   assert.strictEqual(d.listenIp, '127.0.0.1');
@@ -406,29 +404,20 @@ test('B1-ts-host：stop 优雅 SIGTERM，重复调用幂等；不退时 taskkill
 //  4. 评审返修：错误码 / dataDir / 看门狗 / shutdown 超时 / mismatch 告警
 // ---------------------------------------------------------------------------
 
-test('B1-ts-host：端口探测失败码按引擎区分（rqbit/TorrServer）', async () => {
+test('B6-ts-host：端口探测失败默认报 TORRSERVER_PORT_FAILED，可显式覆盖', async () => {
   for (const mode of ['throw', 'emit-error']) {
     const h = loadKernel({ portFailMode: mode });
-    const k = h.mod.createStreamKernel({ logger: h.logger });
-    await assert.rejects(k.__internals.pickFreePort(), /^Error: RQBIT_PORT_FAILED$/);
+    await assert.rejects(h.mod.pickFreePort(), /^Error: TORRSERVER_PORT_FAILED$/);
     await assert.rejects(
-      k.__internals.pickFreePort({ portFailedCode: 'TORRSERVER_PORT_FAILED' }),
-      /^Error: TORRSERVER_PORT_FAILED$/,
+      h.mod.pickFreePort({ portFailedCode: 'STREAM_PORT_FAILED' }),
+      /^Error: STREAM_PORT_FAILED$/,
     );
   }
 });
 
-test('B1-ts-host：start 端口失败分别抛 RQBIT_PORT_FAILED / TORRSERVER_PORT_FAILED', async () => {
+test('B6-ts-host：start 端口失败抛 TORRSERVER_PORT_FAILED', async () => {
   const { path: cand, buf } = tmpCandidate('portfail', Buffer.from('x'));
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
-  const hr = loadKernel({ portFailMode: 'throw', files: { [cand]: buf } });
-  const rk = hr.mod.createStreamKernel({
-    executable: cand,
-    dataDir: path.join(ROOT, '_scratch', 'b1-probe', 'pf-rqbit'),
-    logger: hr.logger,
-  });
-  await assert.rejects(rk.start(), /^Error: RQBIT_PORT_FAILED$/);
-
   const ht = loadKernel({
     portFailMode: 'throw',
     files: { [cand]: buf },

@@ -1,10 +1,10 @@
 /*
- * Stellaflix 影视模块 — 流式内核（TorrServer / rqbit）灰度与设置弹窗
+ * Stellaflix 影视模块 — 流式内核（TorrServer）灰度与设置弹窗
  * ----------------------------------------------------------------------------
  * 「视频功能深度改革」方向 B · Batch B3 新增；六期 B2（TorrServer 引擎切换）扩展。
  *
  * 复用既有设置页风格（tmdb-settings.js 的模态 + localStorage 镜像 + toast）：
- *   - 内核选择 defaultKernel：torrserver（六期默认，推荐）/ rqbit（旧内核，待退役）/
+ *   - 内核选择 defaultKernel：torrserver（六期默认，推荐）/
  *     qbt（不走流式内核）；
  *   - 内核开关 mode：on（默认，内核优先，失败回落 qBt）/ gray（仅流式友好任务）/
  *     off（完全走旧 qBt）；
@@ -38,7 +38,6 @@
   ];
   var KERNEL_OPTIONS = [
     { value: 'torrserver', label: 'TorrServer（推荐，六期新内核）' },
-    { value: 'rqbit', label: 'rqbit（旧内核，后续退役）' },
     { value: 'qbt', label: 'qBt（不走流式内核）' },
   ];
   var DEFAULTS = {
@@ -204,9 +203,9 @@
     card.appendChild(uploadChk);
 
     // ---- 监听地址 ----
-    // 语义随内核：TorrServer＝HTTP API 绑定（关系 accs.db 暴露面），rqbit＝BT 监听端口。
+    // 语义：TorrServer＝HTTP API 绑定（关系 accs.db 暴露面）。
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
-      '监听地址（默认 127.0.0.1；TorrServer＝HTTP API 绑定，rqbit＝BT 监听）'));
+      '监听地址（默认 127.0.0.1；TorrServer＝HTTP API 绑定）'));
     var listenInput = el('input', 'sfv-tmdb-settings-input');
     listenInput.type = 'text';
     listenInput.spellcheck = false;
@@ -224,9 +223,8 @@
       var v = String(listenInput.value || '').trim();
       var loopback = v === '127.0.0.1' || v === 'localhost' || v === '::1';
       if (v && !loopback) {
-        listenWarn.textContent = '安全提示：' + v + ' 不是回环地址，内核服务将暴露到所在网络'
-          + '（TorrServer 侧含 HTTP API 与 accs.db，rqbit 侧为 BT 监听端口）；'
-          + '仅在受信网络使用并自行放行防火墙。';
+        listenWarn.textContent = '安全提示：' + v + ' 不是回环地址，内核 HTTP API 将暴露到所在网络'
+          + '（含 accs.db）；仅在受信网络使用并自行放行防火墙。';
         listenWarn.style.display = 'block';
       } else {
         listenWarn.textContent = '';
@@ -240,17 +238,11 @@
     var statusEl = el('div', 'sfv-tmdb-settings-note', '内核状态：读取中…');
     card.appendChild(statusEl);
 
-    // R2-2 真机登记②的口径说明：默认只出不进，避免用户误以为「已开启内核就一定快」。
-    // 分内核说明：TorrServer 的 listenIp 是 HTTP API 绑定（accs.db 是否暴露）；
-    // rqbit 的 listenIp 是 BT 监听（仅主动连出时入站由 NAT/端口映射决定）。
+    // 口径说明：listenIp 只控制 TorrServer HTTP API 的绑定地址（关系 accs.db 暴露面）；
+    // BT swarm 入站由引擎自管，未做端口映射时公网 peer 入站受限，属预期。
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
       '监听语义：TorrServer＝HTTP API 绑定（默认 127.0.0.1，关系数据目录下 accs.db 的暴露面）；'
-      + 'rqbit＝BT 监听端口。两者默认均仅本机可访问。'));
-    card.appendChild(el('div', 'sfv-tmdb-settings-note',
-      'BT 入站（rqbit）：默认只主动连出、不接受外网入站；改善入站的首选是路由器端口映射'
-      + '（UPnP 已禁用）。也可在受信网络把 streamKernel.listenIp 改为 0.0.0.0／局域网 IP '
-      + '并放行防火墙——只做这一步而不做端口映射/NAT，公网 peer 仍连不进来，'
-      + '且监听口会暴露到所在网络，风险自负。'));
+      + '默认仅本机可访问。'));
 
     // B1 登记的事实口径：TorrServer 的 BasicAuth 账户必须落盘。
     card.appendChild(el('div', 'sfv-tmdb-settings-note',

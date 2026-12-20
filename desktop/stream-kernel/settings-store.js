@@ -28,7 +28,7 @@ const SETTINGS_VERSION = 1;
 
 /** 允许被用户覆盖的键与默认值（与 video-config.streamKernel 默认保持一致）。 */
 const DEFAULT_STREAM_KERNEL = Object.freeze({
-  // 六期 B2：缺省 on + torrserver——内核优先，失败回落 qBt；off/gray/rqbit/qbt 仍可显式选择
+  // 六期 B2：缺省 on + torrserver——内核优先，失败回落 qBt；off/gray/qbt 仍可显式选择
   mode: 'on',
   defaultKernel: 'torrserver',
   executable: '',
@@ -38,8 +38,8 @@ const DEFAULT_STREAM_KERNEL = Object.freeze({
   maxCacheBytes: 10 * 1024 * 1024 * 1024, // 10GiB，对齐 mediaLibrary.maxCacheSize
   // B2：TorrServer 运行期设置。port=0 表示托管层随机选口；cacheSizeBytes 为引擎内缓存；
   // disableUpload 默认 true（计划 §3「不上传/不做种」口径）；listenIp 仅回环是硬需求。
-  // listenIp 语义随内核：TorrServer＝HTTP API 绑定（关系 accs.db 暴露面），
-  // rqbit＝BT 监听端口；校验只要求非空，安全提示由设置面板按内核给出。
+  // listenIp 语义：TorrServer＝HTTP API 绑定（关系 accs.db 暴露面）；校验只要求非空，
+  // 安全提示由设置面板给出。
   port: 0,
   cacheSizeBytes: 64 * 1024 * 1024,
   disableUpload: true,
@@ -47,7 +47,10 @@ const DEFAULT_STREAM_KERNEL = Object.freeze({
 });
 
 const MODES = new Set(['off', 'gray', 'on']);
-const KERNELS = new Set(['torrserver', 'rqbit', 'qbt']);
+// 六期 B6：旧内核退役后合法值只余两个；见下方 RETIRED_KERNELS 的读时迁移。
+const KERNELS = new Set(['torrserver', 'qbt']);
+// 已退役内核 → 归一目标（读覆盖层/包配置时迁移，避免旧用户设置指向不存在的引擎）。
+const RETIRED_KERNELS = Object.freeze({ rqbit: 'torrserver' });
 
 function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 
@@ -61,14 +64,19 @@ function normalizeOverrides(raw) {
   const out = {};
   if (typeof src.mode === 'string' && MODES.has(src.mode)) out.mode = src.mode;
   // B2：内核选择白名单校验（原先任意字符串原样收，脏值会静默生效）
-  if (typeof src.defaultKernel === 'string' && KERNELS.has(src.defaultKernel)) {
-    out.defaultKernel = src.defaultKernel;
+  // B6：已退役内核在读取时迁移到归一目标；其余非法值仍按原口径丢弃。
+  if (typeof src.defaultKernel === 'string') {
+    const k = String(src.defaultKernel);
+    if (KERNELS.has(k)) out.defaultKernel = k;
+    else if (Object.prototype.hasOwnProperty.call(RETIRED_KERNELS, k)) {
+      out.defaultKernel = RETIRED_KERNELS[k];
+    }
   }
   if (typeof src.executable === 'string') out.executable = src.executable;
   if (typeof src.dataDir === 'string') out.dataDir = src.dataDir;
   // B2：TorrServer 运行期设置。port 允许 0（随机）~65535；缓存为正整数；
   // 上传开关只认真布尔（禁止 "false" 字符串隐式强转）；监听地址去空白后非空即可
-  // （语义分内核：TorrServer=HTTP API 绑定 / rqbit=BT 监听，不在此层做回环强制）。
+  // （语义：TorrServer=HTTP API 绑定，不在此层做回环强制）。
   if (Number.isInteger(src.port) && src.port >= 0 && src.port <= 65535) out.port = src.port;
   if (typeof src.cacheSizeBytes === 'number' && Number.isFinite(src.cacheSizeBytes) && src.cacheSizeBytes > 0) {
     out.cacheSizeBytes = Math.round(src.cacheSizeBytes);

@@ -416,7 +416,7 @@ test('D1-media：fonts.conf/mpv.com 不纳入清单的理由已在 README/SOURCE
   }
 });
 
-test('D2-media：verifiedAt 由构建脚本当天生成，不写死在 META（对齐 rqbit 口径）', (t) => {
+test('D2-media：verifiedAt 由构建脚本当天生成，不写死在 META（对齐 dist 清单口径）', (t) => {
   assert.match(buildScript.todayStamp(), /^\d{4}-\d{2}-\d{2}$/, 'todayStamp 应为本地日期');
   assert.strictEqual(buildScript.todayStamp(new Date(2026, 11, 7)), '2026-12-07', '应补零且用本地时区月日');
   assert.ok(
@@ -434,7 +434,7 @@ test('D2-media：verifiedAt 由构建脚本当天生成，不写死在 META（�
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sfv-d2-date-'));
   try {
-    // 先取期望值再构建：避免构建跨本地午夜时 todayStamp() 漂移导致假失败（对齐 stream-kernel-dist 写法）
+    // 先取期望值再构建：避免构建跨本地午夜时 todayStamp() 漂移导致假失败（对齐 dist 清单写法）
     const expectedStamp = buildScript.todayStamp();
     const { manifest } = buildScript.buildManifest(staged, { manifestPath: path.join(dir, 'manifest.json') });
     assert.strictEqual(manifest.verifiedAt, expectedStamp, '构建产物 verifiedAt 应为生成当天');

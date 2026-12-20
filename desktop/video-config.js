@@ -139,9 +139,9 @@ function init(appPaths) {
         cacheEnabled: raw.quality?.probe?.cacheEnabled !== false,
       },
     },
-    // Batch B3：流式内核（rqbit sidecar）配置。六期 B2 起缺省 mode=on +
+    // Batch B3：流式内核（TorrServer sidecar）配置。六期 B2 起缺省 mode=on +
     // defaultKernel=torrserver：TorrServer 内核优先，失败由上层回落 qBt；
-    // 显式配 off/gray/rqbit/qbt 仍按原语义生效。
+    // 显式配 off/gray/qbt 仍按原语义生效。
     // 修复 B2 遗留的「getStreamRuntime 读不到 cfg.streamKernel」死路径——本段现在
     // 在 init 时真实产出，package.json 未配置也有完整默认值。
     // 用户覆盖层（设置页）从 <appData>/stream-kernel-settings.json 合并，仅覆盖显式键。
@@ -169,7 +169,7 @@ function resolveStreamKernelSection(raw, appPaths) {
     maxCacheBytes: sk.maxCacheBytes || raw.mediaLibrary?.maxCacheSize || 10737418240,
     // B2：TorrServer 运行期设置（与 settings-store.DEFAULT_STREAM_KERNEL 对齐）。
     // port=0 表示托管层随机选口；listenIp 仅回环是硬需求（HTTP API 存在 no-auth 直通）。
-    // listenIp 语义随内核：TorrServer＝HTTP API 绑定（关系 accs.db 暴露面），rqbit＝BT 监听。
+    // listenIp 语义：TorrServer＝HTTP API 绑定（关系 accs.db 暴露面）。
     port: Number.isInteger(Number(sk.port)) && Number(sk.port) >= 0 && Number(sk.port) <= 65535
       ? Number(sk.port) : 0,
     cacheSizeBytes: Number.isFinite(Number(sk.cacheSizeBytes)) && Number(sk.cacheSizeBytes) > 0
@@ -186,10 +186,9 @@ function resolveStreamKernelSection(raw, appPaths) {
   const merged = Object.assign({}, base, overrides);
   // mode 兜底：缺省为 on（P1/D1）；显式非法值一律回退 off（保守，避免脏配置静默走内核）
   if (merged.mode !== 'gray' && merged.mode !== 'on') merged.mode = 'off';
-  // B2：内核标识白名单兜底——包配置/覆盖层若给出未知内核，回退本期默认 torrserver，
-  // 避免 route 收到脏值后静默选择旧 rqbit 或误开不存在的引擎。
-  if (merged.defaultKernel !== 'torrserver' && merged.defaultKernel !== 'rqbit'
-      && merged.defaultKernel !== 'qbt') {
+  // B2：内核标识白名单兜底——包配置/覆盖层若给出未知或已退役内核，回退本期默认
+  // torrserver，避免 route 收到脏值后静默选择不存在的引擎。
+  if (merged.defaultKernel !== 'torrserver' && merged.defaultKernel !== 'qbt') {
     merged.defaultKernel = 'torrserver';
   }
   return merged;
@@ -293,9 +292,9 @@ function applyStreamKernelOverrides(patch) {
   if (_config.streamKernel.mode !== 'gray' && _config.streamKernel.mode !== 'on') {
     _config.streamKernel.mode = 'off';
   }
-  // B2：内核标识同口径白名单兜底
+  // B2：内核标识同口径白名单兜底（未知/已退役值一律回退 torrserver）
   const k = _config.streamKernel.defaultKernel;
-  if (k !== 'torrserver' && k !== 'rqbit' && k !== 'qbt') {
+  if (k !== 'torrserver' && k !== 'qbt') {
     _config.streamKernel.defaultKernel = 'torrserver';
   }
 }

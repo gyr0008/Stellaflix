@@ -3,7 +3,7 @@
 /**
  * Stellaflare 影视态 — 磁力 info-hash 归一工具 (stream-kernel/btih.js)
  * ----------------------------------------------------------------------------
- * 目的：给 stream-kernel（rqbit）与既有 qBt / huilian-queue 链路一个共享的
+ * 目的：给 stream-kernel 与既有 qBt / huilian-queue 链路一个共享的
  * btih 归一函数，用于跨内核去重与索引键（同一 btih 不重复占盘）。
  *
  * 输入形态（全部支持）：

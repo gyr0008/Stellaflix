@@ -6,7 +6,7 @@
  * 「六期 · BT 引擎切换」B1 新增。只负责「与本地 TorrServer HTTP API 通信」，
  * 进程托管见同目录 index.js 的 createTorrserverKernel。
  *
- * 契约（与 rqbit-client 保持同构，便于 B2/B3 桥接层复用）：
+ * 契约（与桥接层既有客户端形态同构，便于复用）：
  *   - 合规边界：仅处理用户自行添加的磁力任务；BT 只为本机播放消费；不提供任何
  *     导航 / 搜索 / 站点入口；Basic Auth 凭据与完整 URL 绝不写日志。
  *   - 所有方法返回 { ok:true, data } / { ok:false, error }，error 一律是固定英文串；
@@ -41,7 +41,7 @@
  *   - suffix range：实测可用（`bytes=-N` → 206 + 末段 Content-Range），故
  *     streamRangeHeader 允许 suffix；显式区间同样可用。
  *
- * 六期 B3（起播闭环）：为打通 ipc-video 桥接层，本客户端补齐与 rqbit-client 同构的
+ * 六期 B3（起播闭环）：为打通 ipc-video 桥接层，本客户端补齐与桥接层同构的
  *   provider 契约——`__provider='torrserver'`、`addMagnet(link,opts)`（返回 taskId）、
  *   `prefetch(hash,{fileIndex,start,maxBytes,timeoutMs})`（首片显式 Range 暖内核）、
  *   `remove(hash,opts)`（deleteFiles 二分按引擎 action 映射，依据见下）、
@@ -55,8 +55,8 @@
  *     删除 <TorrentsSavePath>/<hash> 缓存目录（不看 RemoveCacheOnDrop）；
  *   - action:'drop' → DropTorrent：仅从内存关闭任务，保留 DB 记录与磁盘缓存；
  *     磁盘分片是否删取决于 RemoveCacheOnDrop（true 时 Cache.Close 才删）。
- * 因此映射：deleteFiles=true → 'rem'；deleteFiles=false/缺省 → 'drop'（rqbit
- * forget 的「保文件」意图）。注意两条残留不确定（UseDisk=true 时 false 分支仍
+ * 因此映射：deleteFiles=true → 'rem'；deleteFiles=false/缺省 → 'drop'（forget
+ * 的「保文件」意图）。注意两条残留不确定（UseDisk=true 时 false 分支仍
  * 可能因 RemoveCacheOnDrop 删盘；false 分支会留 DB 行，list 仍可见）——已登记
  * 计划 §3/§4.1，待 B8 真机复核。`wipe` 是逐 hash RemTorrent，不用于单任务 remove。
  *
@@ -70,7 +70,7 @@ const http = require('http');
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8090';
 
-// B3：预热（首片 Range）默认口径，与 rqbit-client 对齐——只暖起始区间，不下载整片。
+// B3：预热（首片 Range）默认口径——只暖起始区间，不下载整片。
 const DEFAULT_PREFETCH_BYTES = 262144;
 const MAX_PREFETCH_BYTES = 1048576;
 const DEFAULT_PREFETCH_TIMEOUT_MS = 20000;
@@ -101,7 +101,7 @@ function classifyError(err) {
  * 构造 Range 头。B1 spike 实测（MatriX.152，Ubuntu ISO）：
  *   - 显式区间 `bytes=<start>-<end>` → 206，Content-Range 正常；
  *   - suffix 区间 `bytes=-<N>`    → 206，返回文件末尾 N 字节（Content-Range 指向末段）。
- * 因此 TorrServer 客户端**允许 suffix**（与 rqbit 不同，后者实测不支持）。
+ * 因此 TorrServer 客户端**允许 suffix**（旧内核实测不支持，已退役）。
  * 只接受数字型非负安全整数：传 (start,end) 为显式区间（end>=start）；
  * 仅传 (n) 且 n>0 为 suffix 区间。
  * @throws {Error} 'TORRSERVER_INVALID_RANGE'
@@ -282,7 +282,7 @@ function createTorrserverClient(cfg) {
   }
 
   /**
-   * B3 冷启动预热（与 rqbit-client.prefetch 同构）：对 `/stream?...&play` 发一个小 Range
+   * B3 冷启动预热（桥接层 prefetch 契约）：对 `/stream?...&play` 发一个小 Range
    * 请求催引擎取首片，降低点播放/seek 时首个区间因校验阻塞的概率；默认最多收 256KiB、
    * 20s 超时就主动断开。实测选型见计划 §4.1 B3 行（显式 Range vs preload）。
    * index 为**内核文件下标**（TorrServer 为 1 起），桥接层负责把数组位置换算过来。
@@ -379,7 +379,7 @@ function createTorrserverClient(cfg) {
   }
 
   /**
-   * B3：rqbit 同构入口——返回任务主键（hash），供 ipc-video 桥接层无差别消费。
+   * B3：桥接层统一入口——返回任务主键（hash），供 ipc-video 无差别消费。
    * 与 add() 的区别仅在返回形态：add() 给完整 TorrentStatus，本方法只给 taskId。
    * @param {string} link magnet / http(s) / torrs://
    * @param {{title?:string, saveToDb?:boolean}} [options]
@@ -409,7 +409,7 @@ function createTorrserverClient(cfg) {
   }
 
   /**
-   * 移除任务（rqbit forget/delete 同构）。B3 评审返修：deleteFiles 不再被忽略。
+   * 移除任务（桥接层 forget/delete 同构）。B3 评审返修：deleteFiles 不再被忽略。
    * 映射依据见文件头「remove 语义参数化」：
    *   - deleteFiles === true  → action:'rem'（删内存 + DB；UseDisk=true 时删缓存）
    *   - 其余（false/缺省）    → action:'drop'（仅关内存任务，保留 DB/磁盘）
@@ -488,7 +488,7 @@ function createTorrserverClient(cfg) {
   }
 
   return {
-    // B3：provider 标记，供 ipc-video 桥接层无差别选择调用形态（rqbit 无此字段）
+    // B3：provider 标记，供 ipc-video 桥接层识别列表行/任务主键
     __provider: 'torrserver',
     health, shutdown, settingsGet, settingsSet, list, info, stats, add, addMagnet, set,
     remove, drop, wipe, prefetch,
@@ -540,7 +540,7 @@ function normalizeStatus(s) {
     category: typeof s.category === 'string' ? s.category : '',
     poster: typeof s.poster === 'string' ? s.poster : '',
     hash,
-    // B3：rqbit 同构字段——桥接层据此免分支识别列表行/任务主键
+    // B3：桥接层同构字段——据此识别列表行/任务主键
     id: hash,
     infoHash: hash,
     name: typeof s.name === 'string' ? s.name : '',
@@ -583,7 +583,7 @@ function normalizeStatus(s) {
 
 /**
  * B3：原始流打开器——prefetch 只取首片后在回调里 destroy，不缓冲 body。
- * 与 rqbit-client.defaultOpenStream 同构。
+ * 与桥接层 defaultOpenStream 契约同构。
  */
 function defaultOpenStream(opts) {
   return new Promise((resolve, reject) => {

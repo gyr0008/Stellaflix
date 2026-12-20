@@ -10,7 +10,7 @@
  *     两处候选，缺文件返回固定错误码，不静默；
  *   - 可选做 SHA256 轻校验（默认关闭，保持既有存在性解析语义不变）。
  *
- * 校验定位与 rqbit-dist 一致：构建期生成清单 + 运行期按需轻校验，不是安全边界；
+ * 校验定位与 torrserver-dist 一致：构建期生成清单 + 运行期按需轻校验，不是安全边界；
  * 真正的锚点是发版流程只取官方来源 + 脚本内置独立基准（防循环锚点）。
  *
  * B6 收口说明（评审登记）：
@@ -21,7 +21,7 @@
  *   - 是否启用运行期哈希校验（verify=true）留待后续批次评估——ffprobe/ffmpeg/mpv
  *     单文件 100MB+，每次探测都哈希会显著拖慢起播，不宜在本批接入。
  *
- * 固定错误码（沿用 FFPROBE_NOT_FOUND / RQBIT_* 风格）：
+ * 固定错误码（沿用 FFPROBE_NOT_FOUND / TORRSERVER_* 风格）：
  *   MEDIA_ASSET_NOT_FOUND / MEDIA_CHECKSUM_MISMATCH / MEDIA_ASSET_UNREADABLE /
  *   MEDIA_DIST_MANIFEST_INVALID。
  * 本模块不写日志、不含凭据。
@@ -49,7 +49,7 @@ function defaultIo() {
   };
 }
 
-/** 单条资产字段校验（与 rqbit-dist.json 同名字段口径）。 */
+/** 单条资产字段校验（与 torrserver-dist.json 同名字段口径）。 */
 function isValidEntry(e) {
   return !!e && typeof e === 'object'
     && typeof e.name === 'string' && e.name
@@ -83,7 +83,7 @@ function findAsset(manifest, fileName) {
   return manifest.assets.find((a) => a && a.fileName === fileName) || null;
 }
 
-/** 打包态 media 目录：`<resourcesPath>/resources/media`（与 rqbit 同构）。 */
+/** 打包态 media 目录：`<resourcesPath>/resources/media`（与 torrserver 同构）。 */
 function packagedMediaDir(resourcesPath) {
   if (!resourcesPath) return null;
   try {

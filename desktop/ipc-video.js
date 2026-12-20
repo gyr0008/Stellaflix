@@ -95,12 +95,12 @@ function checkProperty(name, value) {
 }
 
 // -----------------------------------------------------------------------
-//  Batch B2：stream-kernel（rqbit 边下边播）最小可播闭环桥接
+//  Batch B2：stream-kernel（TorrServer 边下边播）最小可播闭环桥接
 // -----------------------------------------------------------------------
 // 通道：add（添加 magnet）/ list（任务列表）/ delete（删除任务）/ url（取本地 Range 流 URL）。
 // 全部经 handle() 注册，自动带 main.js 注入的发送方校验；返回形状一律
 // {ok:true,data} / {ok:false,error}，error 为固定英文串——内部绝对路径 /
-// rqbit 凭据 / 完整 magnet token 一律不外泄（见 normalizeStreamError）。
+// 内核凭据 / 完整 magnet token 一律不外泄（见 normalizeStreamError）。
 //
 // 职责边界：本层做「灰度路由 + 超时 + 归一错误 + 设置读写/状态」，BT 细节在
 // desktop/stream-kernel/*。B3 起 mode=off/gray/on 三态在此生效（route 纯函数），
@@ -185,9 +185,8 @@ const STREAM_ERR = Object.freeze({
 //     在慢速链路上的到达时间；超过即 STALLED，UI 提示改用完整下载。
 const STREAM_METADATA_TIMEOUT_MS = 60000;
 const STREAM_STALL_TIMEOUT_MS = 90000;
-// C1：add/元数据阶段预算下限 30s（对齐 B5 真机登记建议）。rqbit 的 POST /torrents
-// 会同步等待元数据解析，公网实测约 14~15s 已贴近旧客户端默认 15s 超时；把下限抬到
-// 30s 并随 addMagnet 显式下发，避免弱网下客户端先超时、IPC 空等或「差一点就成功」误判。
+// C1：add/元数据阶段预算下限 30s（对齐 B5 真机登记建议）。TorrServer add 立即返回
+// hash，元数据经 info 轮询获取；保留统一下限避免配置过小导致空等误判。
 const STREAM_ADD_METADATA_TIMEOUT_MS = 30000;
 const STREAM_METADATA_POLL_MS = 500;
 const STREAM_STALL_POLL_MS = 1000;
@@ -197,13 +196,6 @@ const STREAM_VIDEO_EXTS = new Set(['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'we
 
 // addMagnet 源 scheme 白名单：magnet / http(s)，拒绝本地路径与其它协议
 const STREAM_SOURCE_RE = /^(?:magnet:|https?:\/\/)/i;
-
-// 允许透传的 rqbit-client 固定错误串（不含任何路径/凭据）
-const STREAM_KNOWN_KERNEL_ERRORS = new Set([
-  'RQBIT_TIMEOUT', 'RQBIT_CONNECT_REFUSED', 'RQBIT_REQUEST_FAILED',
-  'RQBIT_BAD_RESPONSE', 'RQBIT_INVALID_JSON', 'RQBIT_ADD_NO_ID',
-  'RQBIT_INVALID_ARGUMENT',
-]);
 
 // B3：TorrServer 客户端固定错误串白名单。与 route.FALLBACK_ERRORS 的 TorrServer 子集
 // 对应，用于「失败后回落 qBt」；其余（INVALID_JSON/ARGUMENT/LINK/RANGE）是输入或
@@ -235,12 +227,12 @@ const STREAM_TORRSERVER_HOST_ERRORS = new Set([
 
 /** 从内核异常文本中抽取固定错误码前缀（内核抛出的 message 可能附带候选路径等明细）。 */
 function extractKernelErrorCode(raw) {
-  const m = /^(TORRSERVER_[A-Z0-9_]+|RQBIT_[A-Z0-9_]+)/.exec(String(raw || '').trim());
+  const m = /^(TORRSERVER_[A-Z0-9_]+)/.exec(String(raw || '').trim());
   return m ? m[1] : '';
 }
 
 /**
- * 归一错误：只输出固定码。rqbit/torrserver 固定串原样透传；magnet 非法单独映射；
+ * 归一错误：只输出固定码。TorrServer 固定串原样透传；magnet 非法单独映射；
  * 其余（含 Error 文本，可能带绝对路径/端口）一律收敛为 STREAM_INTERNAL，
  * 绝不把内部异常 message 回给渲染层。
  */
@@ -250,13 +242,10 @@ function normalizeStreamError(err) {
   for (const k of Object.keys(STREAM_ERR)) {
     if (STREAM_ERR[k] === raw) return raw;
   }
-  if (raw === 'RQBIT_INVALID_MAGNET') return STREAM_ERR.INVALID_MAGNET;
-  if (STREAM_KNOWN_KERNEL_ERRORS.has(raw)) return raw;
   // B3：TorrServer 固定串透传；带明细的启动异常按前缀抽取（明细可能含绝对路径，不外泄）
   if (STREAM_TORRSERVER_KNOWN_ERRORS.has(raw)) return raw;
   const code = extractKernelErrorCode(raw);
-  if (code && (STREAM_KNOWN_KERNEL_ERRORS.has(code)
-    || STREAM_TORRSERVER_KNOWN_ERRORS.has(code)
+  if (code && (STREAM_TORRSERVER_KNOWN_ERRORS.has(code)
     || STREAM_TORRSERVER_HOST_ERRORS.has(code))) return code;
   if (err && err.code === 'STREAM_STORE_IO') return STREAM_ERR.STORE_FAILED;
   if (/^HTTP_\d+$/.test(raw)) return STREAM_ERR.KERNEL_ERROR;
@@ -296,7 +285,7 @@ function streamSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
  *   - remove 抛异常 / 返回 !ok → {ok:false,error:CLEANUP_FAILED}；
  *   - remove ok 但 list() 仍命中同 id/infoHash → {ok:false,error:CLEANUP_FAILED}；
  *   - list() 本身查询失败属「不可判」——remove 已 ok，不额外误判为清理失败。
- * deleteFiles 恒传 false（forget 意图＝保留本地数据），与 rqbit forget 对齐。
+ * deleteFiles 恒传 false（forget 意图＝保留本地数据），与内核 forget 语义对齐。
  */
 async function forgetStreamTask(client, taskId) {
   const id = String(taskId === undefined || taskId === null ? '' : taskId);
@@ -311,7 +300,7 @@ async function forgetStreamTask(client, taskId) {
     removed = false;
   }
   if (!removed) return { ok: false, error: STREAM_ERR.CLEANUP_FAILED };
-  // 对账：TorrServer 归一后 id=hash、infoHash=hash；rqbit 主键为 id。
+  // 对账：TorrServer 归一后 id=hash、infoHash=hash，按 id/hash/infoHash 兼容匹配。
   try {
     const lr = await client.list();
     const rows = (lr && lr.ok && Array.isArray(lr.data)) ? lr.data : null;
@@ -346,39 +335,26 @@ function pickStreamFileIndex(files, requested) {
 }
 
 /**
- * B3：识别内核 provider。显式 `__provider` 标记优先；否则按能力形态判定
- * （rqbit 暴露 addMagnet/updateOnlyFiles，TorrServer 只有 add）。
- */
-function kernelProvider(client) {
-  if (!client) return 'rqbit';
-  if (client.__provider === 'torrserver' || client.__provider === 'rqbit') return client.__provider;
-  return typeof client.addMagnet === 'function' ? 'rqbit' : 'torrserver';
-}
-
-/**
  * B3：把「数组位置」换算为该内核的文件下标。
- * - rqbit：流 URL 直接用数组位置（0 起），二者一致；
- * - TorrServer：/stream?index= 为 **1 起**（B1 spike 实测 file_stats[].id=1 起），
- *   故按 entry.files 快照里的真实 id 映射，缺失时兜底 pos+1。
+ * TorrServer 的 /stream?index= 为 **1 起**（B1 spike 实测 file_stats[].id=1 起），
+ * 故按 entry.files 快照里的真实 id 映射，缺失时兜底 pos+1。
  */
-function kernelFileIndexOf(client, entry, pos) {
-  const provider = kernelProvider(client);
+function kernelFileIndexOf(entry, pos) {
   const idx = Number.isInteger(pos) && pos >= 0 ? pos : 0;
-  if (provider !== 'torrserver') return idx;
   const files = entry && Array.isArray(entry.files) ? entry.files : [];
   const hit = files[idx];
   return hit && Number.isInteger(hit.index) && hit.index > 0 ? hit.index : idx + 1;
 }
 
 /** 归一内核 metadata 文件行 → 索引快照（index/name/size），供列表与下标换算。 */
-function kernelFileSnapshot(metaFiles, provider) {
+function kernelFileSnapshot(metaFiles) {
   const list = Array.isArray(metaFiles) ? metaFiles : [];
   const out = [];
   for (let i = 0; i < list.length; i++) {
     const f = list[i] || {};
-    let index = Number.isInteger(f.index) ? f.index : (provider === 'torrserver' ? i + 1 : i);
-    // TorrServer 的 id 为 1 起；rqbit 归一后 index 为 0 起，原样保留
-    if (provider === 'torrserver' && (!Number.isInteger(f.index) || f.index <= 0)) index = i + 1;
+    // TorrServer 的 id 为 1 起；归一后 index 原样保留，缺失/非法时按位置补 1 起。
+    let index = Number.isInteger(f.index) ? f.index : i + 1;
+    if (!Number.isInteger(f.index) || f.index <= 0) index = i + 1;
     out.push({
       index,
       name: String(f.name || f.path || ''),
@@ -426,7 +402,7 @@ function streamTotalBytes(files) {
 
 /**
  * R2-2 未决风险①处置：冷启动预热（prefetch）。
- * 元数据落地 / 缓存命中后，后台发一个小 Range 请求催 rqbit 取首片，降低「点播放或 seek 时
+ * 元数据落地 / 缓存命中后，后台发一个小 Range 请求催内核取首片，降低「点播放或 seek 时
  * 首个区间因哈希校验阻塞数十秒」的概率。刻意不 await、失败只记日志：预热是优化而非正确性
  * 前提，绝不拖累加任务返回。注意它只暖起始区间，跨区 seek 仍取决于该处分片是否已到。
  */
@@ -456,7 +432,7 @@ async function waitForStreamMetadata(client, taskId, rt) {
       if (files.length) {
         return { ok: true, name: (r.data && r.data.name) || '', files };
       }
-    } else if (r && (r.error === 'RQBIT_CONNECT_REFUSED' || r.error === 'TORRSERVER_CONNECT_REFUSED')) {
+    } else if (r && r.error === 'TORRSERVER_CONNECT_REFUSED') {
       return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
     }
     if (rt.kernel && rt.kernel.state && rt.kernel.state.available === false) {
@@ -476,7 +452,7 @@ async function waitForStreamPlayablePrefix(client, taskId, rt) {
     const r = await client.stats(taskId);
     if (r && r.ok && r.data) {
       if (Number(r.data.progressBytes) > 0 || r.data.finished === true) return { ok: true };
-    } else if (r && (r.error === 'RQBIT_CONNECT_REFUSED' || r.error === 'TORRSERVER_CONNECT_REFUSED')) {
+    } else if (r && r.error === 'TORRSERVER_CONNECT_REFUSED') {
       return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
     }
     if (rt.kernel && rt.kernel.state && rt.kernel.state.available === false) {
@@ -493,9 +469,8 @@ let _streamRt = null;
 // B3：用户设置落盘目录（initIpc 注入，优先于 electron app.getPath('userData')）
 let _streamUserDataPath = '';
 
-// 按默认内核选择内核构造器（六期 B2：torrserver→TorrServer sidecar；
-// rqbit→原 rqbit 内核；qbt→仍构建 rqbit 句柄仅供 list/status 诊断，
-// 任务级路由由 route 的 KERNEL_QBT 旁路拦下，不承接起播）。
+// 运行时内核句柄：旧内核退役后只有 TorrServer sidecar；defaultKernel=qbt 时仍构建
+// TorrServer 句柄供 list/status 诊断，任务级路由由 route 的 KERNEL_QBT 旁路拦下。
 function createRuntimeKernel(kernelMod, c) {
   const ml = (c && c.mediaLibrary) || {};
   const sk = (c && c.streamKernel) || {};
@@ -504,11 +479,7 @@ function createRuntimeKernel(kernelMod, c) {
     // 内核会话/落盘同样收敛到 appData（B1 的 tmpdir 仅为无配置兜底）
     dataDir: sk.dataDir || path.join(rootDir, 'stream-kernel'),
   });
-  if (streamRoute.normalizeKernel(sk.defaultKernel) === 'torrserver'
-      && typeof kernelMod.createTorrserverKernel === 'function') {
-    return kernelMod.createTorrserverKernel(args);
-  }
-  return kernelMod.createStreamKernel(args);
+  return kernelMod.createTorrserverKernel(args);
 }
 
 function getStreamRuntime(cfg) {
@@ -537,7 +508,7 @@ function getStreamRuntime(cfg) {
     store,
     kernel,
     mode: streamRoute.normalizeMode(sk.mode),
-    // B2：路由目标内核（torrserver/rqbit/qbt），缺省/非法由 route 归一到 torrserver
+    // B2：路由目标内核（torrserver/qbt），缺省/非法由 route 归一到 torrserver
     defaultKernel: streamRoute.normalizeKernel(sk.defaultKernel),
     maxCacheBytes,
     metadataTimeoutMs,
@@ -597,7 +568,7 @@ function applyStreamUserSettings(patch) {
     if (!rt.cfg.streamKernel) rt.cfg.streamKernel = {};
     Object.assign(rt.cfg.streamKernel, normalized);
     // B2 review P2-1：内核选择即时生效——先同步 defaultKernel，再在变化时换内核句柄，
-    // 避免「面板显示 TorrServer、实际仍建 rqbit」的半切换态。旧句柄仍在运行则先异步停
+    // 避免「面板显示 A、实际仍用旧句柄」的半切换态。旧句柄仍在运行则先异步停
     // （stop 幂等），装配失败保留旧句柄（route 仍按新内核决策）。
     if (normalized.defaultKernel !== undefined) {
       const nextKernel = streamRoute.normalizeKernel(normalized.defaultKernel);
@@ -608,7 +579,7 @@ function applyStreamUserSettings(patch) {
         }
         try {
           const km = require('./stream-kernel');
-          if (km && typeof km.createStreamKernel === 'function') {
+          if (km && typeof km.createTorrserverKernel === 'function') {
             rt.kernel = createRuntimeKernel(km, rt.cfg);
           }
         } catch (_) { /* 装配失败保留旧句柄 */ }
@@ -886,19 +857,19 @@ function initIpc(options) {
             ? STREAM_ERR.UNSUPPORTED_V2 : STREAM_ERR.DISABLED,
         };
       }
-      // 显式 scheme 白名单：只接受 magnet: 与 http(s):// 源（rqbit addMagnet 支持），
+      // 显式 scheme 白名单：只接受 magnet: 与 http(s):// 源（内核 addMagnet 支持），
       // 拒绝本地路径 / ftp / 其它协议，杜绝把本地文件当磁力提交。
       if (typeof magnet !== 'string' || !STREAM_SOURCE_RE.test(magnet.trim())) {
         return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
       }
       // v2/hybrid 是否可走内核由 route 按 defaultKernel 判定（B2 实测：torrserver 放行
-      // hybrid、纯 v2 不支持；rqbit 均不支持）。route 已给出 qbt 时在上方直接返回，
-      // 本层不再重复一刀切——否则会绕过 route 的 hybrid 放行结论。
+      // hybrid、纯 v2 不支持）。route 已给出 qbt 时在上方直接返回，本层不再重复一刀切
+      // ——否则会绕过 route 的 hybrid 放行结论。
       const btih = streamBtih.normalizeBtih(magnet);
       if (!btih) return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
       const existing = rt.store.get(btih);
       if (existing && existing.taskId) {
-        // R2-1 真机：应用重启后 rqbit 进程已退出，索引里残留的 taskId 会让任务行永远
+        // R2-1 真机：应用重启后内核进程已退出，索引里残留的 taskId 会让任务行永远
         // 拿不到 stats（进度 0/不可播），且永远不会被重新拉起。命中缓存前先把内核拉起来，
         // 并校验该任务在内核里仍然存在；已失效则销账（保留文件）后落入下方重加流程。
         await rt.kernel.start();
@@ -909,7 +880,7 @@ function initIpc(options) {
           rt.store.setLocked(btih, true); // 在用锁：起播/下载中不被 LRU 淘汰
           const pos = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : (existing.selected[0] || 0);
           prewarmStream(liveClient, existing.taskId,
-            kernelFileIndexOf(liveClient, existing, pos), 'cache');
+            kernelFileIndexOf(existing, pos), 'cache');
           return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: pos } };
         }
         _log('stream cache stale btih=' + btih + ' taskId=' + existing.taskId);
@@ -918,20 +889,9 @@ function initIpc(options) {
       await rt.kernel.start();
       const client = rt.kernel.client;
       if (!client) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
-      const provider = kernelProvider(client);
-      // B3：provider 分派加任务。rqbit 传 output_folder（store 目录）+ 元数据预算；
       // TorrServer 由引擎自管缓存/落盘（设计 §4.2），add 立即返回 hash，不传输出目录。
-      // C1：add/元数据阶段预算显式下发（≥30s 下限，配置可上浮；测试注入的 rt 可只给 metadataTimeoutMs）
-      const addBudgetMs = resolveMetadataBudgetMs(rt);
-      let added;
-      if (provider === 'torrserver') {
-        added = await client.addMagnet(String(magnet));
-      } else {
-        added = await client.addMagnet(String(magnet), {
-          outputFolder: rt.store.storePath(btih),
-          timeoutMs: addBudgetMs,
-        });
-      }
+      // add/元数据阶段预算口径见 resolveMetadataBudgetMs：客户端默认超时不低于下限。
+      const added = await client.addMagnet(String(magnet));
       if (!added || !added.ok) return { ok: false, error: normalizeStreamError(added && added.error) };
       const taskId = String(added.data);
       const meta = await waitForStreamMetadata(client, taskId, rt);
@@ -964,23 +924,16 @@ function initIpc(options) {
         taskId,
         selected: [chosen],
         // B3：文件索引快照（内核下标 + 名称/体积），供多文件选集与 TorrServer 下标换算
-        files: kernelFileSnapshot(meta.files, provider),
+        files: kernelFileSnapshot(meta.files),
         sizeBytes: streamTotalBytes(meta.files),
         addedAt: Date.now(),
         lastPlayedAt: 0,
         complete: false,
       });
       rt.store.setLocked(btih, true); // 新任务下载/待播期间上锁
-      // 多文件种子仅下载目标文件（内核支持时；失败不致命，全量下载仍可播）。
-      // TorrServer 无选择性下载 API（B1 源码核实），跳过——按 index 取流不受影响。
-      if (meta.files.length > 1 && typeof client.updateOnlyFiles === 'function') {
-        const sel = await client.updateOnlyFiles(taskId, [chosen]);
-        if (!sel || !sel.ok) _log('stream select failed btih=' + btih);
-      }
-      // R2-2/B3：后台暖首片，不阻塞返回。放在 updateOnlyFiles 之后，避免分片跨文件边界时
-      // 白拉其他文件的共享分片、或 file selection 变更打断进行中的预热流。
-      // 预热下标为内核语义：rqbit=数组位置，TorrServer=file_stats[].id（1 起）。
-      prewarmStream(client, taskId, kernelFileIndexOf(client, entry, chosen), 'add');
+      // R2-2/B3：后台暖首片，不阻塞返回。TorrServer 无选择性下载 API（B1 源码核实），
+      // 整种下载、按 index 取流；预热下标为内核语义（file_stats[].id，1 起）。
+      prewarmStream(client, taskId, kernelFileIndexOf(entry, chosen), 'add');
       return {
         ok: true,
         data: { btih, taskId, name: entry.name, cached: false, fileIndex: chosen, fileCount: meta.files.length },
@@ -999,7 +952,7 @@ function initIpc(options) {
         if (r && r.ok && Array.isArray(r.data)) live = r.data;
       }
       const client = (rt.kernel.state.running && rt.kernel.client) || null;
-      // B3：rqbit 行主键为 id，TorrServer 归一后 id=hash；两态兼容
+      // B3：TorrServer 归一后 id=hash；按 id/hash 兼容匹配
       const byTask = new Map(live.map((t) => [String(t && (t.id !== undefined ? t.id : t.hash)), t]));
       const seen = new Set();
       const rows = [];
@@ -1032,9 +985,8 @@ function initIpc(options) {
           } catch (_) { /* 对账写失败不阻塞列表 */ }
         }
         const dlMbps = st ? Number(st.dlRateMbps) || 0 : 0;
-        // B3/D12：健康度只转发内核确实提供的字段——seeders 取各自归一后的
-        // liveSeeders（rqbit=stats/v1 live.snapshot.peer_stats.live_seeders；
-        // TorrServer=connected_seeders）。leechers 两侧都没有，渲染层显示 --。
+        // B3/D12：健康度只转发内核确实提供的字段——seeders 取 TorrServer 归一后的
+        // liveSeeders（connected_seeders）。leechers 内核未提供，渲染层显示 --。
         const seeders = st && st.peers && typeof st.peers.liveSeeders === 'number'
           ? st.peers.liveSeeders
           : null;
@@ -1155,8 +1107,8 @@ function initIpc(options) {
       if (!ready.ok) return { ok: false, error: ready.error };
       rt.store.touch(normalized);
       rt.store.setLocked(normalized, true); // 在用锁：播放期间不被 LRU 淘汰
-      // B3：流 URL 的 index 为内核语义——rqbit=数组位置，TorrServer=file_stats[].id（1 起）
-      const kernelIdx = kernelFileIndexOf(client, entry, pos);
+      // B3：流 URL 的 index 为内核语义——TorrServer=file_stats[].id（1 起）
+      const kernelIdx = kernelFileIndexOf(entry, pos);
       // 渲染层只拿无凭据 URL；Authorization 由主进程在 overlay-create 时按 taskId 注入
       return {
         ok: true,
@@ -1164,8 +1116,7 @@ function initIpc(options) {
           btih: normalized,
           taskId: entry.taskId,
           fileIndex: pos,
-          // 六期 B5：续播口径——fromlast 透传给内核（TorrServer `/stream?...&fromlast`；
-          // rqbit 客户端忽略该可选参数，行为不变）。
+          // 六期 B5：续播口径——fromlast 透传给内核（TorrServer `/stream?...&fromlast`）。
           url: typeof client.redactedStreamUrl === 'function'
             ? client.redactedStreamUrl(entry.taskId, kernelIdx, { fromlast: !!fromlast })
             : client.streamUrl(entry.taskId, kernelIdx),

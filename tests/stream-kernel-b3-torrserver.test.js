@@ -4,7 +4,7 @@
  * 六期 B3：TorrServer 起播链路桥接契约测。
  * ----------------------------------------------------------------------------
  * 覆盖（计划 Batch B3「起播链路与播放闭环」）：
- *   - torrserver-client：addMagnet/prefetch/remove 与 rqbit 同构形态；
+ *   - torrserver-client：addMagnet/prefetch/remove 与桥接层同构形态；
  *     normalizeStatus 的 id/state/progressBytes/finished/peers 映射；
  *   - ipc-video：provider=torrserver 时加任务/取流 URL/列表健康度/下标换算；
  *     TorrServer 文件下标为 1 起，store.selected 存数组位置，流 URL 用内核下标；
@@ -57,7 +57,7 @@ function jsonRes(status, obj) {
   return { status, headers: { 'content-type': 'application/json' }, body: JSON.stringify(obj) };
 }
 
-test('B3-ts-client：provider 标记与 rqbit 同构方法齐备', () => {
+test('B3-ts-client：provider 标记与桥接层同构方法齐备', () => {
   const c = tsMod.createTorrserverClient({ baseUrl: 'http://127.0.0.1:45678', authUser: 'u', authPassword: 'p' });
   assert.strictEqual(c.__provider, 'torrserver');
   for (const m of ['add', 'addMagnet', 'info', 'stats', 'list', 'remove', 'prefetch',
@@ -66,7 +66,7 @@ test('B3-ts-client：provider 标记与 rqbit 同构方法齐备', () => {
   }
 });
 
-test('B3-ts-client：normalizeStatus 输出 rqbit 同构字段（id/state/进度/peers/seeders）', () => {
+test('B3-ts-client：normalizeStatus 输出桥接层同构字段（id/state/进度/peers/seeders）', () => {
   const st = tsMod.normalizeStatus({
     title: 'T', hash: 'ab'.repeat(20), stat: 3, stat_string: 'Torrent working',
     torrent_size: 1000, loaded_size: 400, download_speed: 2 * 1024 * 1024,
@@ -206,7 +206,6 @@ function loadIpc(cfg, userDataPath) {
     './stream-kernel/settings-store': require('../desktop/stream-kernel/settings-store'),
     './stream-kernel/stream-store': { createStreamStore: () => storeBox.current },
     './stream-kernel': {
-      createStreamKernel: () => { throw new Error('本测不应装配 rqbit'); },
       createTorrserverKernel: () => { throw new Error('本测不应装配真实内核'); },
     },
   };

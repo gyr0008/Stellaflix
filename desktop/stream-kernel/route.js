@@ -11,7 +11,7 @@
  *   - v2/hybrid          → 默认内核 torrserver 的实测结论（B2，见 V2_SUPPORT）：
  *                          hybrid（btih+btmh）通过 add→metadata→Range 三关，放行；
  *                          纯 v2（仅 urn:btmh）add 即 400「bad xt parameter prefix」，
- *                          回落 qBt；rqbit 对 v2/hybrid 均不支持，回落 qBt；
+ *                          回落 qBt；
  *   - mode=gray          → 仅「流式友好」任务走内核：非多文件；多文件交给 qBt
  *                          （其 filePrio 批量能力更完整）。fileCount 未知时（提交阶段）
  *                          先放行，拿到 metadata 后由 ipc-video 的 add 复判
@@ -19,8 +19,8 @@
  *   - mode=on            → 默认走内核，失败由上层回落 qBt（调用方职责，本函数不判）。
  *
  * P1（D1）：缺省/未传 mode 按 on 处理（BT 优先）；显式非法值保守回退 off。
- * 六期 B2：缺省/非法 defaultKernel 一律归一到 'torrserver'（本期新默认内核），
- * 避免脏配置静默沿用旧 rqbit 或误开未知内核。
+ * 六期 B6：合法内核白名单只余 torrserver/qbt；缺省/非法 defaultKernel 一律归一到
+ * 'torrserver'，旧版配置里的已退役内核值同样落到该默认。
  *
  * 输出中的 kernel 字段为本次判定的目标内核（decision='kernel' 时恒为 defaultKernel；
  * decision='qbt' 且 defaultKernel='qbt' 时为 'qbt'，其余为 null）。失败回落顺序
@@ -39,7 +39,7 @@ const REASON = Object.freeze({
   GRAY_MULTI_FILE: 'GRAY_MULTI_FILE',
   KERNEL_QBT: 'KERNEL_QBT',
 });
-const KERNELS = Object.freeze(['torrserver', 'rqbit', 'qbt']);
+const KERNELS = Object.freeze(['torrserver', 'qbt']);
 const DEFAULT_KERNEL = 'torrserver';
 
 /**
@@ -48,9 +48,9 @@ const DEFAULT_KERNEL = 'torrserver';
  *     Range 显式 206 + suffix 206 → 放行 torrserver；
  *   - 纯 v2（仅 btmh）：add 400「error parsing infohash ... bad xt parameter prefix」
  *     → 不支持，保持 qBt 兜底。
- * 因此仅 torrserver 放行 hybrid；纯 v2 与 rqbit 一律 V2_UNSUPPORTED。
+ * 因此仅 torrserver 放行 hybrid；纯 v2 一律 V2_UNSUPPORTED。
  */
-const V2_SUPPORT = Object.freeze({ torrserver: 'hybrid', rqbit: 'none' });
+const V2_SUPPORT = Object.freeze({ torrserver: 'hybrid' });
 
 /**
  * 归一 mode：on/gray 原样；缺省（undefined/null/''）按 P1/D1 新默认 on；

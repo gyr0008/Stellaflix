@@ -107,12 +107,12 @@ test('B3-route：可回落错误码集合与 isFallbackError', () => {
 
 test('B3-settings：normalize 只收白名单键与合法值（mode 枚举/正数上限）', () => {
   const out = settingsStore.normalizeOverrides({
-    mode: 'on', executable: ' C:\\x\\rqbit.exe ', dataDir: 'D:\\data',
+    mode: 'on', executable: ' C:\\x\\TorrServer.exe ', dataDir: 'D:\\data',
     metadataTimeoutMs: 'abc', stallTimeoutMs: -5, maxCacheBytes: 1024,
     evil: 'nope',
   });
   assert.equal(out.mode, 'on');
-  assert.equal(out.executable, ' C:\\x\\rqbit.exe ');
+  assert.equal(out.executable, ' C:\\x\\TorrServer.exe ');
   assert.equal(out.dataDir, 'D:\\data');
   assert.equal(out.maxCacheBytes, 1024);
   assert.equal('metadataTimeoutMs' in out, false, '非正数丢弃');
@@ -314,7 +314,6 @@ function loadIpc(cfg, userDataPath) {
     './stream-kernel/settings-store': settingsStore,
     './stream-kernel/stream-store': { createStreamStore: () => fakeStoreForRuntime },
     './stream-kernel': {
-      createStreamKernel: (c) => { kernelCalls.push(['rqbit', c]); return { __fakeKernel: 'rqbit', state: { running: false, available: true }, client: null }; },
       createTorrserverKernel: (c) => { kernelCalls.push(['torrserver', c]); return { __fakeKernel: 'torrserver', state: { running: false, available: true }, client: null }; },
     },
   };
@@ -502,11 +501,11 @@ test('B3-ipc：route 通道随设置变化（off→qbt / on→kernel）', async 
 });
 
 // B2 review P2-1：内核选择 / mode=off 旁路 / qbt 直连矩阵
-test('B2-review：getStreamRuntime 按 defaultKernel 选择内核构造器（torrserver/rqbit/qbt）', async () => {
+test('B6-review：运行时只装配 TorrServer 句柄（含 qbt 诊断态）', async () => {
   const cases = [
     ['torrserver', 'torrserver'],
-    ['rqbit', 'rqbit'],
-    ['qbt', 'rqbit'], // qbt 无流式内核，句柄仅供诊断；任务路由由 KERNEL_QBT 旁路拦下
+    // qbt 无流式内核，仍构建 TorrServer 句柄仅供 list/status 诊断；任务路由由 KERNEL_QBT 旁路拦下
+    ['qbt', 'torrserver'],
   ];
   for (const [configured, built] of cases) {
     const s = setup(null, {
@@ -547,17 +546,17 @@ test('B2-review：mode=off 旁路——route=MODE_OFF，add 拒绝且不触达�
   fs.rmSync(s.dir, { recursive: true, force: true });
 });
 
-test('B2-review：config-set 同步 rt.defaultKernel 并热切换内核句柄', async () => {
+test('B6-review：config-set 同步 rt.defaultKernel 并热切换内核句柄', async () => {
   const s = setup();
   assert.equal(s.rt.defaultKernel, 'torrserver');
   s.kernelCalls.length = 0;
-  const w = await s.handlers[CH.cs](s.env.trusted(), { defaultKernel: 'rqbit' });
+  const w = await s.handlers[CH.cs](s.env.trusted(), { defaultKernel: 'qbt' });
   assert.equal(w.ok, true, JSON.stringify(w));
-  assert.equal(s.rt.defaultKernel, 'rqbit', '默认内核即时同步');
+  assert.equal(s.rt.defaultKernel, 'qbt', '默认内核即时同步');
   assert.equal(s.kernelCalls.length, 1, '内核句柄应重建');
-  assert.equal(s.kernelCalls[0][0], 'rqbit');
+  assert.equal(s.kernelCalls[0][0], 'torrserver', '旧内核退役后句柄统一为 TorrServer');
   const g = await s.handlers[CH.cg](s.env.trusted());
-  assert.equal(g.data.defaultKernel, 'rqbit', 'config-get 回显新内核');
+  assert.equal(g.data.defaultKernel, 'qbt', 'config-get 回显新内核');
   fs.rmSync(s.dir, { recursive: true, force: true });
 });
 
@@ -653,7 +652,7 @@ function uiSetup(opts) {
     }),
     remove: (b, d) => { calls.streamRemove.push([b, d]); return Promise.resolve({ ok: true, data: {} }); },
     getConfig: () => { calls.getConfig.push(1); return Promise.resolve({
-      ok: true, data: { mode: 'off', executable: 'C:\\rqbit\\rqbit.exe', dataDir: 'D:\\StellaMedia\\stream-kernel', maxCacheBytes: 10737418240 },
+      ok: true, data: { mode: 'off', executable: 'C:\\tools\\TorrServer.exe', dataDir: 'D:\\StellaMedia\\stream-kernel', maxCacheBytes: 10737418240 },
     }); },
     setConfig: (p) => { calls.setConfig.push(p); return Promise.resolve({ ok: true, data: { overrides: p, mode: p.mode } }); },
     status: () => { calls.status.push(1); return Promise.resolve({
@@ -712,16 +711,16 @@ test('B3-ui：设置入口打开弹窗，保存写白名单字段并镜像 local
     await flush();
     assert.equal(inputs[0].value, 'torrserver', '缺省内核为 torrserver');
     assert.equal(inputs[1].value, 'off', 'getConfig 回填 mode');
-    assert.equal(inputs[2].value, 'C:\\rqbit\\rqbit.exe');
+    assert.equal(inputs[2].value, 'C:\\tools\\TorrServer.exe');
     assert.equal(inputs[3].value, '0', '端口缺省 0（随机）');
     assert.equal(inputs[5].value, '64', 'TorrServer 缓存缺省 64 MiB');
     assert.equal(inputs[6].checked, false, '默认不允许上传');
     assert.equal(inputs[7].value, '127.0.0.1', '默认仅回环监听');
     assert.ok(String(dirEl.textContent).indexOf('D:\\StellaMedia\\stream-kernel') >= 0, 'dataDir 只读展示');
 
-    inputs[0].value = 'rqbit';
+    inputs[0].value = 'qbt';
     inputs[1].value = 'gray';
-    inputs[2].value = 'D:\\tools\\rqbit.exe';
+    inputs[2].value = 'D:\\tools\\TorrServer.exe';
     inputs[3].value = '45678';
     inputs[4].value = '2';
     inputs[5].value = '128';
@@ -735,8 +734,8 @@ test('B3-ui：设置入口打开弹窗，保存写白名单字段并镜像 local
     assert.equal(t.calls.setConfig.length, 1);
     const saved = t.calls.setConfig[0];
     assert.equal(saved.mode, 'gray');
-    assert.equal(saved.defaultKernel, 'rqbit', '面板应提交内核选择');
-    assert.equal(saved.executable, 'D:\\tools\\rqbit.exe');
+    assert.equal(saved.defaultKernel, 'qbt', '面板应提交内核选择');
+    assert.equal(saved.executable, 'D:\\tools\\TorrServer.exe');
     assert.equal(saved.port, 45678);
     assert.equal(saved.maxCacheBytes, 2 * 1024 * 1024 * 1024);
     assert.equal(saved.cacheSizeBytes, 128 * 1024 * 1024);
@@ -745,7 +744,7 @@ test('B3-ui：设置入口打开弹窗，保存写白名单字段并镜像 local
     assert.equal(t.sandbox.localStorage.getItem('stellaflix-stream-kernel-settings').indexOf('"mode":"gray"') >= 0, true,
       'localStorage 镜像应写入');
 
-    // P1/D1：恢复默认应为 on + torrserver（内核优先），不再是 off/rqbit
+    // P1/D1：恢复默认应为 on + torrserver（内核优先），不再是 off 或已退役内核
     const resetBtn = modal.querySelectorAll('.sfv-tmdb-settings-btn')[1];
     fire(resetBtn, 'click');
     await flush();
@@ -757,7 +756,7 @@ test('B3-ui：设置入口打开弹窗，保存写白名单字段并镜像 local
     assert.equal(t.calls.setConfig[1].disableUpload, true);
 });
 
-test('B2-review：监听地址文案分内核说明，非回环给出明确安全提示', async () => {
+test('B6-review：监听地址文案说明 TorrServer HTTP API 语义，非回环给出明确安全提示', async () => {
   const t = uiSetup();
   fire(t.doc.querySelector('#huilian-stream-settings'), 'click');
   await flush();
@@ -766,8 +765,7 @@ test('B2-review：监听地址文案分内核说明，非回环给出明确安�
   const notes = modal.querySelectorAll('.sfv-tmdb-settings-note').map((n) => n.textContent).join('\n');
   assert.ok(notes.indexOf('TorrServer') >= 0 && notes.indexOf('HTTP API') >= 0,
     '应说明 TorrServer 侧为 HTTP API 绑定');
-  assert.ok(notes.indexOf('rqbit') >= 0 && notes.indexOf('BT 监听') >= 0,
-    '应说明 rqbit 侧为 BT 监听');
+  assert.equal(/rqbit/i.test(notes), false, '旧内核不应再出现在面板文案');
   const warn = modal.querySelector('[data-role="stream-listen-warn"]');
   assert.ok(warn, '应有非回环警告位');
   // 默认回环：不警示

@@ -50,7 +50,7 @@ const MPV_EXTRA_ARG_KEYS = new Set([
 ]);
 
 // -----------------------------------------------------------------------
-//  B2：流式源 profile（rqbit 本地 HTTP Range URL）
+//  B2：流式源 profile（TorrServer 本地 HTTP Range URL）
 // -----------------------------------------------------------------------
 // 超时依据（与上游设计 §3.7 一致；供桥接层等待 metadata / 首个可读前缀）：
 //   metadataTimeoutMs=60s：DHT/tracker 冷启动 + metadata 拉取预算。POC 本地 swarm

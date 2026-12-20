@@ -32,7 +32,7 @@ const DEFAULT_DIR = path.join(ROOT, '_up_', 'media');
 const MANIFEST_PATH = path.join(ROOT, 'desktop', 'quality', 'media-dist.json');
 
 // verifiedAt 不写死：每次构建按当天日期生成（D2），清单反映真实生成时点，
-// 与 scripts/build-rqbit-dist.js 的口径一致。
+// 与 scripts/build-torrserver-dist.js 的口径一致。
 const META = Object.freeze({
   name: 'media-assets',
   platform: 'win32-x64',

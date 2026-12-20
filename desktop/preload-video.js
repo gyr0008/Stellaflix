@@ -51,7 +51,7 @@ const CHANNELS = {
   ffprobeProbe: 'stellaflix-video:ffprobe-probe',
   // quality（A3：渲染层质量探测客户端经此走主进程 probe-service）
   qualityProbe: 'stellaflix-video:quality-probe',
-  // stream-kernel（B2：rqbit 边下边播最小闭环；B3：灰度路由/设置/状态）
+  // stream-kernel（B2：TorrServer 边下边播最小闭环；B3：灰度路由/设置/状态）
   streamAdd: 'stellaflix-video:stream-add',
   streamList: 'stellaflix-video:stream-list',
   streamDelete: 'stellaflix-video:stream-delete',
@@ -119,11 +119,11 @@ const quality = {
 // stream-kernel 白名单：B2 四条操作（添加 magnet / 任务列表 / 删除 / 取流 URL）
 // + B3 三条（灰度路由判定 / 设置读写 / 内核状态）。
 // 主进程侧同名 handler 一律走 handle() 的发送方校验；错误为固定码，不含内部路径。
-// 凭据口径：getUrl 只返回**无凭据** URL（rqbit Basic Auth userinfo 已剥离）；
+// 凭据口径：getUrl 只返回**无凭据** URL（内核 Basic Auth userinfo 已剥离）；
 // 起播时把 taskId/btih 一并传给 player.createOverlay（opts.streamTaskId/streamBtih），
 // 由主进程在 mpv-overlay-create 内解析 Authorization 头注入 --http-header-fields——
 // 渲染层任何通道都拿不到可用凭据。addMagnet 仅接受 magnet:/http(s):// 源。
-// 设置通道只收白名单字段（mode/路径/超时/缓存上限），凭据与 rqbit 端口不外泄。
+// 设置通道只收白名单字段（mode/路径/超时/缓存上限），凭据与端口不外泄。
 const stream = {
   addMagnet: (magnet, opts) => ipcRenderer.invoke(
     CHANNELS.streamAdd,
