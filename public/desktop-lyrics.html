@@ -119,6 +119,17 @@
       -webkit-background-clip:text;
       background-clip:text;
     }
+    /* 逐字模式：父级不再整体裁切背景，改由每个词 span 独立着色 */
+    #line.words{
+      background:none;
+      -webkit-text-fill-color:currentColor;
+      color:var(--lyric-primary);
+    }
+    #line.words .w{
+      display:inline;
+      background:none;
+      -webkit-text-fill-color:currentColor;
+    }
     .line.in{animation:lyr-in 820ms cubic-bezier(.16,.84,.32,1.02) forwards}
     body.paused .line{filter:none;opacity:.84}
     .lock-hint{
@@ -204,6 +215,9 @@
     var dpr = 1;
     var lastText = '';
     var progressText = '';
+    var wordSegments = [];
+    var wordRanges = [];
+    var wordRangeKey = '';
     var displayedProgress = 0;
     var baseFontSize = 58;
     var renderedFontSize = 58;
@@ -230,7 +244,9 @@
       customFont:null,
       fontWeight:900,letterSpacing:0,lineHeight:1,lyricScale:1,
       colors:{primary:'#f6fdff',secondary:'#a8f6ff',highlight:'#fff0b8',glow:'#9cffdf'},
-      displayColors:{primary:'#f6fdff',secondary:'#a8f6ff',highlight:'#fff0b8',glow:'#9cffdf'}
+      displayColors:{primary:'#f6fdff',secondary:'#a8f6ff',highlight:'#fff0b8',glow:'#9cffdf'},
+      line:null,
+      lineSignature:''
     };
     var desktopBeat = {
       key:'',
@@ -736,6 +752,169 @@
         console.warn('[DesktopLyrics] custom font register failed', e);
       }
     }
+    // 逐字模型统一经 preload 桥规范化（码点口径折算为 UTF-16 码元偏移）；桥不可用时退回原始对象。
+    function normalizeIncomingLineModel(line) {
+      try {
+        if (window.desktopOverlay && typeof window.desktopOverlay.normalizeLyricsLine === 'function') {
+          return window.desktopOverlay.normalizeLyricsLine(line);
+        }
+      } catch (e) {}
+      return line && typeof line === 'object' ? line : null;
+    }
+    function desktopLyricLineSignature(model) {
+      if (!model || typeof model !== 'object') return '';
+      var words = Array.isArray(model.words) ? model.words : [];
+      var parts = [];
+      for (var i = 0; i < words.length; i++) {
+        var w = words[i] || {};
+        parts.push([w.c0, w.c1, Math.round((Number(w.start) || 0) * 1000), Math.round((Number(w.duration) || 0) * 1000)].join(':'));
+      }
+      return [
+        model.text || '',
+        Number(model.index) || 0,
+        Math.round((Number(model.start) || 0) * 1000),
+        Math.round((Number(model.end) || 0) * 1000),
+        model.translation || '',
+        model.wordsDegraded ? 'degraded' : '',
+        parts.join('|')
+      ].join('#');
+    }
+    function clearDesktopLyricLine() {
+      while (line.firstChild) line.removeChild(line.firstChild);
+    }
+    // 按 c0/c1 把整行切成「间隔 + 词」片段，保证拼接后仍等于原文本。
+    function buildDesktopLyricSegments(text, words) {
+      var len = text.length;
+      var list = [];
+      for (var i = 0; i < words.length; i++) {
+        var w = words[i] || {};
+        var c0 = Math.max(0, Math.min(len, Math.floor(Number(w.c0) || 0)));
+        var c1 = Math.max(c0, Math.min(len, Math.ceil(Number(w.c1) || c0)));
+        if (c1 <= c0) continue;
+        list.push({ text: text.slice(c0, c1), c0: c0, c1: c1, word: true, el: null });
+      }
+      list.sort(function (a, b) { return a.c0 - b.c0 || a.c1 - b.c1; });
+      var merged = [], cursor = 0;
+      for (var j = 0; j < list.length; j++) {
+        var seg = list[j];
+        if (seg.c0 < cursor) seg.c0 = cursor;
+        if (seg.c1 <= seg.c0) continue;
+        if (seg.c0 >= len) break;
+        if (seg.c1 > len) seg.c1 = len;
+        seg.text = text.slice(seg.c0, seg.c1);
+        merged.push(seg);
+        cursor = seg.c1;
+      }
+      var out = [], pos = 0;
+      for (var k = 0; k < merged.length; k++) {
+        if (merged[k].c0 > pos) out.push({ text: text.slice(pos, merged[k].c0), word: false, el: null });
+        out.push(merged[k]);
+        pos = merged[k].c1;
+      }
+      if (pos < len) out.push({ text: text.slice(pos), word: false, el: null });
+      return out;
+    }
+    function renderDesktopLyricLine(text, model) {
+      clearDesktopLyricLine();
+      wordSegments = [];
+      wordRanges = [];
+      wordRangeKey = '';
+      var words = model && Array.isArray(model.words) ? model.words : [];
+      if (!words.length) {
+        line.classList.remove('words');
+        line.textContent = text;
+        return;
+      }
+      line.classList.add('words');
+      wordSegments = buildDesktopLyricSegments(text, words);
+      for (var i = 0; i < wordSegments.length; i++) {
+        var seg = wordSegments[i];
+        if (!seg.word) {
+          line.appendChild(document.createTextNode(seg.text));
+          continue;
+        }
+        var span = document.createElement('span');
+        span.className = 'w';
+        span.textContent = seg.text;
+        seg.el = span;
+        line.appendChild(span);
+      }
+      for (var j = 0; j < wordSegments.length; j++) {
+        if (wordSegments[j].el) wordSegments[j].el.style.color = state.displayColors.primary;
+      }
+    }
+    function measureDesktopLyricTextWidth(text, fontSize) {
+      ctx.save();
+      ctx.font = state.fontWeight + ' ' + fontSize + 'px ' + state.fontFamily;
+      var width = ctx.measureText(text).width;
+      ctx.restore();
+      width += Math.max(0, Array.from(text).length - 1) * fontSize * state.letterSpacing;
+      return Math.max(1, width);
+    }
+    function ensureDesktopLyricWordRanges() {
+      if (!wordSegments.length) return null;
+      var key = [
+        line.textContent || '',
+        renderedFontSize,
+        state.fontFamily,
+        state.fontWeight,
+        state.letterSpacing
+      ].join('|');
+      if (wordRangeKey === key && wordRanges.length) return wordRanges;
+      var fullText = line.textContent || '';
+      var fullWidth = measureDesktopLyricTextWidth(fullText, renderedFontSize);
+      wordRanges = wordSegments.map(function (seg) {
+        if (!seg.word) return null;
+        var p0 = measureDesktopLyricTextWidth(fullText.slice(0, seg.c0), renderedFontSize) / fullWidth;
+        var p1 = measureDesktopLyricTextWidth(fullText.slice(0, seg.c1), renderedFontSize) / fullWidth;
+        return { p0: clamp(p0, 0, 1, 0), p1: clamp(Math.max(p1, p0), p0, 1, p0) };
+      });
+      wordRangeKey = key;
+      return wordRanges;
+    }
+    function desktopLyricWordFill(p0, p1, p) {
+      if (window.desktopOverlay && typeof window.desktopOverlay.wordFillFraction === 'function') {
+        return window.desktopOverlay.wordFillFraction(p0, p1, p);
+      }
+      p0 = clamp(p0, 0, 1, 0);
+      p1 = clamp(p1, 0, 1, p0);
+      p = clamp(p, 0, 1, 0);
+      if (!(p1 > p0)) return p >= p1 ? 1 : 0;
+      return clamp((p - p0) / (p1 - p0), 0, 1, 0);
+    }
+    function updateDesktopLyricWords(progress) {
+      if (!wordSegments.length) return;
+      var ranges = ensureDesktopLyricWordRanges();
+      if (!ranges) return;
+      var highlight = state.highlightFollow === true;
+      for (var i = 0; i < wordSegments.length; i++) {
+        var seg = wordSegments[i];
+        if (!seg.word || !seg.el) continue;
+        var range = ranges[i] || null;
+        var fill = highlight && range ? desktopLyricWordFill(range.p0, range.p1, progress) : 0;
+        var bucket = (highlight ? 'h:' : 'n:') + (fill >= 1 ? 'full' : (fill <= 0 ? 'none' : Math.round(fill * 200)));
+        if (seg.lastBucket === bucket) continue;
+        seg.lastBucket = bucket;
+        var el = seg.el;
+        el.style.backgroundClip = '';
+        el.style.webkitBackgroundClip = '';
+        el.style.webkitTextFillColor = '';
+        if (fill >= 1) {
+          el.style.background = 'none';
+          el.style.color = state.displayColors.highlight;
+        } else if (fill <= 0 || !highlight) {
+          el.style.background = 'none';
+          el.style.color = state.displayColors.primary;
+        } else {
+          var pct = (fill * 100).toFixed(2);
+          el.style.color = '';
+          el.style.webkitTextFillColor = 'transparent';
+          el.style.backgroundClip = 'text';
+          el.style.webkitBackgroundClip = 'text';
+          el.style.background = 'linear-gradient(90deg,' + state.displayColors.highlight + ' 0%,' + state.displayColors.highlight + ' ' + pct + '%,' + state.displayColors.primary + ' ' + pct + '%,' + state.displayColors.primary + ' 100%)';
+        }
+      }
+    }
     function applyState(next){
       next = next || {};
       state = Object.assign({}, state, next);
@@ -752,6 +931,12 @@
       if (motion.beatPulse != null) state.beatPulse = motion.beatPulse;
       if (motion.bass != null) state.bass = motion.bass;
       var text = String(state.text || 'Stellaflix').replace(/\s+/g, ' ').trim() || 'Stellaflix';
+      var incomingLine = Object.prototype.hasOwnProperty.call(next, 'line') ? next.line : null;
+      var lineModel = normalizeIncomingLineModel(incomingLine);
+      var lineSignature = desktopLyricLineSignature(lineModel);
+      var lineChanged = lineSignature !== state.lineSignature;
+      state.line = lineModel;
+      state.lineSignature = lineSignature;
       baseFontSize = Math.round(58 * clamp(state.size, .72, 1.55, 1));
       state.progress = clamp(state.progress, 0, 1, 0);
       state.progressSpan = clamp(state.progressSpan, .75, 18, 4.8);
@@ -803,10 +988,12 @@
         scrollState.dir = -1;
         scrollState.holdUntil = performance.now() + lyricScrollInitialHoldMs();
         scrollState.lastAt = 0;
-        line.textContent = text;
+        renderDesktopLyricLine(text, lineModel);
         line.setAttribute('data-text', text);
         layoutKey = '';
         replayLineAnimation();
+      } else if (lineChanged) {
+        renderDesktopLyricLine(text, lineModel);
       }
       fitLyricText(false);
     }
@@ -1029,6 +1216,7 @@
       if (state.enabled) {
         var progress = currentDisplayProgress();
         setRootVar('--lyric-progress', (progress * 100).toFixed(2) + '%');
+        updateDesktopLyricWords(progress);
         var offlineMotion = tickDesktopBeatMap(currentDesktopPlaybackTime(nowMs), dt);
         var motion = updateMotion(now, offlineMotion);
         applyStageMotion(now);
