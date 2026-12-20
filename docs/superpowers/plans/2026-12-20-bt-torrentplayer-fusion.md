@@ -136,7 +136,7 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 - **测试**：删 `tests/world-*.test.js` 38 个 + `world-m0-webgl-probe.js`/`-main.js`；`video-bundle-scripts.test.js` 测试②现场断言改为「无 strict 文件 → 返回空数组」，虚构样本文件名同步去 world 化。
 - **实测点名修复（影响文档 §8 未列）**：`tests/platform-login-removal.test.js` ⑤ 原断言 server 保留 `/api/world/beacons` REMOVED 守卫，随 C5 删除后必挂 → 去掉该断言并更新用例名；`tests/bangumi-sheet-layer-ordering.test.js` 头注释对已删 `world-titlebar-peek.test.js` 的 dangling 引用一并收口。
 - **grep 判据**：世界页专有模式（`page-world`/`lighthouse`/`sfv-world-page`/`world-*` 模块名/`worldApi`/`worldRoomApi`/`/api/rooms`/`/api/room`/`map-tile`/`SFV.world*`）在 `public/ desktop/ server.js tests/` 为 **0**（排除 `_archive/`、`bundles/` 生成物、剩余无关 vendor 目录）。裸 `grep -i world` 剩余命中均为无关词：Electron `exposeInMainWorld`、Folia `.lattice-world`、`hello world` 测试串、Three.js `W_world` 变量。
-- **回归**：见下方「C5 评审返修/全量口径」补充。
+- **回归**：`npm run bundle:check` 通过（123 脚本 / 8 段）；`node tests/run-all.js` 实测 **371/373**，余 2 失败均为并发会话未提交 WIP 的模块计数钉桩差异（bundle-modules、platform-login-removal 的 135 vs 134），非本批引入、未代改；`node --check server.js` 通过。
 - **遗留（待主人裁决）**：`public/data/boundaries/world-countries.geojson` 已无消费者，但不在 C0 删除清单内，本批保留；真机项（导航只剩首页后的入口可达性）本环境不可得，登记待真机。
 
 ### C5.5 内核失败自动转 qBt（新增批，主人 2026-12-20 拍板 §0.9）
