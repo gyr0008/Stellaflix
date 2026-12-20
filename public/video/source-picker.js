@@ -157,6 +157,28 @@
     return { show: false, main: null, sub: '', mode: null, siteKind: 'unknown' };
   }
 
+  /* C1：推荐徽标 + 理由文案。reasonKeys 是主进程（torznab/rank.js）产出的固定英文枚举，
+   * 这里做白名单过滤 + 中文映射；绝不把远端原文/任意串直接进 DOM（一律 textContent）。 */
+  var REASON_LABELS = {
+    uhd: '4K', hdr: 'HDR', dolby_vision: '杜比视界',
+    cam: '枪版/抢先版', no_seeders: '无做种', few_seeders: '做种过少', seeders_unknown: '做种未知',
+    suspect_size: '疑似假 4K（体积过小）', unplayable: '可能无法播放', needs_full_player: '需完整播放器',
+    not_video: '非视频内容', audio_content: '音频内容'
+  };
+
+  function recommendModel(c) {
+    if (!c || typeof c !== 'object') return { recommended: false, reasonText: '' };
+    var keys = Array.isArray(c.reasonKeys) ? c.reasonKeys : [];
+    var parts = [];
+    for (var i = 0; i < keys.length; i++) {
+      var k = String(keys[i]);
+      if (Object.prototype.hasOwnProperty.call(REASON_LABELS, k) && parts.indexOf(REASON_LABELS[k]) < 0) {
+        parts.push(REASON_LABELS[k]);
+      }
+    }
+    return { recommended: c.recommended === true, reasonText: parts.join(' · ') };
+  }
+
   /** 当前分组经「过滤 + 辅助排序」后的条目（同一候选对象引用，便于回查扁平下标）。 */
   function visibleEntries(g) {
     var PF = panelFiltersApi();
@@ -510,6 +532,20 @@
         siteEl.textContent = siteLabel;
       }
     }
+    // C1：推荐徽标（仅 best pick）+ 理由串（有固定枚举即展示；无则不渲染）。
+    var rec = recommendModel(c);
+    var recEl = null;
+    var reasonEl = null;
+    if (rec.recommended) {
+      recEl = doc.createElement('span');
+      recEl.className = 'sfv-picker-row-rec';
+      recEl.textContent = '推荐';
+    }
+    if (rec.reasonText) {
+      reasonEl = doc.createElement('span');
+      reasonEl.className = 'sfv-picker-row-reason';
+      reasonEl.textContent = rec.reasonText;
+    }
     var txt = doc.createElement('span');
     txt.className = 'sfv-picker-row-txt';
     var rl = doc.createElement('span');
@@ -523,8 +559,10 @@
     go.className = 'sfv-picker-row-go';
     go.textContent = '播放 ▸';
     row.appendChild(ic); row.appendChild(badge);
+    if (recEl) row.appendChild(recEl);
     if (qchip) row.appendChild(qchip);
     if (siteEl) row.appendChild(siteEl);
+    if (reasonEl) row.appendChild(reasonEl);
     row.appendChild(txt); row.appendChild(go);
     row.addEventListener('click', function () { pick(i); });
     return row;

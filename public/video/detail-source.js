@@ -824,6 +824,9 @@
     var subParts = [formatSizeText(it.sizeBytes)];
     if (typeof it.seeders === 'number' && isFinite(it.seeders)) subParts.push('做种 ' + it.seeders);
     if (typeof it.leechers === 'number' && isFinite(it.leechers)) subParts.push('下载 ' + it.leechers);
+    // C1：透传主进程质量分级结论（rank.js 产出）。reasonKeys 为固定英文枚举数组，
+    // 人类可读文案由 source-picker 渲染层映射；远端标题/理由一律走 textContent。
+    var reasonKeys = Array.isArray(it.reasonKeys) ? it.reasonKeys.slice() : [];
     return {
       id: btCandidateId(it, idx),
       label: String(it.title),
@@ -837,6 +840,10 @@
       leechers: (typeof it.leechers === 'number') ? it.leechers : null,
       magnet: it.magnet || '',
       infoHash: it.infoHash || '',
+      reasonKeys: reasonKeys,
+      recommended: it.recommended === true,
+      watchScore: (typeof it.watchScore === 'number' && isFinite(it.watchScore)) ? it.watchScore : 0,
+      qualityInfo: (it.qualityInfo && typeof it.qualityInfo === 'object') ? it.qualityInfo : null,
       _ref: it,
       sourceKey: u.key
     };
