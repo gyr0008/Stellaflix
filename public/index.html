@@ -1136,6 +1136,9 @@
               title="桌面歌词绑定鼓点电影震动，基础漂浮始终保留"><span>桌面歌词电影震动</span><span class="dot"></span></div>
             <div class="fx-toggle" id="t-desktopLyricsHighlight" onclick="toggleFx('desktopLyricsHighlight')"
               title="桌面歌词按播放进度高亮"><span>桌面歌词高亮跟随</span><span class="dot"></span></div>
+            <div class="fx-toggle" id="t-taskbarLyrics" onclick="toggleFx('taskbarLyrics');window.syncTaskbarLyricSetting&&window.syncTaskbarLyricSetting();"
+              title="Windows 任务栏单行歌词，默认关闭；需同时开启桌面歌词才有歌词数据"><span>任务栏歌词</span><span
+                class="dot"></span></div>
             <div class="fx-toggle" id="t-wallpaperMode" onclick="toggleFx('wallpaperMode')"
               title="把当前完整 Stellaflix 放到 Windows 桌面；右上控制器可显示、隐藏桌面图标，Esc 退出">
               <span>完整桌面模式<em class="fx-dev-badge">试验</em></span><span class="dot"></span></div>
@@ -2410,6 +2413,45 @@
    </div>
  </div>
  <!-- lx-source-manager-mask 面板结束 -->
+ <script>
+ // B4：任务栏歌词开关同步。渲染层不直连主进程，复用既有 desktop-lyrics IPC 通道
+ // （updateDesktopLyrics）把 taskbarLyrics 标志带给主进程；非 Windows 直接灰显。
+ (function () {
+   var TOGGLE_ID = 't-taskbarLyrics';
+   function isWindows() {
+     try { return /Windows|Win32|Win64/i.test(navigator.userAgent || ''); } catch (e) { return false; }
+   }
+   function markUnsupported() {
+     var el = document.getElementById(TOGGLE_ID);
+     if (!el) return;
+     el.style.opacity = '0.4';
+     el.style.pointerEvents = 'none';
+     el.setAttribute('title', '仅 Windows 支持任务栏歌词');
+   }
+   window.syncTaskbarLyricSetting = function () {
+     var el = document.getElementById(TOGGLE_ID);
+     if (!el) return;
+     if (!isWindows()) { markUnsupported(); return; }
+     var value = el.classList.contains('on');
+     try {
+       if (window.fx) window.fx.taskbarLyrics = value;
+     } catch (e) {}
+     try {
+       if (window.desktopWindow && typeof window.desktopWindow.updateDesktopLyrics === 'function') {
+         window.desktopWindow.updateDesktopLyrics({ taskbarLyrics: value });
+       }
+     } catch (e) {}
+   };
+   function init() {
+     var el = document.getElementById(TOGGLE_ID);
+     if (!el) return;
+     if (!isWindows()) markUnsupported();
+     else if (window.fx && window.fx.taskbarLyrics === true) el.classList.add('on');
+   }
+   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+   else init();
+ })();
+ </script>
  </body>
 
 </html>
