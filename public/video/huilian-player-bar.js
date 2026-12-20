@@ -45,6 +45,8 @@
     var hash = opts.hash || '';
     var onClose = typeof opts.onClose === 'function' ? opts.onClose : function () {};
     var onError = typeof opts.onError === 'function' ? opts.onError : function () {};
+    // B5：自然播完回调（可选）——供播放层停掉任务状态轮询；非致命，异常吞掉。
+    var onEnded = typeof opts.onEnded === 'function' ? opts.onEnded : function () {};
     // B3：流式失败/停滞时的「转完整下载」动作（由汇联页注入，复用最近提交的磁力走 qBt）
     var onFallbackQbt = typeof opts.onFallbackQbt === 'function' ? opts.onFallbackQbt : function () {};
     var isStale = typeof opts.isStale === 'function' ? opts.isStale : function () { return false; };
@@ -245,6 +247,7 @@
       var reason = payload && payload.reason ? String(payload.reason) : '';
       var completed = !reason || reason === 'eof';
       ended = true;
+      try { onEnded({ reason: completed ? 'eof' : (reason || '') }); } catch (e) {}
       if (completed) stopStreamSeeding(); // B3：不做种——仅正常播毕才停流式任务
       showPanel('huilian-done-panel', '已播完', [
         { id: 'huilian-done-del', label: '删任务+删文件', on: deleteTaskAndFiles },

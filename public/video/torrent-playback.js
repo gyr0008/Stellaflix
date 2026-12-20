@@ -69,7 +69,9 @@
     var map = {
       streaming: '缓冲中', downloading: '下载中', paused: '已暂停',
       checking: '校验中', cached: '已缓存', finished: '已完成',
-      stalled: '停滞', meta: '等待元数据', error: '出错'
+      stalled: '停滞', meta: '等待元数据', error: '出错',
+      // rqbit 内核 stats/v1 的 state（live/paused/finished/error）：live=活跃下载。
+      live: '下载中'
     };
     var k = String(s || '').toLowerCase();
     return map[k] || (k || '未知');
@@ -302,6 +304,8 @@
       file: file,
       hash: startSpec.btih,
       onClose: function () { api.close(); },
+      // 自然播完（eof）后状态行不再需要刷新：停轮询，避免无谓 IPC 往返。
+      onEnded: function () { if (seq === startSeq) stopPolling(); },
       onError: function (msg) {
         if (seq !== startSeq) return;
         // 非致命：播放中控件失败只更新状态行，不打断画面（与汇联页错误条同口径）

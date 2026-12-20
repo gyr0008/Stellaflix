@@ -263,5 +263,6 @@ test('G 纯函数（沙盒内直读）：pickNextCandidate/statusText/describeEr
   assert.match(T.describeError('TORZNAB_NO_INDEXERS'), /索引器/);
   assert.match(T.describeError('SOME_UNKNOWN'), /SOME_UNKNOWN/, '未知码原样带出便于报障');
   assert.match(T.statusText({ state: 'downloading', progress: 0.5, seeders: 3 }), /下载中.*50%/);
+  assert.match(T.statusText({ state: 'live' }), /下载中/, 'rqbit list state=live 应有中文映射');
   assert.match(T.statusText({ state: 'whatever' }), /whatever/, '未知状态原样呈现不臆造');
 });
