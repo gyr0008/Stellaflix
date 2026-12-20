@@ -157,6 +157,14 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 - 边界：自动转仅针对 BT 候选；qBt 任务不受边看边删约束；不新增下载管理 UI；失败时保留手动重试按钮。
 - 完成标准：vm 用例覆盖各 qBt 判定分支的自动/手动行为；全量回归；计划回填。
 
+#### C5.5 执行记录（2026-12-20）
+
+- **实现**（`public/video/torrent-playback.js`）：新增封闭判据常量 `QBT_ROUTE_REASONS`（route reason 四值 MODE_OFF/KERNEL_QBT/V2_UNSUPPORTED/GRAY_MULTI_FILE）与 `FALLBACK_ERROR_CODES`（与 `desktop/stream-kernel/route.js` 的 `FALLBACK_ERRORS`、`huilian-player-bar.js` 内联表**逐项同源**）；`runCandidate` 在 route / addMagnet / getUrl 三处命中即走 `autoFallbackToQbt` → `download.addTorrent({url:magnet})` + 固定 toast「已改用完整下载（qBt）」+ `api.close()`，不弹手动面板。
+- **手动口径保留**：未命中清单的错误仍走原失败面板（换源重试 / 转完整下载 / 关闭）；自动转失败（桥不可用 / addTorrent 失败）回落该面板并提示。共享转换核心 `convertToQbt`；bar 的 `onFallbackQbt` 接线改指同一自动路径（去重 + 失败回落），消除第三份仅手动的实现。
+- **边界**：仅 BT 候选；qBt 任务不记入 `addedBtihs`，边看边删/退出清理均不误删；同一候选每轮只自动一次（`autoQbtTried`，reset 清空）。内核运行期停滞/超时族（STREAM_STALLED / STREAM_METADATA_TIMEOUT / TORRSERVER_*）经 FALLBACK_ERRORS 纳入自动清单。
+- **测试**：`tests/b5-torrent-playback.test.js` 扩至 17 例——四 route reason 自动分支、addMagnet/getUrl FALLBACK 自动分支（断言入参 magnet、流式任务回收、qBt 不被 download.delete）、非清单手动分支、自动失败回落与手动重试、bar 连点去重、三处清单一致性用例（含反向断言）。b5 全绿；相关套件 91/91。
+- **回归**：`node tests/run-all.js` 实测 **372/374**，余 2 失败均为并发会话新增模块的钉桩差异（`bundle-modules` / `platform-login-removal`，现场 135 vs 钉死 134），与本批无关；`npm run bundle` + `npm run bundle:check` 通过（bundle 产物按脚本改动重建）。
+
 ### C6 全量回归 + 收口（七期 C4）
 
 - 全量回归两种口径；回填进度表；CHANGELOG 增 v0.1.5 待发版草稿（不发布）；真机清单更新；遗留汇总（含体积变化、是否建议重打包）。

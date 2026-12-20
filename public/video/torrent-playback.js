@@ -17,8 +17,13 @@
  * 一律走 textContent，禁止 innerHTML。错误码只展示固定英文串归一后的中文文案。
  *
  * 依赖：window.stellaflixVideo.{stream,download}（desktop/preload-video.js 白名单）、
- *       SFV.huilianPlayerBar（播控条）；回落错误判定已内联在 huilian-player-bar
- *       （与 desktop/stream-kernel/route.js 的 FALLBACK_ERRORS 同口径）。
+ *       SFV.huilianPlayerBar（播控条）。
+ *
+ * C5.5（八期 §0.9 主人拍板）：命中「应走 qBt」封闭清单（route reason 四值 +
+ * FALLBACK_ERRORS，含内核运行期停滞/超时族）时**自动** download.addTorrent，
+ * 不再仅弹手动面板；非清单错误仍走原失败面板。判据三处同源：本文件
+ * QBT_ROUTE_REASONS / FALLBACK_ERROR_CODES、desktop/stream-kernel/route.js、
+ * huilian-player-bar.js 内联表（一致性用例钉桩，见 tests/b5-torrent-playback.test.js）。
  * 单文件 ≤ 500 行；vm 沙盒可加载（无 document 时仅跑状态机，UI 方法安全空转）。
  */
 (function (global) {
@@ -34,6 +39,8 @@
   var barApi = null;     // huilianPlayerBar 实例
   var pollTimer = null;
   var tried = {};        // 本轮已尝试候选 id（换源重试跳过）
+  // C5.5：本轮已自动转 qBt 的候选 id（同一候选不重复自动转，避免连点/在途回调循环）。
+  var autoQbtTried = Object.create(null);
   var exitNotified = false;
   var currentOpts = null; // 当前轮 onExit 等回调（close 时通知一次）
   // C3 边看边删：所有「已入队且可能残留」的种子标识集合（btih → 入队代次 seq）。
@@ -86,6 +93,74 @@
     if (c.infoHash) return 'h:' + String(c.infoHash).toLowerCase();
     if (c.magnet) return 'm:' + String(c.magnet).toLowerCase();
     return 't:' + String(c.title || '') + ':' + (c.sizeBytes || 0);
+  }
+
+  /* ==================================================================
+   * C5.5：自动转完整下载（qBt）的封闭判据
+   * ================================================================== */
+
+  /**
+   * 应自动转 qBt 的路由 reason：route.js REASON 中 decision==='qbt' 的四值
+   * （OK 之外的全部）。route=qbt 属全局策略判定，换任何种子结论相同。
+   */
+  var QBT_ROUTE_REASONS = Object.freeze([
+    'MODE_OFF', 'KERNEL_QBT', 'V2_UNSUPPORTED', 'GRAY_MULTI_FILE'
+  ]);
+
+  /**
+   * 可回落错误码：与 desktop/stream-kernel/route.js 的 FALLBACK_ERRORS、
+   * huilian-player-bar.js 内联 STREAM_FALLBACK_ERRORS **逐项一致**（三处同源）。
+   * 含内核运行期停滞/超时族（STREAM_STALLED / STREAM_METADATA_TIMEOUT /
+   * TORRSERVER_*）。改动任一处必须同步另两处，一致性用例钉桩：
+   * tests/b5-torrent-playback.test.js「三处回落清单逐项相等」。
+   * 刻意不含输入/协议编程错误（INVALID_* / INVALID_LINK / INVALID_RANGE）
+   * 与 STREAM_CLEANUP_FAILED——那类回落 qBt 只会掩盖缺陷或造成双下载。
+   */
+  var FALLBACK_ERROR_CODES = Object.freeze([
+    'STREAM_METADATA_TIMEOUT',
+    'STREAM_STALLED',
+    'STREAM_NOT_AVAILABLE',
+    'STREAM_UNSUPPORTED_V2',
+    'STREAM_NOT_FRIENDLY',
+    'STREAM_DISABLED',
+    // 六期 B3：TorrServer 侧可回落码（与 ipc-video 归一后的固定串一一对应）
+    'TORRSERVER_TIMEOUT',
+    'TORRSERVER_CONNECT_REFUSED',
+    'TORRSERVER_REQUEST_FAILED',
+    'TORRSERVER_BAD_RESPONSE',
+    'TORRSERVER_ADD_NO_HASH',
+    'TORRSERVER_NOT_FOUND',
+    'TORRSERVER_READY_TIMEOUT',
+    'TORRSERVER_SPAWN_FAILED',
+    'TORRSERVER_EXITED_BEFORE_READY',
+    'TORRSERVER_PORT_FAILED',
+    'TORRSERVER_CLIENT_UNAVAILABLE',
+    'TORRSERVER_DATA_DIR_FAILED',
+    'TORRSERVER_ACCS_DB_FAILED',
+    'TORRSERVER_DIST_MANIFEST_INVALID',
+    'TORRSERVER_CHECKSUM_MISMATCH',
+    'TORRSERVER_SIZE_MISMATCH',
+    'TORRSERVER_UNREADABLE'
+  ]);
+
+  /** route reason 是否属「应自动转 qBt」四值。 */
+  function isQbtRouteReason(reason) {
+    return QBT_ROUTE_REASONS.indexOf(String(reason || '')) >= 0;
+  }
+
+  /** 错误码是否命中 FALLBACK_ERRORS（内核不可用/停滞/超时可回落族）。 */
+  function isFallbackErrorCode(code) {
+    return FALLBACK_ERROR_CODES.indexOf(String(code || '')) >= 0;
+  }
+
+  /**
+   * 封闭清单总判据：reason 或 code 任一命中即「应自动转 qBt」。
+   * 两个命名空间无交集（reason 为 MODE_OFF/KERNEL_QBT 等，code 为 STREAM_ 与 TORRSERVER_ 前缀），
+   * 故可合并为一个入口供 route / addMagnet / getUrl 三处复用。
+   */
+  function shouldAutoFallbackToQbt(reasonOrCode) {
+    var s = String(reasonOrCode || '');
+    return isQbtRouteReason(s) || isFallbackErrorCode(s);
   }
 
   /** 任务状态中文（只映射内核确实给出的 state，未知原样小写呈现，不臆造）。 */
@@ -388,28 +463,86 @@
         return !!pickNextCandidate((o.candidates) || [], tried, o.candidate);
       },
       onRetry: function () { retryFromBar(seq); },
-      onFallbackQbt: function () { fallbackToQbt(c, o, seq); },
+      // C5.5：bar 判定可回落（停滞/起播失败）时的「转完整下载」也走**同一自动路径**
+      // （autoFallbackToQbt：去重 + 失败回落手动面板），不再是一份仅手动的实现。
+      onFallbackQbt: function () { autoFallbackToQbt(c, o, seq); },
       isStale: function () { return seq !== startSeq; }
     });
     setStatus('正在起播…');
     startPolling(startSpec.btih, seq);
   }
 
-  /** 手动/面板「转完整下载」：交 qBt 后关闭本层（任务保留语义与汇联页一致）。 */
-  function fallbackToQbt(c, o, seq) {
+  /**
+   * C5.5：交 qBt 的完整下载转换核心（自动分支与手动按钮共用，避免两份漂移）。
+   * 成功 → toast 固定文案 + 关闭本层；失败 → 仅 toast 固定文案（由调用方决定后续面板）。
+   * 注意：本函数只起 qBt 任务，**不**把该任务记入 addedBtihs，故边看边删/退出清理
+   * 都不会误删 qBt 完整下载（qBt 任务本就不受边看边删约束）。
+   */
+  function convertToQbt(c, o, seq) {
     var b = bridge();
+    var magnet = c && c.magnet;
     if (!b || !b.download || typeof b.download.addTorrent !== 'function') {
       toast('下载桥不可用，无法转完整下载');
-      return;
+      return Promise.resolve(false);
     }
-    var magnet = c && c.magnet;
-    if (!magnet) { toast('缺少可回传的磁力地址'); return; }
-    Promise.resolve(b.download.addTorrent({ url: magnet })).then(function (res) {
-      if (seq !== startSeq) return;
-      if (!res || !res.ok) { toast('转完整下载失败：' + describeError((res && res.error) || 'BT_ADD_FAILED')); return; }
+    if (!magnet) { toast('缺少可回传的磁力地址'); return Promise.resolve(false); }
+    return Promise.resolve(b.download.addTorrent({ url: magnet })).then(function (res) {
+      if (seq !== startSeq) return true; // 已作废旧代次：不提示、不再关层
+      if (!res || !res.ok) {
+        toast('转完整下载失败：' + describeError((res && res.error) || 'BT_ADD_FAILED'));
+        return false;
+      }
       toast('已改用完整下载（qBt）');
       api.close();
-    }).catch(function () { if (seq === startSeq) toast('转完整下载失败'); });
+      return true;
+    }).catch(function () {
+      if (seq === startSeq) toast('转完整下载失败');
+      return false;
+    });
+  }
+
+  /** 手动/面板「转完整下载」：走共享转换核心（失败仅提示，不重复弹面板）。 */
+  function fallbackToQbt(c, o, seq) {
+    if (seq !== startSeq) return;
+    convertToQbt(c, o, seq);
+  }
+
+  /**
+   * C5.5 自动转 qBt：命中封闭清单时调用，**不弹手动面板**。
+   * - 同一候选每轮只自动一次（autoQbtTried），避免连点/迟到回调造成重复起任务；
+   * - 桥不可用 / 缺 magnet / addTorrent 失败 → 回落原手动失败面板并提示，
+   *   保留「换源重试 / 手动转完整下载 / 关闭」（与未命中清单时同口径）。
+   * @param {string} [hit] 命中的 reason/code（用于判断是否全局策略拒绝换源）
+   */
+  function autoFallbackToQbt(c, o, seq, hit) {
+    if (seq !== startSeq) return;
+    var id = candidateId(c);
+    if (id && autoQbtTried[id]) return; // 同一候选不重复自动转
+    if (id) autoQbtTried[id] = true;
+    var b = bridge();
+    var magnet = c && c.magnet;
+    if (!b || !b.download || typeof b.download.addTorrent !== 'function' || !magnet) {
+      fail('BT_ADD_FAILED', '自动转完整下载失败（下载桥不可用），请手动重试', c, o, seq,
+        !(hit === 'MODE_OFF' || hit === 'KERNEL_QBT'));
+      return;
+    }
+    setStatus('正在转完整下载…');
+    Promise.resolve(b.download.addTorrent({ url: magnet })).then(function (res) {
+      if (seq !== startSeq) return;
+      if (!res || !res.ok) {
+        fail((res && res.error) || 'BT_ADD_FAILED',
+          '自动转完整下载失败：' + describeError((res && res.error) || 'BT_ADD_FAILED'),
+          c, o, seq, !(hit === 'MODE_OFF' || hit === 'KERNEL_QBT'));
+        return;
+      }
+      toast('已改用完整下载（qBt）');
+      api.close(); // 复用 close 语义：拆层/销 bar/回收已入队流式任务（未建成则幂等空转）
+    }).catch(function () {
+      if (seq === startSeq) {
+        fail('BT_ADD_FAILED', '自动转完整下载失败，请手动重试', c, o, seq,
+          !(hit === 'MODE_OFF' || hit === 'KERNEL_QBT'));
+      }
+    });
   }
 
   /**
@@ -471,6 +604,8 @@
       if (decision !== 'kernel') {
         var reason = rr && rr.ok && rr.data && rr.data.reason;
         var code = decision === 'qbt' ? 'BT_ROUTE_DISABLED' : 'BT_ROUTE_FAILED';
+        // C5.5：命中「应走 qBt」封闭清单（reason 四值）→ 自动转完整下载，不弹手动面板。
+        if (shouldAutoFallbackToQbt(reason)) { autoFallbackToQbt(c, o, seq, reason); return; }
         // mode=off / 内核=qbt 是全局策略：换源也一样被拒，不展示「换源重试」。
         var globalReason = (reason === 'MODE_OFF' || reason === 'KERNEL_QBT');
         fail(code, describeRouteReason(reason), c, o, seq, !globalReason);
@@ -485,7 +620,10 @@
           return;
         }
         if (!ar || !ar.ok) {
-          fail((ar && ar.error) || 'BT_ADD_FAILED', describeError((ar && ar.error) || 'BT_ADD_FAILED'), c, o, seq);
+          // C5.5：addMagnet 返回码命中 FALLBACK_ERRORS（内核不可用/停滞/超时等）→ 自动转 qBt。
+          var addCode = (ar && ar.error) || 'BT_ADD_FAILED';
+          if (shouldAutoFallbackToQbt(addCode)) { autoFallbackToQbt(c, o, seq, addCode); return; }
+          fail(addCode, describeError(addCode), c, o, seq);
           return;
         }
         var d = ar.data || {};
@@ -500,7 +638,10 @@
         Promise.resolve(b.stream.getUrl(btih, idx, { fromlast: fromlast })).then(function (ur) {
           if (seq !== startSeq) return;
           if (!ur || !ur.ok) {
-            fail((ur && ur.error) || 'BT_URL_FAILED', describeError((ur && ur.error) || 'BT_URL_FAILED'), c, o, seq);
+            // C5.5：getUrl 返回码命中 FALLBACK_ERRORS（内核停滞/超时等）→ 自动转 qBt。
+            var urlCode = (ur && ur.error) || 'BT_URL_FAILED';
+            if (shouldAutoFallbackToQbt(urlCode)) { autoFallbackToQbt(c, o, seq, urlCode); return; }
+            fail(urlCode, describeError(urlCode), c, o, seq);
             return;
           }
           var url = ur.data && ur.data.url;
@@ -601,6 +742,7 @@
     barApi = null;
     removeLayer();
     tried = {};
+    autoQbtTried = Object.create(null); // C5.5：新一轮起播重新允许自动转（每轮独立）
     activeBtih = '';
     activeFinger = '';
     hiddenDetached = false; // 新一轮起播重新具备隐藏拆画面能力
@@ -651,8 +793,15 @@
       describeRouteReason: describeRouteReason,
       pickNextCandidate: pickNextCandidate,
       candidateFinger: candidateFinger,
+      // C5.5：封闭清单与判定（供一致性用例与状态机断言）
+      QBT_ROUTE_REASONS: QBT_ROUTE_REASONS,
+      FALLBACK_ERROR_CODES: FALLBACK_ERROR_CODES,
+      isQbtRouteReason: isQbtRouteReason,
+      isFallbackErrorCode: isFallbackErrorCode,
+      shouldAutoFallbackToQbt: shouldAutoFallbackToQbt,
       _getLayer: function () { return layer; },
       _getTried: function () { return tried; },
+      _getAutoQbtTried: function () { return Object.keys(autoQbtTried); },
       _getBar: function () { return barApi; },
       _getActiveBtih: function () { return activeBtih; },
       _getAddedBtihs: function () { return Object.keys(addedBtihs); },

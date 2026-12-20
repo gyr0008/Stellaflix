@@ -5,9 +5,13 @@
  * ----------------------------------------------------------------------------
  * 覆盖（计划 Batch B5 完成标准）：
  *   A. 候选 → route(kernel) → addMagnet → getUrl → 复用 huilian-player-bar 起播；
- *   B. 失败 → 面板「换源重试」自动取本轮下一条候选重新入队；
+ *   B. 非回落类入队失败 → 面板「换源重试」自动取本轮下一条候选重新入队；
  *   C. 续播口径：命中既有任务（cached）时 getUrl 带 fromlast=true，否则 false；
- *   D. route 判 qBt → 面板给「转完整下载」，点击走 qBt 且不重复入队；
+ *   D. C5.5 自动转 qBt：route reason 四值 / addMagnet·getUrl 命中 FALLBACK_ERRORS
+ *      → 自动 download.addTorrent({url:magnet}) + toast，不弹手动面板；
+ *   D2. C5.5 未命中清单（非回落错误码 / 未知 reason）→ 仍走原手动失败面板；
+ *   D3. C5.5 自动转失败（桥不可用）→ 回落手动面板；同候选不重复自动转；
+ *   D4. C5.5 三处回落清单（本文件 / route.js / player-bar）逐项相等；
  *   E. 代次守卫：旧候选迟到回调不得顶掉新起播（起播序号令牌）；
  *   F. C3 边看边删：用户关闭 → 对本轮 btih remove(deleteFiles=true)；
  *   F2. C3 换源：start() 记录上一 btih，起新代次前 remove(old,true)；
@@ -143,12 +147,13 @@ test('A 候选→route→addMagnet→getUrl→复用 huilian-player-bar 起播�
 
 // ---------------------------------------------------------------- B 失败换源
 
-test('B 入队失败 → 面板「换源重试」取本轮下一条候选重新入队并起播', async () => {
+test('B 非回落类入队失败 → 面板「换源重试」取本轮下一条候选重新入队并起播', async () => {
   const tried = [];
   const ctx = load({
     addMagnet: (m) => {
       tried.push(m);
-      if (m === MAG_A) return Promise.resolve({ ok: false, error: 'TORRSERVER_TIMEOUT' });
+      // C5.5：BT_ADD_FAILED 不在 FALLBACK_ERRORS（输入/编程类错误），仍走手动面板。
+      if (m === MAG_A) return Promise.resolve({ ok: false, error: 'BT_ADD_FAILED' });
       return Promise.resolve({ ok: true, data: { btih: HASH_B, taskId: 't2', name: '片名B', fileIndex: 0 } });
     },
   });
@@ -160,6 +165,7 @@ test('B 入队失败 → 面板「换源重试」取本轮下一条候选重新�
   await flush();
   assert.deepStrictEqual(tried, [MAG_A], '先尝试 A');
   assert.match(ctx.body.querySelector('.sfv-torrent-status').textContent, /起播失败/);
+  assert.strictEqual(ctx.calls.qbt, undefined, '非回落错误码不得自动转 qBt');
   const retry = findBtn(ctx, '换源重试');
   assert.ok(retry, '失败面板应给「换源重试」');
   fire(retry, 'click');
@@ -188,22 +194,143 @@ test('C cached 命中 → getUrl 带 fromlast=true；新任务不带（false）'
   assert.deepStrictEqual(norm(ctx2.calls.url[0]), [HASH_A, 0, { fromlast: false }], '首启不得带 fromlast');
 });
 
-// ---------------------------------------------------------------- D route qBt
+// ---------------------------------------------------------------- C5.5 自动转 qBt
 
-test('D route 判 qBt → 面板「转完整下载」走 qBt 且关闭本层', async () => {
-  const ctx = load({ route: () => Promise.resolve({ ok: true, data: { decision: 'qbt', reason: 'MODE_OFF' } }) });
-  const api = ctx.sf.torrentPlayback;
-  api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+const QBT_REASONS = ['MODE_OFF', 'KERNEL_QBT', 'V2_UNSUPPORTED', 'GRAY_MULTI_FILE'];
+
+test('D route reason 四值 → 自动转 qBt（addTorrent 入参 magnet、固定 toast、关层、不弹手动面板）', async () => {
+  for (const reason of QBT_REASONS) {
+    const toasts = [];
+    const ctx = load({
+      route: () => Promise.resolve({ ok: true, data: { decision: 'qbt', reason } }),
+    });
+    ctx.sf.detail.toast = (m) => toasts.push(String(m));
+    const api = ctx.sf.torrentPlayback;
+    api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+    await flush();
+    assert.deepStrictEqual(norm(ctx.calls.qbt), [{ url: MAG_A }], reason + '：应把磁力交 qBt');
+    assert.ok(toasts.indexOf('已改用完整下载（qBt）') >= 0, reason + '：应有固定中文 toast');
+    assert.strictEqual(api.isOpen(), false, reason + '：应关闭/替换播放层');
+    assert.strictEqual(ctx.body.querySelector('.sfv-torrent-panel'), null, reason + '：不得弹手动面板');
+    assert.strictEqual(ctx.calls.add.length, 0, reason + '：不得入内核');
+    assert.deepStrictEqual(ctx.calls.remove, [], reason + '：路由阶段无流式任务，不得有删除动作');
+  }
+});
+
+test('D-add addMagnet/getUrl 命中 FALLBACK_ERRORS → 自动转 qBt；仅删流式任务，不误删 qBt 任务', async () => {
+  // addMagnet 阶段：拿不到 btih，无流式任务可删
+  const ctxAdd = load({
+    addMagnet: () => Promise.resolve({ ok: false, error: 'STREAM_NOT_FRIENDLY' }),
+  });
+  ctxAdd.sf.detail.toast = () => {};
+  ctxAdd.sf.torrentPlayback.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
   await flush();
-  const tip = ctx.body.querySelector('.sfv-torrent-panel-tip').textContent;
-  assert.match(tip, /关闭边下边播/, '应给出路由原因中文提示');
-  const btn = findBtn(ctx, '转完整下载');
-  assert.ok(btn, '应提供转完整下载');
-  assert.strictEqual(ctx.calls.add.length, 0, '不得入内核');
-  fire(btn, 'click');
+  assert.deepStrictEqual(norm(ctxAdd.calls.qbt), [{ url: MAG_A }], 'addMagnet 回落码应自动转 qBt');
+  assert.deepStrictEqual(ctxAdd.calls.remove, [], 'addMagnet 阶段无 btih，不得删任务');
+  assert.strictEqual(ctxAdd.sf.torrentPlayback.isOpen(), false);
+
+  // getUrl 阶段：已入账 btih，close 语义应回收流式任务；qBt 任务不在 addedBtihs，不受影响
+  const deleted = [];
+  const ctxUrl = load({
+    getUrl: () => Promise.resolve({ ok: false, error: 'STREAM_STALLED' }),
+  });
+  ctxUrl.sf.detail.toast = () => {};
+  ctxUrl.sf.download.delete = (h, d) => { deleted.push([h, d]); return Promise.resolve({ ok: true, data: {} }); };
+  ctxUrl.sf.torrentPlayback.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
   await flush();
-  assert.deepStrictEqual(norm(ctx.calls.qbt), [{ url: MAG_A }], '应把磁力交 qBt');
-  assert.strictEqual(ctx.sf.torrentPlayback.isOpen(), false, '转完整下载后应关闭播放层');
+  assert.deepStrictEqual(norm(ctxUrl.calls.qbt), [{ url: MAG_A }], 'getUrl 回落码应自动转 qBt');
+  assert.deepStrictEqual(norm(ctxUrl.calls.remove), [[HASH_A, true]], '应回收已入队的流式任务（deleteFiles=true）');
+  assert.deepStrictEqual(deleted, [], 'qBt 完整下载任务不受边看边删约束，绝不能被 download.delete 误删');
+  assert.strictEqual(ctxUrl.sf.torrentPlayback.isOpen(), false);
+});
+
+test('D2 未命中封闭清单 → 仍走原手动失败面板（无自动 addTorrent）', async () => {
+  // 路由调用失败（rr 非 ok）：reason 缺失，不是四值 → 手动面板
+  const ctx = load({ route: () => Promise.resolve({ ok: false, error: 'ROUTE_FAILED' }) });
+  ctx.sf.torrentPlayback.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  assert.strictEqual(ctx.calls.qbt, undefined, '未知/缺失 reason 不得自动转');
+  assert.ok(panelButtons(ctx).length >= 2, '应保留「转完整下载 / 关闭」手动按钮');
+  assert.strictEqual(ctx.sf.torrentPlayback.isOpen(), true, '手动面板下播放层应仍在');
+
+  // 非回落错误码（输入/编程类）→ 手动面板
+  const ctx2 = load({ addMagnet: () => Promise.resolve({ ok: false, error: 'INVALID_MAGNET' }) });
+  ctx2.sf.torrentPlayback.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  assert.strictEqual(ctx2.calls.qbt, undefined, 'INVALID_MAGNET 不得自动转');
+  assert.ok(findBtn(ctx2, '转完整下载'), '应给手动「转完整下载」');
+});
+
+test('D3 自动转失败（桥不可用/addTorrent 失败）→ 回落手动面板；同候选不重复自动转', async () => {
+  // (1) 桥不可用：自动分支无法发起 → 原手动面板 + 固定提示，不抛错
+  const ctxNoBridge = load({
+    route: () => Promise.resolve({ ok: true, data: { decision: 'qbt', reason: 'MODE_OFF' } }),
+  });
+  delete ctxNoBridge.sf.download.addTorrent;
+  ctxNoBridge.sf.torrentPlayback.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  const tip = ctxNoBridge.body.querySelector('.sfv-torrent-panel-tip');
+  assert.ok(tip && /自动转完整下载失败/.test(tip.textContent), '桥不可用应回落手动面板并提示，实际：' + (tip && tip.textContent));
+
+  // (2) addTorrent 明确失败：回落面板仍给「手动转完整下载」，点击可重试（手动不受去重限制）
+  const ctxFail = load({
+    route: () => Promise.resolve({ ok: true, data: { decision: 'qbt', reason: 'KERNEL_QBT' } }),
+  });
+  let n = 0;
+  ctxFail.sf.download.addTorrent = (o) => { n += 1; return Promise.resolve({ ok: false, error: 'BT_ADD_FAILED' }); };
+  ctxFail.sf.torrentPlayback.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  assert.strictEqual(n, 1, '自动转应尝试一次');
+  assert.ok(/自动转完整下载失败/.test(ctxFail.body.querySelector('.sfv-torrent-panel-tip').textContent));
+  fire(findBtn(ctxFail, '转完整下载'), 'click'); // 手动重试
+  await flush();
+  assert.strictEqual(n, 2, '手动「转完整下载」应可再次发起（不与自动去重混淆）');
+
+  // (3) 同候选不重复自动转：bar 停滞面板连点两次，只发起一次 addTorrent
+  const gate = deferred();
+  const ctxBar = load();
+  ctxBar.sf.detail.toast = () => {};
+  ctxBar.sf.download.addTorrent = (o) => { n += 1; return gate.p; };
+  ctxBar.sf.torrentPlayback.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  const stalled = ctxBar.events.find((e) => e.ev === 'stalled');
+  assert.ok(stalled, '应订阅 stalled 事件');
+  stalled.cb({});
+  const fb = ctxBar.body.querySelector('#huilian-fallback-qbt');
+  assert.ok(fb, '停滞面板应提供「转完整下载」');
+  const before = n;
+  fire(fb, 'click');
+  fire(fb, 'click'); // 第二次：同一候选已自动转过，必须被去重
+  assert.strictEqual(n, before + 1, '同一候选不得重复自动转 qBt');
+  gate.res({ ok: true, data: {} });
+  await flush();
+  assert.strictEqual(ctxBar.sf.torrentPlayback.isOpen(), false, '自动转成功后应关闭播放层');
+});
+
+test('D4 C5.5 三处回落清单逐项相等（本文件 / route.js / player-bar 内联表）', () => {
+  const route = require('../desktop/stream-kernel/route');
+  const tpSrc = read('torrent-playback.js');
+  const extract = (src, name) => {
+    const m = src.match(new RegExp('var ' + name + ' = Object\\.freeze\\(\\[([\\s\\S]*?)\\]\\)'));
+    assert.ok(m, '应能找到常量 ' + name);
+    return (m[1].match(/'([^']+)'/g) || []).map((s) => s.slice(1, -1));
+  };
+  const tpFallback = extract(tpSrc, 'FALLBACK_ERROR_CODES');
+  const tpReasons = extract(tpSrc, 'QBT_ROUTE_REASONS');
+  const barSrc = read('huilian-player-bar.js');
+  const barList = ((barSrc.match(/var STREAM_FALLBACK_ERRORS = \[([\s\S]*?)\]/) || [])[1] || '')
+    .split(',').map((s) => (s.trim().match(/'([^']+)'/) || [])[1]).filter(Boolean);
+  assert.deepStrictEqual(norm(tpFallback), norm(route.FALLBACK_ERRORS),
+    'torrent-playback FALLBACK_ERROR_CODES 必须与 route.FALLBACK_ERRORS 逐项相等');
+  assert.deepStrictEqual(norm(tpFallback), norm(barList),
+    'torrent-playback FALLBACK_ERROR_CODES 必须与 player-bar 内联表逐项相等');
+  const routeQbtReasons = Object.keys(route.REASON).map((k) => route.REASON[k]).filter((r) => r !== 'OK');
+  assert.deepStrictEqual(norm(tpReasons.sort()), norm(routeQbtReasons.sort()),
+    'QBT_ROUTE_REASONS 必须覆盖 route.REASON 中 decision=qbt 的全部取值');
+  // 反向断言：输入/清理类错误码刻意不在清单内（回落会掩盖缺陷或造成双下载）
+  for (const bad of ['INVALID_MAGNET', 'INVALID_LINK', 'INVALID_RANGE', 'STREAM_CLEANUP_FAILED', 'BT_URL_FAILED']) {
+    assert.strictEqual(route.isFallbackError(bad), false, bad + ' 不应在可回落清单内');
+  }
 });
 
 // ---------------------------------------------------------------- E 代次守卫
@@ -383,4 +510,14 @@ test('G 纯函数（沙盒内直读）：pickNextCandidate/statusText/describeEr
   assert.match(T.statusText({ state: 'downloading', progress: 0.5, seeders: 3 }), /下载中.*50%/);
   assert.match(T.statusText({ state: 'live' }), /下载中/, '内核 list state=live 应有中文映射');
   assert.match(T.statusText({ state: 'whatever' }), /whatever/, '未知状态原样呈现不臆造');
+
+  // C5.5：封闭清单判定——四 reason + FALLBACK_ERRORS 命中；输入/清理类与未知码不命中
+  for (const r of ['MODE_OFF', 'KERNEL_QBT', 'V2_UNSUPPORTED', 'GRAY_MULTI_FILE']) {
+    assert.strictEqual(T.shouldAutoFallbackToQbt(r), true, r + ' 应自动转');
+  }
+  assert.strictEqual(T.shouldAutoFallbackToQbt('STREAM_STALLED'), true);
+  assert.strictEqual(T.shouldAutoFallbackToQbt('TORRSERVER_TIMEOUT'), true);
+  for (const bad of ['OK', 'BT_ADD_FAILED', 'INVALID_MAGNET', 'STREAM_CLEANUP_FAILED', '']) {
+    assert.strictEqual(T.shouldAutoFallbackToQbt(bad), false, bad + ' 不应自动转');
+  }
 });
