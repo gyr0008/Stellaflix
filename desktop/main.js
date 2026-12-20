@@ -7369,16 +7369,25 @@ if (!_lock) {
       });
       // Always reap video/download child processes so quit never leaves orphan
       // mpv/qBittorrent trees holding GPU, pipes, or single-instance locks.
+      // C3 评审 P2：Windows 上 mpv 会占用流媒体文件，必须先收 mpv 再做 stream
+      // 任务 remove(deleteFiles=true)，否则文件占用会导致删不净。
+      await Promise.resolve().then(() => mpvController.shutdown()).catch((error) => {
+        console.warn('[Shutdown] mpv shutdown failed:', error && error.message || error);
+      });
       await Promise.all([
-        Promise.resolve().then(() => mpvController.shutdown()).catch((error) => {
-          console.warn('[Shutdown] mpv shutdown failed:', error && error.message || error);
-        }),
         Promise.resolve().then(() => downloadManager.shutdown()).catch((error) => {
           console.warn('[Shutdown] qbt shutdown failed:', error && error.message || error);
         }),
         // C3 退出即删：停 TorrServer sidecar + 残留任务 remove(deleteFiles=true)。
-        // 未装配运行时静默跳过；qBt 完整下载任务不受影响。
-        Promise.resolve().then(() => shutdownVideoStreamRuntime()).catch((error) => {
+        // 未装配运行时静默跳过；qBt 完整下载任务不受影响。停内核失败时如实告警。
+        Promise.resolve().then(async () => {
+          const res = await shutdownVideoStreamRuntime();
+          if (res && res.ok === false) {
+            console.warn('[Shutdown] stream-kernel cleanup incomplete:',
+              res.stopFailed ? ('kernel stop failed: ' + (res.error || '')) : 'unknown');
+          }
+          return res;
+        }).catch((error) => {
           console.warn('[Shutdown] stream-kernel cleanup failed:', error && error.message || error);
         }),
       ]);

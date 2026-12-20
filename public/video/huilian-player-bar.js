@@ -4,8 +4,9 @@
  *   container = 页面 .huilian-stage 视频容器：其 getBoundingClientRect（视口 CSS px）即 overlay 跟随矩形，
  *               主进程（Task5/D1）再加主窗口客户区偏移并按 zoom 换算，故此处不加 scrollX/scrollY；
  *   控件条 .huilian-bar 追加到 container.parentNode（原生 overlay 恒置顶，HTML 控件不可叠在其上）。
- * 生命周期红线（T158）：destroy() 必调 player.destroyOverlay 且绝不删任务；
- *   download.delete 只在用户点「删任务+删文件」（播完面板 / 控件条 close-del）时发生。
+ * 生命周期红线（T158）：destroy() 必调 player.destroyOverlay；任务删除一律由
+ *   「边看边删」语义驱动（关闭/eof/换源 → stream.remove(btih,true) 或
+ *   download.delete(hash,true)），本条不再提供「仅关闭保留任务」控件。
  * 桥方法实名（desktop/preload-video.js，brief 简写以实名为准）：
  *   player.createOverlay(opts) / destroyOverlay(playerId) / setBounds(playerId, rect) /
  *   command(id, cmdArr) / getProperty(id, name) / setProperty(id, name, value) / seek(id, sec) /
@@ -84,6 +85,10 @@
     // B3：流式失败/停滞时的「转完整下载」动作（由汇联页注入，复用最近提交的磁力走 qBt）
     var onFallbackQbt = typeof opts.onFallbackQbt === 'function' ? opts.onFallbackQbt : function () {};
     var isStale = typeof opts.isStale === 'function' ? opts.isStale : function () { return false; };
+    // C3：结束面板的「换源重试」回调（可选，缺省回退为关闭）；删除失败轻提示回调（可选）。
+    var onRetry = typeof opts.onRetry === 'function' ? opts.onRetry : null;
+    var hasRetry = typeof opts.hasRetry === 'function' ? opts.hasRetry : function () { return false; };
+    var onCleanupFailed = typeof opts.onCleanupFailed === 'function' ? opts.onCleanupFailed : null;
     var player = bridge && bridge.player;
     // B2：流式任务起播源解析优先级——显式 stream_url（snake/camel）> 按 stream_btih
     // 经 bridge.stream.getUrl 取无凭据本地 Range URL > qBt 的 content_path。
@@ -98,6 +103,15 @@
       lastStartSrc = null; // 最近一次起播源（断线重试复用，不重复解析）
 
     function report(res, fallback) { onError((res && res.error) || (res && res.message) || fallback); }
+
+    /** 删除失败诊断：固定错误码 + btih，不含 URL/凭据。 */
+    function logCleanupFailure(btih, stage) {
+      try {
+        if (global.console && typeof global.console.warn === 'function') {
+          global.console.warn('[huilian-player-bar] STREAM_CLEANUP_FAILED stage=' + (stage || 'remove') + ' btih=' + btih);
+        }
+      } catch (e) {}
+    }
 
     // 竞态守卫统一入口：已拆除 / 换带（gen）/ 挂载代次失效，任一为真即在途回调作废
     function stale(myGen) { return destroyed || myGen !== gen || isStale(); }
@@ -221,8 +235,8 @@
       subscribe('time-pos', function (p) { lastTimeEventAt = global.Date.now(); applyTime(eventValue(p)); });
       subscribe('duration', function (p) { lastDurEventAt = global.Date.now(); applyDuration(eventValue(p)); });
       subscribe('property-change', onPropertyChange);
-      // B3 review：仅 eof（正常播毕）走「不做种」；error/quit 属非正常结束，
-      // 保留索引与在用锁，便于用户重试/续播，不误摘任务。
+      // C3 边看边删：eof（正常播毕）由下方 handleEnded 自动删任务+文件；
+      // error/quit 属非正常结束，不自动删，交「换源重试 / 关闭并删除」面板。
       subscribe('end-file', function (p) { handleEnded(p); });
       // B3：内核/播放器侧停滞看门狗（mpv-controller profile==='stream' 时广播）→
       // 复用既有状态通道弹面板，提供「转完整下载」手动回落。
@@ -270,11 +284,18 @@
     function deleteStreamTask() {
       var btih = file && file.stream_btih;
       if (!btih || !bridge || !bridge.stream || typeof bridge.stream.remove !== 'function') return;
-      Promise.resolve(bridge.stream.remove(btih, true)).catch(function () {});
+      Promise.resolve(bridge.stream.remove(btih, true)).then(function (res) {
+        if (res && res.ok) return;
+        logCleanupFailure(btih);
+        if (onCleanupFailed) { try { onCleanupFailed(); } catch (e) {} }
+      }).catch(function () {
+        logCleanupFailure(btih);
+        if (onCleanupFailed) { try { onCleanupFailed(); } catch (e) {} }
+      });
     }
 
     // I6：播完面板统一入口——桌面 end-file 事件与轮询推导皆走此；ended/cleaned 双守卫，每次播放仅弹一次。
-    // payload.reason: eof=正常播毕（流式任务自动删）；error/quit=非正常结束（保留任务）。
+    // payload.reason: eof=正常播毕（流式任务自动删）；error/quit=非正常结束（不自动删，交面板）。
     function handleEnded(payload) {
       if (ended || cleaned) return;
       var reason = payload && payload.reason ? String(payload.reason) : '';
@@ -286,11 +307,16 @@
         deleteStreamTask();
         return;
       }
-      // error/quit 与非 BT（qBt 本地文件）维持既有口径：保留任务，给「删/留」面板供重试。
-      showPanel('huilian-done-panel', '已播完', [
-        { id: 'huilian-done-del', label: '删任务+删文件', on: deleteTaskAndFiles },
-        { id: 'huilian-done-keep', label: '保留文件（超限可被自动清理）', on: function () { keepOnly(); } },
-      ]);
+      // C3：非正常结束/非 BT 一律只给「换源重试 / 关闭并删除」，不再提供「保留文件」。
+      var items = [];
+      if (hasRetry()) {
+        items.push({
+          id: 'huilian-done-retry', label: '换源重试',
+          on: function () { if (onRetry) onRetry(); else onClose(); }
+        });
+      }
+      items.push({ id: 'huilian-done-del', label: '关闭并删除', on: deleteTaskAndFiles });
+      showPanel('huilian-done-panel', '播放已结束', items);
     }
     function mountDom() {
       var host = (container && container.parentNode) || container;
@@ -303,14 +329,12 @@
       vol.min = '0'; vol.max = '100'; vol.value = '100';
       volEl = vol;
       var del = el('button', 'huilian-close-del'); del.textContent = '删任务+删文件';
-      var keep = el('button', 'huilian-keep'); keep.textContent = '仅关闭';
       toggleBtn.addEventListener('click', onToggle);
       seekEl.addEventListener('change', onSeek);
       vol.addEventListener('change', onVolume);
       del.addEventListener('click', deleteTaskAndFiles);
-      keep.addEventListener('click', function () { keepOnly(); });
       bar.appendChild(toggleBtn); bar.appendChild(seekEl); bar.appendChild(vol);
-      bar.appendChild(del); bar.appendChild(keep);
+      bar.appendChild(del);
       host.appendChild(bar);
       barNode = bar;
     }
@@ -348,8 +372,6 @@
       if (!playerId || !isNum(v)) return;
       invoke(player.setProperty(playerId, 'volume', v), '音量设置失败');
     }
-    // 仅关闭：杀画面保留任务（红线：不调 download.delete）
-    function keepOnly() { api.destroy(); onClose(); }
     // 删任务+删文件：安全序 —— 先 stopAndClean，只有停止成功才允许进入破坏性 download.delete。
     // 停止失败（拒绝或 {ok:false}）→ 上浮错误、绝不删磁盘文件、撤销幂等标记以便重试（overlay 现场保留）。
     function deleteTaskAndFiles() {
@@ -365,14 +387,18 @@
           var streamBtih = file && file.stream_btih;
           if (streamBtih && bridge.stream && typeof bridge.stream.remove === 'function') {
             del = Promise.resolve(bridge.stream.remove(streamBtih, true))
-              .then(function (dres) { if (!dres || !dres.ok) report(dres, '删除流式任务失败'); })
-              .catch(function (err) { if (!destroyed) report(err, '删除流式任务失败'); });
+              .then(function (dres) {
+                if (!dres || !dres.ok) { logCleanupFailure(streamBtih); report(dres, '删除流式任务失败'); }
+              })
+              .catch(function (err) { logCleanupFailure(streamBtih); if (!destroyed) report(err, '删除流式任务失败'); });
           } else if (!hash || !bridge.download || typeof bridge.download.delete !== 'function') {
             report(null, '缺少任务标识，无法删除任务');
           } else {
             del = Promise.resolve(bridge.download.delete(hash, true))
-              .then(function (dres) { if (!dres || !dres.ok) report(dres, '删除任务失败'); })
-              .catch(function (err) { if (!destroyed) report(err, '删除任务失败'); });
+              .then(function (dres) {
+                if (!dres || !dres.ok) { logCleanupFailure(hash); report(dres, '删除任务失败'); }
+              })
+              .catch(function (err) { logCleanupFailure(hash); if (!destroyed) report(err, '删除任务失败'); });
           }
           // 停止成功后无论删除结果都收尾：销毁 overlay 并关闭播控条
           return del.then(function () { api.destroy(); onClose(); });
@@ -395,7 +421,7 @@
       if (container && container.setAttribute) container.setAttribute('data-playing', '0');
       removeDom();
       if (!id || typeof player.destroyOverlay !== 'function') return null;
-      // 红线核心：无论走到哪条离开路径，overlay 一律销毁；任务是否删除取决于用户选择
+      // 红线核心：无论走到哪条离开路径，overlay 一律销毁；任务删除由「边看边删」调用方语义决定
       return Promise.resolve(player.destroyOverlay(id)).then(function (res) {
         if (!destroyed && res && !res.ok) report(res, '销毁播放窗口失败');
       }).catch(function (err) { if (!destroyed) report(err, '销毁播放窗口失败'); });

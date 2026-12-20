@@ -216,6 +216,18 @@ test('3C 首次选源：解析期间不得提前写高亮；起播失败保持�
     '起播失败应保持原源');
 });
 
+test('3E 首次选非 BT 源前关闭全局 BT 播放层（边看边删，与 switchPlaybackSource 对齐）', async () => {
+  const detailD = deferred();
+  const env = loadIntegration({ sources: { detail: () => detailD.p } });
+  let closed = 0;
+  env.SFV.globalPlayer = { close() { closed += 1; } };
+  const view = { key: 'k6', title: '测试片' };
+  env.ds.playCandidate(cmsCand('s1', '1', '源A'), view, null);
+  assert.strictEqual(closed, 1, '首次选非 BT 源必须触发 globalPlayer.close');
+  detailD.res({ ok: true, plays: [onePlay('A线路')] });
+  await flush();
+});
+
 test('3D 首次选源起播成功：确认写入候选源', async () => {
   const detailD = deferred();
   const env = loadIntegration({

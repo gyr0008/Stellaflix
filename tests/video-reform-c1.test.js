@@ -309,10 +309,12 @@ test('C1-store：索引交叉去重——同一 btih 同时挂 entries/residuals
   }
 });
 
-test('C1-ui：保留文件风险在播控条与设置页均有文案告知', () => {
+test('C1-ui：边看边删后播控条不再提供「保留文件」，设置页残留口径仍告知', () => {
   const barSrc = fs.readFileSync(path.join(ROOT, 'public', 'video', 'huilian-player-bar.js'), 'utf8');
   const settingsSrc = fs.readFileSync(path.join(ROOT, 'public', 'video', 'stream-kernel-settings.js'), 'utf8');
-  assert.ok(/保留文件（[^）]*自动清理/.test(barSrc), '播完面板「保留文件」按钮应标注超限可被自动清理');
+  // C3 评审：保留语义整体退役，播控条不得再出现「保留文件」按钮。
+  assert.ok(!/保留文件（[^）]*自动清理/.test(barSrc), '播完面板不得再有「保留文件」按钮');
+  assert.ok(/关闭并删除/.test(barSrc), '结束面板应给「关闭并删除」');
   assert.ok(settingsSrc.includes('计入缓存总量'), '设置页说明应告知保留文件计入缓存');
   assert.ok(settingsSrc.includes('自动清理'), '设置页说明应告知超限自动清理口径');
 });

@@ -66,10 +66,11 @@
   }
 
   /**
-   * SPECIAL_PROTO（magnet/ftp/thunder/ws）直连起播：合成最小候选后走既有闭环。
-   * 等价「用户已在多源面板选中该磁力链接」，不再依赖 SFV.huilianPage.handoff。
-   * @param {string} magnet 磁力/特殊协议地址
-   * @param {Object} [opts] { name?, view?, infoHash?, sizeBytes?, onExit? }
+   * magnet: 直连起播：合成最小候选后走既有闭环。
+   * 等价「用户已在多源面板选中该磁力链接」，不再依赖 SFV.huilianPage.handoff；
+   * ftp/thunder/ws 不在此列（编排器按「不支持」处理，绝不喂给 BT 内核）。
+   * @param {string} magnet 磁力地址
+   * @param {Object} [opts] { name?, title?, view?, infoHash?, sizeBytes?, onExit? }
    * @returns {boolean} 委托层是否受理
    */
   function startMagnet(magnet, opts) {

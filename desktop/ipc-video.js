@@ -532,7 +532,7 @@ function getStreamRuntime(cfg) {
  *     逐个 store.remove(btih,{deleteFiles:true})，单个失败不阻断其余；
  *   - qBt「完整下载」任务在另一条链路（download.*），不受影响；
  *   - 不做「启动对账回收」：不为了清理去拉起内核。
- * @returns {Promise<{ok:boolean, skipped?:boolean, stopped?:boolean, removed:string[]}>}
+ * @returns {Promise<{ok:boolean, skipped?:boolean, stopped?:boolean, stopFailed?:boolean, error?:string, removed:string[]}>}
  */
 async function shutdownStreamRuntime() {
   const rt = _streamRt;
@@ -545,18 +545,22 @@ async function shutdownStreamRuntime() {
   for (const b of disk) {
     if (b && !seen.has(b)) { known.push(b); seen.add(b); }
   }
-  // 先停内核（未启动/已停止时 stop 幂等返回）。
+  // 先停内核（未启动/已停止时 stop 幂等返回）；停失败必须如实上报，不得静默声称成功。
+  let stopFailed = false;
+  let stopError = '';
   try {
     if (rt.kernel && typeof rt.kernel.stop === 'function') await rt.kernel.stop();
   } catch (e) {
-    _log('stream-kernel shutdown:', (e && e.message) || e);
+    stopFailed = true;
+    stopError = (e && e.message) || String(e);
+    _log('stream-kernel shutdown:', stopError);
   }
   const removed = [];
   for (const btih of known) {
     if (!btih) continue;
     try { rt.store.remove(btih, { deleteFiles: true }); removed.push(btih); } catch (_) { /* 单个失败容错 */ }
   }
-  return { ok: true, stopped: true, removed };
+  return { ok: !stopFailed, stopped: !stopFailed, stopFailed, error: stopError || undefined, removed };
 }
 
 /**

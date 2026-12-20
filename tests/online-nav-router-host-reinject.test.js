@@ -120,3 +120,23 @@ test('router 已就绪：首次 ensure() 正常注入 host（原行为不回退�
   assert.strictEqual(setHostCalls.length, 1);
   assert.strictEqual(setHostCalls[0], S.bodyEl);
 });
+
+test('C3：close() 关闭全局 BT 播放层（退出影视态即边看边删）', () => {
+  const { sandbox, S } = buildSandbox();
+  const setHostCalls = [];
+  let routerLeft = 0;
+  sandbox.StellaflixVideo.router = {
+    setHost(h) { setHostCalls.push(h); },
+    leave() { routerLeft += 1; },
+    go() {}, currentId() { return null; }, listIds() { return []; }
+  };
+  let closed = 0;
+  sandbox.StellaflixVideo.globalPlayer = { close() { closed += 1; } };
+  vm.createContext(sandbox);
+  vm.runInContext(read('public/video/online-nav.js'), sandbox, { filename: 'online-nav.js' });
+
+  S.overlay = mkNode('div'); // 已激活浏览层
+  S.close();
+  assert.strictEqual(routerLeft, 1, 'close 应经 router.leave 卸载分页');
+  assert.strictEqual(closed, 1, 'close 必须触发 globalPlayer.close（边看边删）');
+});

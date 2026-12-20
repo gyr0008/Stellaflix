@@ -226,15 +226,46 @@ test('D1 流式任务 eof → remove(btih,true) 且不弹「已播完」两钮�
   assert.strictEqual(ctx.body.querySelector('.huilian-done-panel'), null, '已自动删不得再问删/留');
 });
 
-test('D2 非正常结束（error）不删任务，仍给「删/留」面板维持既有口径', async () => {
+test('D2 非正常结束（error）不删任务，只给「关闭并删除」（无保留入口）', async () => {
   const ctx = load();
   ctx.sf.globalPlayer.startMagnet(MAG_A, { name: '片名A' });
   await flush();
   const ended = ctx.events.find((e) => e.ev === 'end-file');
   ended.cb({ reason: 'error' });
   await flush();
-  assert.deepStrictEqual(ctx.calls.remove, [], 'error 不得删任务');
-  assert.ok(ctx.body.querySelector('.huilian-done-panel'), 'error 仍走既有面板');
+  assert.deepStrictEqual(ctx.calls.remove, [], 'error 不得自动删任务');
+  const panel = ctx.body.querySelector('.huilian-done-panel');
+  assert.ok(panel, 'error 仍走结束面板');
+  assert.strictEqual(panel.querySelector('#huilian-done-keep'), null, '不得再有「保留文件」');
+  const del = panel.querySelector('#huilian-done-del');
+  assert.ok(del && del.textContent === '关闭并删除', '按钮文案应为「关闭并删除」');
+});
+
+test('D2b error 且有可选片源：面板给「换源重试 / 关闭并删除」', async () => {
+  const ctx = load();
+  const pool = [cand(HASH_A, '片名A'), cand('b'.repeat(40), '片名B')];
+  ctx.sf.globalPlayer.start({ candidate: pool[0], candidates: pool, view: { title: '片' } });
+  await flush();
+  const ended = ctx.events.find((e) => e.ev === 'end-file');
+  ended.cb({ reason: 'error' });
+  await flush();
+  const panel = ctx.body.querySelector('.huilian-done-panel');
+  assert.ok(panel, '应出现结束面板');
+  const retry = panel.querySelector('#huilian-done-retry');
+  assert.ok(retry && retry.textContent === '换源重试', '应给「换源重试」');
+  assert.ok(panel.querySelector('#huilian-done-del').textContent === '关闭并删除', '应给「关闭并删除」');
+});
+
+test('D3 eof 自动删除失败：固定码诊断 + 一次轻提示，不抛错', async () => {
+  const toasts = [];
+  const ctx = load({ toast: (m) => toasts.push(String(m)) });
+  ctx.sf.stream.remove = () => Promise.resolve({ ok: false, error: 'STREAM_CLEANUP_FAILED' });
+  ctx.sf.globalPlayer.startMagnet(MAG_A, { name: '片名A' });
+  await flush();
+  const ended = ctx.events.find((e) => e.ev === 'end-file');
+  ended.cb({ reason: 'eof' });
+  await flush(10);
+  assert.ok(toasts.some((t) => /任务删除失败/.test(t)), 'eof 删除失败必须给用户一次轻提示');
 });
 
 // ---------------------------------------------------------------- E 边界

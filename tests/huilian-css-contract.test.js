@@ -144,6 +144,6 @@ test('c) 属性谓词契约：CSS 依赖的 data-* 属性由渲染器真实写�
   assert.ok(t.doc.querySelector('.huilian-stage[data-playing="1"]'),
     '播放后 .huilian-stage 应带 data-playing="1"');
   // 控件条 id 面：CSS 以 #huilian-seek / #huilian-vol / #huilian-close-del 定位
-  ['#huilian-toggle', '#huilian-seek', '#huilian-vol', '#huilian-close-del', '#huilian-keep']
+  ['#huilian-toggle', '#huilian-seek', '#huilian-vol', '#huilian-close-del']
     .forEach((sel) => assert.ok(t.doc.querySelector(sel), '播控条缺少 ' + sel));
 });

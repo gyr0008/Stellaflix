@@ -78,7 +78,7 @@ test('已装配运行时：先停内核，再对索引+磁盘并集 remove(delet
   assert.deepStrictEqual(arr(r.removed).sort(), [A, B]);
 });
 
-test('容错：内核 stop 抛错 / 单个 remove 失败都不阻断其余清理', async () => {
+test('容错：内核 stop 抛错时如实上报 stopFailed（不静默声称成功），单个 remove 失败不阻断其余清理', async () => {
   const mod = loadIpc();
   const removed = [];
   const store = {
@@ -89,7 +89,9 @@ test('容错：内核 stop 抛错 / 单个 remove 失败都不阻断其余清理
   const kernel = { stop: async () => { throw new Error('already gone'); } };
   mod._setStreamRuntimeForTest({ store, kernel });
   const r = await mod.shutdownStreamRuntime();
-  assert.strictEqual(r.ok, true, '整体仍返回 ok');
+  assert.strictEqual(r.ok, false, '停内核失败不得返回 ok:true');
+  assert.strictEqual(r.stopFailed, true, '必须带 stopFailed 标记');
+  assert.ok(/already gone/.test(r.error || ''), '应带回固定错误信息');
   assert.deepStrictEqual(removed, [B], 'A 失败后 B 仍被清理');
 });
 
@@ -98,4 +100,8 @@ test('静态：main.js before-quit 调用 shutdownVideoStreamRuntime（退出即
   const block = MAIN_SRC.match(/app\.on\('before-quit'[\s\S]*?\n  \}\);/);
   assert.ok(block, '应能定位 before-quit 处理器');
   assert.match(block[0], /shutdownVideoStreamRuntime\(\)/, 'before-quit 必须调用退出清理');
+  // C3 评审 P2：stream 清理必须排在 mpvController.shutdown 之后（Windows 文件占用）
+  assert.match(block[0],
+    /await Promise\.resolve\(\)\.then\(\(\) => mpvController\.shutdown\(\)\)[\s\S]*?shutdownVideoStreamRuntime\(\)/,
+    'stream 任务删除必须晚于 mpv 关闭');
 });

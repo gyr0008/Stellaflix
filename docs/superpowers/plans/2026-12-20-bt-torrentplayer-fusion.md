@@ -77,6 +77,19 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 - 设置面板在本批做成**可复用弹层**（已存在 `SFV.streamKernelSettings.open()`，仅需新挂载点）。
 - 完成标准：vm 用例覆盖三触发点与删除时机、失败码归一；隔离 QA 不可得标「待真机」；全量回归无新增失败。
 
+#### C3 返修记录（评审后，2026-12-20；被修提交 `a1f57d1`）
+
+- **P1 语义反转闭环**：产品口径＝正常播完 / 用户关闭 / 换源一律删任务+本地数据，**不存在「保留」**。`huilian-player-bar.js` 删除「仅关闭」`#huilian-keep` 控件与结束面板「保留文件」按钮；error/quit 结束面板只留「换源重试 / 关闭并删除」。`torrent-playback.close()` 对所有关闭路径回收本轮全部已入队 btih（`remove(btih,true)`，幂等）。
+- **P2 记账改集合**：`addedBtihs`（btih→入队代次）取代单值 `activeBtih`；`start()/close()` 回收全部旧轮条目，换源重试回收本轮被取代条目；迟到的 `addMagnet` 响应（`seq !== startSeq`）单独补删。补测：retry 后旧 btih 被 remove、迟到 add 无残留。
+- **P2 首次选源接 delete**：`detail-source.playCandidate` 非 torznab 分支起始处补 `SFV.globalPlayer.close()`，与 `switchPlaybackSource` 对齐。
+- **P2 回落表第三份**：`tests/stream-kernel-b3-torrserver.test.js` 同时比对 `route.FALLBACK_ERRORS`、`huilian-queue.STREAM_FALLBACK_ERRORS`、`huilian-player-bar` 内联表，确保 C4 删 queue 后仍有效。
+- **P2 退出清理顺序**：`main.js` before-quit 将 stream 清理移到 `mpvController.shutdown()` 之后（Windows 文件占用）；`shutdownStreamRuntime` 以 `stopFailed/error` 如实区分停内核失败，不再静默 `ok:true`。
+- **P2 删除失败可见**：`removeActiveTask`/bar `deleteStreamTask` 的 catch 记固定码 `STREAM_CLEANUP_FAILED` + btih（不含 URL/凭据）；close/eof 路径每轮一次轻提示。
+- **P3 SPECIAL_PROTO 收口**：仅 `magnet:` 直连 `globalPlayer.startMagnet`；`ftp/thunder/ws` 维持「需配置对应下载通道/不支持」提示，不喂 qBt；补齐 `view/name` 传参（层标题不再回退「BT 播放」）。
+- **P3 currentBtih 复位与同身份**：eof 由 bar 自动删后控制器同步销账；`start()` 比对 infoHash/magnet 指纹，同一任务不删不重下。
+- **P3 注释漂移**：`torrent-playback.js` 头部去掉 `SFV.huilianQueue` 依赖描述；bar 「红线：不调 download.delete」等注释改写。`huilian-page.js:573` handoff 说明属禁改文件，未动，随 C4 删页自然消失。
+- **登记（不改代码）**：① C4 前置——`global-player.js` 由动态注入改为静态注册进 `index.html` SFV_SCRIPTS（插在 `torrent-playback.js` 后）+ `npm run bundle`，并补「脚本未就绪时调用方按未加载降级、可恢复」说明；② 退出即删会一并清掉历史残留（含 C1 前「保留文件」残留），属预期语义退役；③ `updaterInstallPending` 早退分支未接入退出清理；④ `restoreCollectionsPage` 只关层不触发删除（与「离开详情页不删」一致）；⑤ eof 后播放层未自动收起（画面静止需手动关），C4/C6 评估。
+
 ### C4 删除「汇联」页与队列壳（七期 C2）
 
 - 删 `huilian-page.js`/`huilian-queue.js` 及汇联专属样式/脚本注册；`huilian-player-bar.js` 若在 C3 抽取为全局浮层则删除原文件（或更名 global 版）。

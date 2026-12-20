@@ -150,8 +150,9 @@ test('1) 点可播文件行 → createOverlay 收到 {url:content_path,title} + 
     { url: 'D:/dl/a.mkv', title: 'a.mkv', x: 20, y: 240, width: 640, height: 360 });
   const bar = t.doc.querySelector('.huilian-bar');
   assert.ok(bar, 'overlay 成功后应渲染 .huilian-bar 控件条');
-  ['#huilian-toggle', '#huilian-seek', '#huilian-vol', '#huilian-close-del', '#huilian-keep']
+  ['#huilian-toggle', '#huilian-seek', '#huilian-vol', '#huilian-close-del']
     .forEach((sel) => assert.ok(bar.querySelector(sel), '控件条缺少 ' + sel));
+  assert.strictEqual(bar.querySelector('#huilian-keep'), null, '「仅关闭」控件已随边看边删退役');
   assert.strictEqual(bar.parentNode, t.stage.parentNode, '控件条应与视频容器同层（原生 overlay 置顶，HTML 控件不可叠在其上）');
 });
 
@@ -301,14 +302,14 @@ test('8) setBounds：{ok:true,data:false} 静默；{ok:false,error} 上浮提示
   assert.ok(errorText(b).indexOf('rect 必须为有限数') >= 0, 'IPC 失败必须上浮 .huilian-error');
 });
 
-test('9) #huilian-keep（仅关闭）→ destroyOverlay 且保留任务', async () => {
+test('9) 「仅关闭/保留」语义退役：控件条无 #huilian-keep；close-del 仍走安全序删除', async () => {
   const t = setup();
   await playFile(t);
-  fire(t.doc.querySelector('#huilian-keep'), 'click');
+  assert.strictEqual(t.doc.querySelector('#huilian-keep'), null, '不得再有「仅关闭」控件');
+  fire(t.doc.querySelector('#huilian-close-del'), 'click');
   await flush();
-  assert.deepStrictEqual(t.calls.destroyOverlay, ['mpv-1']);
-  assert.strictEqual(t.calls.delete.length, 0, '仅关闭不得删任务');
-  assert.strictEqual(t.calls.stopAndClean.length, 0);
+  assert.deepStrictEqual(t.calls.stopAndClean, ['mpv-1'], '关闭即删：先停播放');
+  assert.deepStrictEqual(t.calls.delete, [['HASH1', true]], '关闭即删：download.delete(hash,true)');
   assert.strictEqual(t.doc.querySelector('.huilian-bar'), null);
 });
 
@@ -420,13 +421,19 @@ test('16) 事件值优先：事件到达后的保持窗内轮询不得回拉扯�
 
 test('17) I3：旧条 onClose 不孤儿化当前条 —— unmount 仍销毁当前 overlay', async () => {
   const t = setup();
+  // 「仅关闭」入口已随边看边删退役；直接捕获条 A 的 onClose 回调复现「旧条迟到关闭」。
+  const origCreate = t.sandbox.StellaflixVideo.huilianPlayerBar.create;
+  const onCloses = [];
+  t.sandbox.StellaflixVideo.huilianPlayerBar.create = function (opts) {
+    onCloses.push(opts.onClose);
+    return origCreate(opts);
+  };
   await playFile(t, 0);                       // 条 A（mpv-1）
-  const barA = t.doc.querySelector('.huilian-bar');
-  const keepA = barA.querySelector('#huilian-keep');
+  assert.ok(t.doc.querySelector('.huilian-bar'), '前置：条 A 应已渲染');
   await playFile(t, 1);                       // 换文件：先销毁 A，当前条 = B（mpv-2）
   assert.deepStrictEqual(t.calls.destroyOverlay, ['mpv-1'], '前置：切换应先销毁 A 的 overlay');
-  // 触发旧条 A 的 onClose（点 A 的「仅关闭」→ keepOnly：A 已销毁 destroy 幂等 no-op + onClose）
-  fire(keepA, 'click');
+  assert.strictEqual(typeof onCloses[0], 'function', '应捕获条 A 的 onClose');
+  onCloses[0]();                              // 旧条 A 的 onClose 迟到触发
   await flush();
   assert.strictEqual(t.calls.destroyOverlay.length, 1, '旧条 onClose 不得改动当前条 B 的 overlay');
   t.page.unmount();
@@ -503,8 +510,9 @@ test('23) I6：全程不派发任何 onEvent，仅凭轮询值（time-pos=durati
   assert.ok(panel, '修复后：轮询推得 time-pos≥duration 必须弹出 .huilian-done-panel（真机无 end-file 事件）');
   assert.ok(t.calls.getProperty.some((c) => c[1] === 'time-pos') &&
     t.calls.getProperty.some((c) => c[1] === 'duration'), '前置：判定来源应为轮询值');
-  assert.ok(panel.querySelector('#huilian-done-del') && panel.querySelector('#huilian-done-keep'),
-    '面板应含「删任务+删文件/保留任务」，删除安全序仍由 deleteTaskAndFiles 承担');
+  assert.ok(panel.querySelector('#huilian-done-del'), '面板应给「关闭并删除」');
+  assert.strictEqual(panel.querySelector('#huilian-done-keep'), null,
+    '「保留文件」入口必须移除（边看边删无保留语义）');
   // 播完删任务红线不变：点删 → stopAndClean→delete(hash,true)
   fire(panel.querySelector('#huilian-done-del'), 'click');
   await flush();

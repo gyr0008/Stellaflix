@@ -397,17 +397,27 @@ test('B3-route：FALLBACK_ERRORS 纳入 TorrServer 不可用族，排除输入�
   assert.strictEqual(route.isFallbackError('STREAM_CLEANUP_FAILED'), false);
 });
 
-test('B3-route：渲染层回落表与 route.FALLBACK_ERRORS 逐项相等', () => {
+test('B3-route：渲染层回落表（player-bar 内联 + huilian-queue）与 route.FALLBACK_ERRORS 逐项相等', () => {
   const fs2 = require('node:fs');
   const vm2 = require('node:vm');
-  const sandbox = { window: {}, URL: require('node:url').URL };
-  sandbox.global = sandbox;
-  vm2.createContext(sandbox);
-  vm2.runInContext(fs2.readFileSync(path.join(ROOT, 'public', 'video', 'huilian-queue.js'), 'utf8'),
-    sandbox, { filename: 'huilian-queue.js' });
-  const q = sandbox.window.StellaflixVideo.huilianQueue;
+  function loadTable(file) {
+    const sandbox = { window: {}, URL: require('node:url').URL, console };
+    sandbox.global = sandbox;
+    vm2.createContext(sandbox);
+    vm2.runInContext(fs2.readFileSync(path.join(ROOT, 'public', 'video', file), 'utf8'),
+      sandbox, { filename: file });
+    return sandbox.window.StellaflixVideo;
+  }
+  // C4 将删 huilian-queue.js；player-bar 内联表是幸存口径，必须同时校验两处与主进程一致。
+  const q = loadTable('huilian-queue.js').huilianQueue;
+  loadTable('huilian-player-bar.js'); // 可加载性（C4 后唯一幸存载体）
+  const barSrc = fs2.readFileSync(path.join(ROOT, 'public', 'video', 'huilian-player-bar.js'), 'utf8');
+  const barTable = (barSrc.match(/var STREAM_FALLBACK_ERRORS = \[([\s\S]*?)\];/) || [])[1] || '';
+  const barList = barTable.split(',').map((s) => (s.trim().match(/'([^']+)'/) || [])[1]).filter(Boolean);
   assert.deepStrictEqual(norm(q.STREAM_FALLBACK_ERRORS), norm(route.FALLBACK_ERRORS),
-    '两处回落表必须逐项相等，避免主进程/渲染层判定漂移');
+    'huilian-queue 回落表必须与主进程逐项相等');
+  assert.deepStrictEqual(norm(barList), norm(route.FALLBACK_ERRORS),
+    'player-bar 内联回落表必须与主进程逐项相等（C4 删 queue 后仍有效）');
   assert.strictEqual(q.isStreamFallbackError('TORRSERVER_SIZE_MISMATCH'), true);
   assert.strictEqual(q.isStreamFallbackError('TORRSERVER_UNREADABLE'), true);
   assert.strictEqual(q.isStreamFallbackError('STREAM_CLEANUP_FAILED'), false);

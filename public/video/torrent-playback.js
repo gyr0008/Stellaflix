@@ -17,7 +17,9 @@
  * 一律走 textContent，禁止 innerHTML。错误码只展示固定英文串归一后的中文文案。
  *
  * 依赖：window.stellaflixVideo.{stream,download}（desktop/preload-video.js 白名单）、
- *       SFV.huilianQueue（回落错误判定）、SFV.huilianPlayerBar（播控条）。
+ *       SFV.huilianPlayerBar（播控条）；回落错误判定已内联在 huilian-player-bar
+ *       （与 desktop/stream-kernel/route.js 的 FALLBACK_ERRORS 同口径，不再依赖
+ *       huilianQueue——该模块随「汇联」页在 C4 删除）。
  * 单文件 ≤ 500 行；vm 沙盒可加载（无 document 时仅跑状态机，UI 方法安全空转）。
  */
 (function (global) {
@@ -35,10 +37,14 @@
   var tried = {};        // 本轮已尝试候选 id（换源重试跳过）
   var exitNotified = false;
   var currentOpts = null; // 当前轮 onExit 等回调（close 时通知一次）
-  // C3 边看边删：本轮已加入内核的种子标识。addMagnet 成功即记录（即便后续取流失败，
-  // 关闭/起新代次也会清掉），起播/关闭/换源只对这一个 btih 做 remove(deleteFiles=true)，
-  // 绝不批量删；qBt 完整下载任务不在此列。
-  var activeBtih = '';
+  // C3 边看边删：所有「已入队且可能残留」的种子标识集合（btih → 入队代次 seq）。
+  // addMagnet 成功即记账（即便后续取流失败）；start/close 回收全部旧轮条目，
+  // 换源重试回收本轮已被取代的条目，迟到的 add 响应单独补删；逐个
+  // remove(deleteFiles=true)，绝不批量误删；qBt 完整下载任务不在此列。
+  var addedBtihs = Object.create(null);
+  var activeBtih = '';   // 最近一次入队的 btih（currentBtih()/同身份判断用）
+  var activeFinger = ''; // 最近一次入队候选的身份指纹
+  var cleanupFailNotified = false; // 每轮最多一次删除失败轻提示
 
   function doc() { return global.document || null; }
   function bridge() { return global.stellaflixVideo || null; }
@@ -65,6 +71,17 @@
   function candidateId(c) {
     if (!c) return '';
     if (c.infoHash) return String(c.infoHash).toLowerCase();
+    return 't:' + String(c.title || '') + ':' + (c.sizeBytes || 0);
+  }
+
+  /**
+   * 候选身份指纹：优先 infoHash，其次 magnet（同一磁链的不同写法归一为小写）。
+   * 用于 start() 的「同身份不删后重下」判断。
+   */
+  function candidateFinger(c) {
+    if (!c) return '';
+    if (c.infoHash) return 'h:' + String(c.infoHash).toLowerCase();
+    if (c.magnet) return 'm:' + String(c.magnet).toLowerCase();
     return 't:' + String(c.title || '') + ':' + (c.sizeBytes || 0);
   }
 
@@ -303,6 +320,11 @@
       stream_task_id: startSpec.taskId,
       stream_url: startSpec.url
     };
+    // 换源重试复用同一播放层：先销旧 bar（销毁其 overlay），避免双条/双画面。
+    if (barApi && typeof barApi.destroy === 'function') {
+      try { barApi.destroy(); } catch (e) {}
+      barApi = null;
+    }
     barApi = SFV.huilianPlayerBar.create({
       bridge: bridge(),
       container: layer.stage,
@@ -310,12 +332,26 @@
       hash: startSpec.btih,
       onClose: function () { api.close(); },
       // 自然播完（eof）后状态行不再需要刷新：停轮询，避免无谓 IPC 往返。
-      onEnded: function () { if (seq === startSeq) stopPolling(); },
+      onEnded: function (info) {
+        if (seq !== startSeq) return;
+        stopPolling();
+        // C3：eof 由 bar 自动删任务+文件，控制器同步销账（error/quit 等关闭路径
+        // 经 deleteTaskAndFiles/onClose → close() 统一回收，见 close）。
+        if (String((info && info.reason) || '') === 'eof') forgetBtih(startSpec.btih);
+      },
       onError: function (msg) {
         if (seq !== startSeq) return;
         // 非致命：播放中控件失败只更新状态行，不打断画面（与汇联页错误条同口径）
         setStatus('提示：' + String(msg || '播放控制失败'));
       },
+      // C3：边看边删下删除失败必须可见——bar 只回调一次，由本层统一轻提示。
+      onCleanupFailed: function () { notifyCleanupFailure(); },
+      // 「换源重试」：仅当本轮还有未尝试候选时展示（bar 侧按此决定按钮有无）。
+      hasRetry: function () {
+        var o = currentOpts || {};
+        return !!pickNextCandidate((o.candidates) || [], tried, o.candidate);
+      },
+      onRetry: function () { retryFromBar(seq); },
       onFallbackQbt: function () { fallbackToQbt(c, o, seq); },
       isStale: function () { return seq !== startSeq; }
     });
@@ -370,11 +406,23 @@
     if (!next) toast(text || describeError(code));
   }
 
+  /** 面板「换源重试」：取本轮下一条未尝试候选，仍用当前代次（旧在途回调继续有效）。 */
+  function retryFromBar(seq) {
+    if (seq !== startSeq) return;
+    var o = currentOpts || {};
+    var next = pickNextCandidate((o.candidates) || [], tried, o.candidate);
+    if (!next) { toast('没有可重试的其它片源'); api.close(); return; }
+    runCandidate(next, o, seq);
+  }
+
   /** 单个候选的执行链：route → addMagnet → getUrl(fromlast) → 起播。 */
   function runCandidate(c, o, seq) {
     if (!c || !c.magnet) { fail('BT_ADD_FAILED', '该候选缺少可播种链接', c, o, seq); return; }
     var id = candidateId(c);
+    // 本轮已有失败候选 → 这是换源重试：旧任务已被取代，先删（换源即删）。
+    var isRetry = Object.keys(tried).length > 0;
     if (id) tried[id] = true;
+    if (isRetry) reclaimBtihs(function (k, s) { return s === seq; });
     // 换源重试/重新起播时先收旧失败面板，避免「上一种子的失败原因」残留在新播放画面上。
     clearPanel();
     var b = bridge();
@@ -394,7 +442,12 @@
       }
       setStatus('正在加入 TorrServer…');
       Promise.resolve(b.stream.addMagnet(String(c.magnet), {})).then(function (ar) {
-        if (seq !== startSeq) return;
+        if (seq !== startSeq) {
+          // 迟到响应：任务属于已作废代次（连点/关闭后），内核侧可能已入队，补删防残留。
+          var lateBtih = ar && ar.ok && ar.data && ar.data.btih ? String(ar.data.btih) : '';
+          if (lateBtih) removeActiveTask(lateBtih);
+          return;
+        }
         if (!ar || !ar.ok) {
           fail((ar && ar.error) || 'BT_ADD_FAILED', describeError((ar && ar.error) || 'BT_ADD_FAILED'), c, o, seq);
           return;
@@ -402,8 +455,8 @@
         var d = ar.data || {};
         var btih = d.btih || c.infoHash;
         if (!btih) { fail('BT_ADD_NO_HASH', describeError('BT_ADD_NO_HASH'), c, o, seq); return; }
-        // C3：拿到种子标识即记账，后续关闭/换源可精确清理（即便取流失败也不残留）。
-        activeBtih = String(btih);
+        // C3：拿到种子标识即记账（含代次），后续关闭/换源/迟到响应可精确清理。
+        rememberBtih(btih, seq, candidateFinger(c));
         var idx = Number.isInteger(d.fileIndex) && d.fileIndex >= 0 ? d.fileIndex : 0;
         // 续播口径：命中既有任务（cached）时带 fromlast，由引擎从上次读取位置继续。
         var fromlast = d.cached === true;
@@ -435,18 +488,75 @@
    * 对外 API
    * ================================================================== */
 
+  /* ==================================================================
+   * 记账与回收（C3：集合口径，杜绝单值 activeBtih 的同轮泄漏）
+   * ================================================================== */
+
+  function rememberBtih(btih, seq, finger) {
+    var k = String(btih || '');
+    if (!k) return;
+    addedBtihs[k] = seq;
+    activeBtih = k;
+    activeFinger = finger || '';
+  }
+
+  function forgetBtih(btih) {
+    var k = String(btih || '');
+    if (!k) return;
+    delete addedBtihs[k];
+    if (activeBtih === k) { activeBtih = ''; activeFinger = ''; }
+  }
+
+  /** 回收满足 predicate(btih, 入队代次) 的已入队条目，逐个删任务+文件（幂等）。 */
+  function reclaimBtihs(predicate) {
+    var keys = Object.keys(addedBtihs);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (!Object.prototype.hasOwnProperty.call(addedBtihs, k)) continue;
+      if (!predicate(k, addedBtihs[k])) continue;
+      delete addedBtihs[k];
+      if (activeBtih === k) { activeBtih = ''; activeFinger = ''; }
+      removeActiveTask(k);
+    }
+  }
+
+  /** 删除失败诊断：只记固定错误码 + btih，绝不带 URL/凭据。 */
+  function logCleanupFailure(btih, stage) {
+    try {
+      if (global.console && typeof global.console.warn === 'function') {
+        global.console.warn('[torrent-playback] STREAM_CLEANUP_FAILED stage=' + (stage || 'remove') + ' btih=' + btih);
+      }
+    } catch (e) {}
+  }
+
+  /** 每轮一次轻提示（状态行优先，无层时 toast），不打断画面。 */
+  function notifyCleanupFailure() {
+    if (cleanupFailNotified) return;
+    cleanupFailNotified = true;
+    setStatus('提示：任务删除失败，请稍后重试');
+    toast('任务删除失败，请稍后重试');
+  }
+
   /**
-   * C3 边看边删：删除本轮 btih 对应的任务与本地文件（deleteFiles=true）。
+   * C3 边看边删：删除指定 btih 对应的任务与本地文件（deleteFiles=true）。
    * 只打 TorrServer stream.delete（client.remove + 清索引/在用锁），对缺失任务幂等；
-   * qBt 下载通道（download.*）不受影响。失败静默（复用固定码由调用方提示，退出路径不弹窗）。
+   * qBt 下载通道（download.*）不受影响。失败留固定码日志并给用户一次轻提示。
    */
   function removeActiveTask(btih) {
     var b = bridge();
-    if (!btih || !b || !b.stream || typeof b.stream.remove !== 'function') return;
-    Promise.resolve(b.stream.remove(btih, true)).catch(function () {});
+    var k = String(btih || '');
+    if (!k || !b || !b.stream || typeof b.stream.remove !== 'function') return;
+    Promise.resolve(b.stream.remove(k, true)).then(function (res) {
+      if (res && res.ok) return;
+      logCleanupFailure(k);
+      notifyCleanupFailure();
+    }).catch(function () {
+      logCleanupFailure(k);
+      notifyCleanupFailure();
+    });
   }
 
-  /** 清场（不动作废代次）：拆播放层/停轮询/销 bar，保留 startSeq 语义给调用方决定。 */
+  /** 清场（不动作废代次）：拆播放层/停轮询/销 bar；记账由 reclaimBtihs 统一处理。 */
   function reset() {
     stopPolling();
     if (barApi && typeof barApi.destroy === 'function') {
@@ -456,6 +566,7 @@
     removeLayer();
     tried = {};
     activeBtih = '';
+    activeFinger = '';
   }
 
   var api = {
@@ -471,23 +582,26 @@
     start: function (opts) {
       var o = opts || {};
       if (!o.candidate) { toast('缺少种子候选'); return false; }
-      var prevBtih = activeBtih;         // C3：记录上一轮 btih，起新代次前清理
-      reset();                           // 幂等清理旧层（并清 activeBtih）
-      if (prevBtih) removeActiveTask(prevBtih); // 换源即删：绝不让旧任务残留
-      var seq = ++startSeq;              // 新代次：旧在途回调整段丢弃
+      // C3 同身份守卫：当前仍在播放的同一 infoHash/magnet 不删不重下（重复选回当前源）。
+      if (activeBtih && activeFinger === candidateFinger(o.candidate) && layer) {
+        return true;
+      }
+      startSeq += 1;                     // 新代次：旧在途回调整段丢弃
+      cleanupFailNotified = false;
+      reset();                           // 幂等拆旧层/销 bar（记账下一步统一回收）
+      reclaimBtihs(function () { return true; }); // 换源/重开即删：回收全部旧任务
       tried = {};
       exitNotified = false;
       currentOpts = o;
       buildLayer(o);                     // 无 DOM 时返回 null，状态机继续跑（UI 空转）
-      runCandidate(o.candidate, o, seq);
+      runCandidate(o.candidate, o, startSeq);
       return true;
     },
     close: function () {
-      var btih = activeBtih;             // C3：关闭即删——先记账再清场
       startSeq += 1;                     // 作废旧在途回调
-      reset();
+      reset();                           // 先销毁 overlay/画面，再删文件（Windows 占用）
       notifyExit(currentOpts);
-      if (btih) removeActiveTask(btih);  // 边看边删：删任务+文件（幂等，重复调安全）
+      reclaimBtihs(function () { return true; }); // 关闭即删：回收本轮全部已入队任务
     },
     currentBtih: function () { return activeBtih; },
     isOpen: function () { return !!layer; },
@@ -498,10 +612,12 @@
       describeError: describeError,
       describeRouteReason: describeRouteReason,
       pickNextCandidate: pickNextCandidate,
+      candidateFinger: candidateFinger,
       _getLayer: function () { return layer; },
       _getTried: function () { return tried; },
       _getBar: function () { return barApi; },
-      _getActiveBtih: function () { return activeBtih; }
+      _getActiveBtih: function () { return activeBtih; },
+      _getAddedBtihs: function () { return Object.keys(addedBtihs); }
     }
   };
 

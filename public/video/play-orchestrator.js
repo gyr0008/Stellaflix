@@ -37,9 +37,11 @@
   }
 
   // T4/drpy 规则对「非普通 http」的集返回特殊协议（parse:0），与 drpyS
-  // libs_drpy/drpyCustom.js:44 SPECIAL_URL 同集合；这类地址浏览器/mpv 都放不了，
-  // 只能转交 BT 队列（汇联页下载后播）。
-  var SPECIAL_PROTO = /^(ftp|magnet|thunder|ws):/i;
+  // libs_drpy/drpyCustom.js:44 SPECIAL_URL 同集合。其中仅 magnet 可走 BT 流式内核
+  // （八期 C3 直连全局播放层）；ftp/thunder/ws 无对应通道，维持「不支持」提示，
+  // 既不喂 qBt 也不喂播放器。
+  var MAGNET_PROTO = /^magnet:/i;
+  var SPECIAL_PROTO = /^(ftp|thunder|ws):/i;
 
   // Batch 8：scheme 门闸上移到 doPlay 入口。纯判定放在 source-adapter-core
   // （isSupportedPlayUrl），此处仅在 core 缺席时用同等正则兜底（单测/旧加载顺序）。
@@ -151,20 +153,28 @@
 
     // 直链播放：经 source-adapter 跨域直链走 /api/proxy；进度键锚定 站点:vod:集数
     var doPlay = function (playUrl) {
-      // 特殊协议（磁力/FTP）：不进播放器，直连全局 BT 播放层起播（八期 C3）。
+      // 特殊协议：仅 magnet 直连全局 BT 播放层起播（八期 C3）。
       // 旧实现经 SFV.huilianPage.handoff 入队去「汇联」页看进度；删页后该依赖已移除，
       // 改为合成最小候选并直连 SFV.globalPlayer.startMagnet（等价用户已选中该链接）。
-      if (SPECIAL_PROTO.test(playUrl)) {
+      if (MAGNET_PROTO.test(playUrl)) {
         var gp = SFV.globalPlayer;
         var started = !!(gp && typeof gp.startMagnet === 'function' &&
-          gp.startMagnet(playUrl, { name: title }));
+          gp.startMagnet(playUrl, { name: title, view: view }));
         if (started) {
           dep('toast')('正在通过 BT 流式播放…');
         } else {
-          dep('toast')('该集为磁力/FTP 地址，需桌面版并配置好 BT 下载后才能播放');
+          dep('toast')('该集为磁力地址，需桌面版并配置好 BT 下载后才能播放');
           if (SFV.detailSource && typeof SFV.detailSource.failPlaybackSwitch === 'function') {
-            try { SFV.detailSource.failPlaybackSwitch('磁力/FTP 地址需经 BT 流式播放'); } catch (e) {}
+            try { SFV.detailSource.failPlaybackSwitch('磁力地址需经 BT 流式播放'); } catch (e) {}
           }
+        }
+        return;
+      }
+      // ftp/thunder/ws：无 BT 流式通道，维持不支持提示（绝不喂 qBt/播放器）。
+      if (SPECIAL_PROTO.test(playUrl)) {
+        dep('toast')('该集为 FTP/迅雷/WS 地址，需配置对应下载通道，当前不支持直接播放');
+        if (SFV.detailSource && typeof SFV.detailSource.failPlaybackSwitch === 'function') {
+          try { SFV.detailSource.failPlaybackSwitch('FTP/迅雷/WS 地址暂不支持流式播放', true); } catch (e) {}
         }
         return;
       }

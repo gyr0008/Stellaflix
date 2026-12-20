@@ -108,16 +108,27 @@ test('编排器：磁力集不进播放器，直连全局播放层起播（不�
   P.play(VIEW, { index: 0, name: '第1集', url: MAGNET }, { episodes: [] });
   assert.deepEqual(started.map((x) => x[0]), [MAGNET], '应把磁力直交全局播放层');
   assert.equal(opened.length, 0, '绝不得把磁力喂给播放器');
+  // C3 评审：必须带 name/view，层标题不再回退「BT 播放」
+  assert.equal(started[0][1].name, '片子 · 第1集', '层标题应取剧集标题');
+  assert.strictEqual(started[0][1].view, VIEW, '必须透传 view（层标题来源）');
   assert.match(toasts.join('|'), /BT 流式播放/);
   assert.equal(switched.length, 0, '已受理起播，不应回滚切换态');
 });
 
-test('编排器：全局播放层不可用时给出可懂的降级提示并落失败态', () => {
+test('编排器：ftp/thunder/ws 维持「不支持」提示并落失败态（不喂 qBt/播放器）', () => {
   const { P, toasts, opened, switched } = loadOrchestrator({});
   P.play(VIEW, { index: 0, name: '第1集', url: 'ftp://host/电影.mp4' }, { episodes: [] });
   assert.equal(opened.length, 0);
-  assert.match(toasts.join('|'), /需桌面版并配置好 BT/);
+  assert.match(toasts.join('|'), /FTP\/迅雷\/WS|不支持/);
   assert.equal(switched.length, 1, '未受理必须落失败态（既有错误码口径）');
+});
+
+test('编排器：磁力链在全局播放层不可用时给出可懂的降级提示并落失败态', () => {
+  const { P, toasts, opened, switched } = loadOrchestrator({});
+  P.play(VIEW, { index: 0, name: '第1集', url: MAGNET }, { episodes: [] });
+  assert.equal(opened.length, 0);
+  assert.match(toasts.join('|'), /需桌面版并配置好 BT/);
+  assert.equal(switched.length, 1, '未受理必须落失败态');
 });
 
 test('编排器：普通 http 直链不受影响', () => {

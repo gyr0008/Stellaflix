@@ -935,6 +935,11 @@
       ctrl.start({ candidate: c, candidates: pool.length ? pool : [c], view: view });
       return;
     }
+    // C3 边看边删：首次选非 BT 源前同样关闭全局 BT 播放层（与 switchPlaybackSource 对齐）。
+    // 仅显式切源/关闭触发删除；离开详情页不删（全局层跨页存活）。
+    if (SFV.globalPlayer && typeof SFV.globalPlayer.close === 'function') {
+      try { SFV.globalPlayer.close(); } catch (e) {}
+    }
     // Batch 8：首次选源不再提前写 currentKey（原实现解析前即写高亮，失败无法回滚）。
     // 会话建立时 currentKey 置空；解析成功起播前才武装，由 confirmPlaybackSwitch 提交。
     var key = candKeyOf(c);

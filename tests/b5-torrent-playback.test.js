@@ -275,6 +275,90 @@ test('F3 流式任务 eof → remove(btih,true) 且不弹「已播完」两钮�
     '已自动删就不得再问「删/留」（自相矛盾）');
 });
 
+// ---------------------------------------------------------------- F4+ C3 评审补线
+
+test('F4 迟到的 addMagnet 响应（旧代次）→ 补删，无残留', async () => {
+  let resolveAddA = null;
+  const addedMags = [];
+  const ctx = load({
+    addMagnet: (m) => {
+      addedMags.push(m);
+      return (m === MAG_A
+        ? new Promise((r) => { resolveAddA = r; })
+        : Promise.resolve({ ok: true, data: { btih: HASH_B, taskId: 't2', name: '片名B', fileIndex: 0 } }));
+    },
+  });
+  const api = ctx.sf.torrentPlayback;
+  api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A'), cand(HASH_B, '片名B')] });
+  await flush();
+  assert.deepStrictEqual(addedMags, [MAG_A], '前置：A 的 add 已发出但仍在途');
+  assert.deepStrictEqual(ctx.sf.torrentPlayback._test._getAddedBtihs(), [], 'A 尚未入账');
+  api.start({ candidate: cand(HASH_B, '片名B'), candidates: [cand(HASH_A, '片名A'), cand(HASH_B, '片名B')] });
+  await flush();
+  assert.deepStrictEqual(addedMags, [MAG_A, MAG_B], 'B 应已入队');
+  resolveAddA({ ok: true, data: { btih: HASH_A, taskId: 't1', name: '片名A', fileIndex: 0 } }); // A 迟到
+  await flush();
+  assert.ok(ctx.calls.remove.some((r) => r[0] === HASH_A && r[1] === true),
+    '迟到的 add 响应必须补删（seq !== startSeq）');
+});
+
+test('F5 换源重试即删旧任务：retry 后旧 btih 被 remove(deleteFiles=true)', async () => {
+  const ctx = load({
+    addMagnet: (m) => Promise.resolve({
+      ok: true,
+      data: { btih: m === MAG_A ? HASH_A : HASH_B, taskId: 't', name: m === MAG_A ? 'A' : 'B', fileIndex: 0 },
+    }),
+    getUrl: (btih) => (btih === HASH_A
+      ? Promise.resolve({ ok: false, error: 'BT_URL_FAILED' })
+      : Promise.resolve({ ok: true, data: { url: 'http://127.0.0.1:1/stream', taskId: 't2' } })),
+  });
+  const api = ctx.sf.torrentPlayback;
+  api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A'), cand(HASH_B, '片名B')] });
+  await flush();
+  assert.ok(ctx.sf.torrentPlayback._test._getAddedBtihs().indexOf(HASH_A) >= 0, 'A 应已入账');
+  const retry = findBtn(ctx, '换源重试');
+  assert.ok(retry, 'A 失败后应给「换源重试」');
+  fire(retry, 'click');
+  await flush();
+  assert.ok(ctx.calls.remove.some((r) => r[0] === HASH_A && r[1] === true),
+    '换源重试必须删掉被取代的旧任务');
+  assert.strictEqual(ctx.sf.torrentPlayback.currentBtih(), HASH_B, '当前任务应为 B');
+});
+
+test('F6 同身份重复起播：不删不重下（同 infoHash/magnet）', async () => {
+  const ctx = load();
+  const api = ctx.sf.torrentPlayback;
+  api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  assert.deepStrictEqual(ctx.calls.remove, [], '首轮不得删任务');
+  const accepted = api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  assert.strictEqual(accepted, true);
+  assert.strictEqual(ctx.calls.add.length, 1, '同一任务不得重复入队');
+  assert.deepStrictEqual(ctx.calls.remove, [], '同身份不得先删后重下');
+  assert.strictEqual(ctx.sf.torrentPlayback.currentBtih(), HASH_A);
+});
+
+test('F7 删除失败可见：固定码轻提示一次，不抛错', async () => {
+  const toasts = [];
+  const ctx = load();
+  ctx.sf.stream.remove = (btih, del) => {
+    ctx.calls.remove.push([btih, del]);
+    return Promise.resolve({ ok: false, error: 'STREAM_CLEANUP_FAILED' });
+  };
+  ctx.sf.detail.toast = (m) => toasts.push(String(m));
+  const api = ctx.sf.torrentPlayback;
+  api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  api.close();
+  await flush();
+  assert.ok(toasts.some((t) => /任务删除失败/.test(t)), '删除失败必须给用户一次轻提示');
+  assert.deepStrictEqual(norm(ctx.calls.remove), [[HASH_A, true]], '仍按 deleteFiles=true 尝试');
+  api.close(); // 幂等：不得二次发起
+  await flush();
+  assert.strictEqual(ctx.calls.remove.length, 1, '无运行时重复 close 不得二次删除');
+});
+
 // ---------------------------------------------------------------- G 纯函数
 
 test('G 纯函数（沙盒内直读）：pickNextCandidate/statusText/describeError', () => {

@@ -127,3 +127,13 @@ C1（质量分级/排序增强）不依赖删页，可立即开工；C3（全局
 **需在主计划同步的两处口径**（本轮已改）：
 - 计划 §3-C2 前置「`getUrl(...,{preload})` 仅在 cached 时透传」与事实不符 → 已改为「getUrl 无 preload 参数；preload/prefetch 通道在 kernel client 层已具备」。
 - 计划 §2「fanout 慢源超时不阻塞整体返回」无批次承接 → 已标注「C1 评估，默认不做，登记遗留」。
+
+## 12. C3 评审返修登记（2026-12-20，被修提交 `a1f57d1`）
+
+- **语义拍板落地**：主人 §0.3「边看边删：正常播完 / 用户关闭 / 换源即删任务+本地数据」，**不存在「保留」语义**。bar 的「仅关闭」控件与结束面板「保留文件」按钮已删；error/quit 面板只留「换源重试 / 关闭并删除」。
+- **C4 前置（尚未做，属 C4 批次）**：`public/video/global-player.js` 目前由 `torrent-playback.js` 尾部 `ensureGlobalPlayerScript()` 动态注入；C4 需改为静态注册进 `index.html` SFV_SCRIPTS（插在 `torrent-playback.js` 后）并 `npm run bundle`。脚本未就绪时各调用方按「未加载」降级（不抛错、可恢复），该说明随 C4 一并落文档。
+- **退出即删的预期副作用**：会一并清掉历史残留任务/文件（含 C1 前「保留文件」语义下留下的残留），属**预期语义退役**，不作数据恢复处理。
+- **未接入退出清理的早退分支**：`main.js` before-quit 的 `updaterInstallPending` 早退分支只停 mpv/qBt，未调 `shutdownStreamRuntime`；因更新器路径要求尽快退出，暂不接入，登记备查。
+- **`restoreCollectionsPage`**：只关浏览层、不触发 `globalPlayer.close()`（与「离开详情页不删」一致），登记备查；若后续产品口径改为「回首页即删」，需同步补。
+- **体验遗留**：eof 自动删后播放层（bar/overlay）未自动收起，画面静止需手动关闭；C4/C6 评估是否补自动收起。
+- **测试口径变更**：`huilian-player-bar.test.js`、`huilian-css-contract.test.js`、`video-reform-c1.test.js`、`stream-kernel-b3-torrserver.test.js`、`c3-exit-cleanup.test.js` 中「保留任务/保留文件」命名与断言同步反转为「任何关闭即删」；新增迟到 add、retry 回收、同身份、删除失败、首次选源 close、online-nav close 用例。
