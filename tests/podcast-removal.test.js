@@ -8,7 +8,7 @@
  * lx-reroute-batch1 的「源码切片 + 断言某端点/某符号不再出现」范式）：
  *
  *  ① /api/podcast/{search,hot,detail,programs,my,my/items,dj-beatmap} 进程内起服
- *    （PORT=3992，禁用 3999——他程占用）全部落 404，形态沿用既有 /api/world/* 的
+ *    （PORT=3992，禁用 3999——他程占用）全部落 404，形态沿用既有 REMOVED 收口的
  *    { ok:false, error:'REMOVED' }，不借 LX_ROUTE_NOT_FOUND。
  *  ② server.js 播客实现体（mapPodcast 系列/fetchMyPodcastItems/dj_hot 等官方 dj 接口
  *    常量/require('./dj-analyzer')/handleDiscoverHome 的 podcasts 字段/收听上报的
@@ -72,7 +72,7 @@ for (const endpoint of PODCAST_ENDPOINTS) {
     const body = await res.json().catch(() => null);
     assert.equal(res.status, 404, endpoint + ' 必须 404，实际 ' + res.status + ' 体=' + JSON.stringify(body));
     assert.ok(body && body.ok === false && body.error === 'REMOVED',
-      endpoint + ' 必须沿用既有 { ok:false, error:\'REMOVED\' } 404 形态（/api/world/* 同款），实际=' + JSON.stringify(body));
+      endpoint + ' 必须沿用统一 REMOVED 收口形态 { ok:false, error:\'REMOVED\' } 404，实际=' + JSON.stringify(body));
     assert.ok(!('podcasts' in (body || {})) && !('programs' in (body || {})) && !('collections' in (body || {})),
       endpoint + ' 不得再返回播客数据字段');
   });

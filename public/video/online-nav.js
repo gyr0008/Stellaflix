@@ -243,7 +243,7 @@
       S.overlay.classList.remove('sfv-browse--collections');
       S.overlay.classList.remove('sfv-library-chrome');
       S.overlay.style.top = '0';
-      // T157→重审：page 模式（世界）下同样通过 body.sfv-browse-active 标记浏览分页态；
+      // T157→重审：page 模式下同样通过 body.sfv-browse-active 标记浏览分页态；
       // 搜索入口保留在 #top-right 胶囊内，不再隐藏全局胶囊。
       if (doc.body) doc.body.classList.add('sfv-browse-active');
     }
@@ -310,7 +310,7 @@
   function open(opts) {
     opts = opts || {};
     ensure();
-    // T158：进入 category 浏览（汇联/世界）前，强制回收 body 上残留的跨页浮层
+    // T158：进入 category 浏览前，强制回收 body 上残留的跨页浮层
     if (S.cleanupOrphanFloaters) S.cleanupOrphanFloaters();
     S.uiMode = 'view';
     S.activePageId = null;
@@ -325,7 +325,7 @@
       console.warn('[SFV] open() 仅支持 category 模式（搜索通道已移除）');
     }
     S.overlay.classList.add('sfv-show');
-    // T157→重审：category 浏览（汇联/世界）也是影视浏览分页，激活期间通过 body.sfv-browse-active
+    // T157→重审：category 浏览也是影视浏览分页，激活期间通过 body.sfv-browse-active
     // 标记浏览态；搜索入口统一收敛至 #top-right 胶囊，不再隐藏全局胶囊。
     if (doc.body) doc.body.classList.add('sfv-browse-active');
     if (S.searchInput && S.searchInput.focus) { try { S.searchInput.focus(); } catch (e) {} }
@@ -513,7 +513,7 @@
       if (p && typeof p.back === 'function' && p.back() === true) return;
       // D1 修复：page 模式无内部子视图可消费返回时，← 应关闭覆盖层回到首页（此前为 no-op，
       // 用户点 ← 无任何反应，只能靠 ✕ 或切 tab）。unmount 当前页统一由 close()→router.leave()
-      // 负责（世界页独立化 2026-09-27，不再在此手动 p.unmount 防双卸载）。
+      // 负责（router 分页独立化后不再在此手动 p.unmount 防双卸载）。
       close();
       return;
     }

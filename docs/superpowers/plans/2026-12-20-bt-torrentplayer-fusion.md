@@ -136,8 +136,19 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 - **测试**：删 `tests/world-*.test.js` 38 个 + `world-m0-webgl-probe.js`/`-main.js`；`video-bundle-scripts.test.js` 测试②现场断言改为「无 strict 文件 → 返回空数组」，虚构样本文件名同步去 world 化。
 - **实测点名修复（影响文档 §8 未列）**：`tests/platform-login-removal.test.js` ⑤ 原断言 server 保留 `/api/world/beacons` REMOVED 守卫，随 C5 删除后必挂 → 去掉该断言并更新用例名；`tests/bangumi-sheet-layer-ordering.test.js` 头注释对已删 `world-titlebar-peek.test.js` 的 dangling 引用一并收口。
 - **grep 判据**：世界页专有模式（`page-world`/`lighthouse`/`sfv-world-page`/`world-*` 模块名/`worldApi`/`worldRoomApi`/`/api/rooms`/`/api/room`/`map-tile`/`SFV.world*`）在 `public/ desktop/ server.js tests/` 为 **0**（排除 `_archive/`、`bundles/` 生成物、剩余无关 vendor 目录）。裸 `grep -i world` 剩余命中均为无关词：Electron `exposeInMainWorld`、Folia `.lattice-world`、`hello world` 测试串、Three.js `W_world` 变量。
-- **回归**：`npm run bundle:check` 通过（123 脚本 / 8 段）；`node tests/run-all.js` 实测 **371/373**，余 2 失败均为并发会话未提交 WIP 的模块计数钉桩差异（bundle-modules、platform-login-removal 的 135 vs 134），非本批引入、未代改；`node --check server.js` 通过。
+- **回归（可复现口径）**：`npm run bundle:check` 通过（123 脚本 / 8 段）；`node tests/run-all.js` 提交时实测 **371/373**——净删 40 个世界相关测试文件（38 个 `world-*.test.js` + 2 个 webgl probe），固定失败仅 `bundle-modules` / `platform-login-removal` 两例，均为并发会话新增模块导致的钉桩差异（`modulePaths` 现场 135 vs 用例钉死 134），与 C5 删页无关，并发批回滚或补钉即恢复绿；`node --check server.js` 通过。
 - **遗留（待主人裁决）**：`public/data/boundaries/world-countries.geojson` 已无消费者，但不在 C0 删除清单内，本批保留；真机项（导航只剩首页后的入口可达性）本环境不可得，登记待真机。
+
+#### C5 评审返修记录（2026-12-20，被修提交 `66b4643` + `d8577ce`）
+
+- **P1 恢复被误删的任务栏歌词 UI**：`66b4643` 删除 `public/index.html` 世界注册时连带删掉了父提交 `84f5ca0`（歌词：Windows 任务栏歌词）加入的 `#t-taskbarLyrics` 开关与 `syncTaskbarLyricSetting()` 脚本块。返修先用 `git show 84f5ca0:public/index.html` 取回精确原文比对，确认工作区已有恢复内容与原文**逐字节一致**；随后按 hunk 只暂存这两块（+42 行：开关 3 行 + 脚本块 39 行），`public/index.html` 由 HEAD 的 2348 行恢复到 2390 行。恢复后重跑 `npm run bundle` + `bundle:check` 均通过。**提交只含这两个 hunk，未夹带其它会话 WIP**。
+- **P2 路由/导航能力补测**：新增 `tests/router-nav-generic.test.js`（4 例）：`router.go` 切页先卸载当前页并清空宿主、未注册 id 空操作且 unmount 抛错不阻断切换；`router.leave` 清 `currentId` 并卸载、无当前页幂等不重复卸载；`nav` 的 `NAV_ITEMS` 只渲染 home（含 `world/huilian/discover` 不得回潮断言）。同步修正 `public/video/router.js` 头注释（不再提「世界 / 2 个分页」，改为「导航只余 home 一个入口」）。
+- **P3 注释/报文通用化**：`scripts/bundle-video-scripts.js:17` 的 strict 独占段说明去掉「现场只有 world-lighthouse-effects.js」的失效点名（改为历史口径 + 规则保留原因）；`tests/podcast-removal.test.js` 两处 `/api/world/*` 报文/注释改为通用 REMOVED 收口口径。
+- **P3 孤儿模型清理**：`public/models/lighthouse.glb` / `lighthouse.obj`（合计约 1.3MB）删世界页后全仓仅 `_archive/` 引用，随批物理删除；打包体积同步减少。
+- **P3 守卫反向断言**：`tests/platform-login-removal.test.js` ⑤ 补「`/api/world/*` REMOVED 守卫已下线」反证（防回潮），守卫计数报文去掉「世界页」。
+- **P3 遗留登记补全**：见影响文档 §14（geojson / `_archive/` / `hearthere-3d-earth/` 的打包去留）。
+- **P3 计划前瞻口径**：`66b4643`/`d8577ce` 的回填在 C5 段落旁加入了 §0.9 决策与 **C5.5 内核失败自动转 qBt** 小节（主人已拍板、**代码未实现**）。口径＝**计划前瞻，代码待 C5.5 批次落地**，不计入 C5 完成面。
+- **P3 中文注释残留**：`online-nav.js` / `page-bg-diy.js` 中「汇联/世界」注释改为通用表述；`player.css` 同类历史注释一并收口（保留 C4 删除说明一行）。
 
 ### C5.5 内核失败自动转 qBt（新增批，主人 2026-12-20 拍板 §0.9）
 

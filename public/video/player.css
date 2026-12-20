@@ -258,14 +258,14 @@ body.video-space-active:not(.desktop-shell) #top-right {
 }
 /* [搜索修复 2026-08-05] 影视态下 .sfv-browse 覆盖层为全屏 fixed 且 z-index:2147482000，
    会盖住 #top-right（默认 z-index:10），导致胶囊搜索 / 回到 Home / 登录按钮在
-   汇联·世界·电影·动漫分页「点不动、没反应」（首页 tab 因 goHome() 关闭覆盖层不受影响）。
+   电影/动漫等分页「点不动、没反应」（首页 tab 因 goHome() 关闭覆盖层不受影响）。
    抬升 #top-right 到覆盖层之上；仍低于顶栏 #sfv-nav(2147482100)，遵守 z-index 铁律 < 2147482099。 */
 body.video-space-active #top-right {
   z-index: 2147482090;
 }
 /* T157→重审：影视态任意浏览分页（.sfv-browse 覆盖层激活，body.sfv-browse-active）
    期间，搜索入口已统一收敛至右上角账号胶囊（#top-right > #sfv-capsule-search-btn），
-   且 #sfv-nav 内不承载搜索图标。为保证汇联·世界·电影·动漫等分页仍能发起搜索，
+   且 #sfv-nav 内不承载搜索图标。为保证电影/动漫等分页仍能发起搜索，
    此处必须保留 #top-right 可见；其 z-index(2147482090) 高于浏览覆盖层(2147482000)
    可正常交互，视觉上胶囊与导航栏分处顶栏左右两侧，不再发生『穿透误触』。
    ——此前（老 T157）会隐藏 #top-right 的逻辑已删除，避免唯一搜索入口丢失。 */
@@ -434,7 +434,7 @@ body.video-space-active .sfv-capsule-search-btn {
    仅隐藏搜索钮本身（Home/登录仍保留）。选择器跟内容走：
    - 历史页 .sfv-wh-page（openPage('history') 挂载后出现；进详情后 bodyEl 重建即消失）
    - 追片页 .sfv-track-tabs（renderTrackPage 常驻；离开追片后消失）
-   汇联·世界·电影·动漫等分页仍按 T157 保留搜索入口。 */
+   电影/动漫等分页仍按 T157 保留搜索入口。 */
 body.video-space-active:has(.sfv-browse.sfv-show .sfv-wh-page) .sfv-capsule-search-btn,
 body.video-space-active:has(.sfv-browse.sfv-show .sfv-track-tabs) .sfv-capsule-search-btn {
   display: none !important;
@@ -1577,7 +1577,7 @@ html:fullscreen body.video-space-active #sfv-search-page {
   border: 1px solid rgba(255,255,255,.07);
 }
 /* 空 note 必须零占位：online-nav.js:62 创建时不带 display:none，只有 setNote('') 才隐藏，
-   从未调用 setNote 的分页（世界页）于是留下一条 18px 空玻璃带（8+8 padding + 1+1 border，
+   从未调用 setNote 的分页于是留下一条 18px 空玻璃带（8+8 padding + 1+1 border，
    --page 覆盖层 padding 归零后落在 (2,4) 满宽）。!important 压过 setNote 的行内 display:block。 */
 .sfv-browse-note:empty { display: none !important; }
 .sfv-browse-sub { font-size: 12px; color: rgba(255,255,255,.5); margin: 6px 2px; }
@@ -1666,7 +1666,7 @@ html:fullscreen body.video-space-active #sfv-search-page {
 /* T128：平级 tab 页（SPA 内容区切换）隐藏覆盖层自带的「返回+标题」头；
    顶部固定 #sfv-nav 即导航，tab 之间无返回语义，不得出现返回箭头。 */
 .sfv-browse--page .sfv-browse-head { display: none; }
-/* T129：SPA 平级 tab 页（电影/动漫/汇联/世界）须 flush 铺满视口，
+/* T129：SPA 平级 tab 页（电影/动漫等）须 flush 铺满视口，
    不得是半透明玻璃悬浮面板 —— 否则星空背景会从面板四周/上方透出。
    根容器=视口、实色铺满、22px圆角(与主窗口一致)/零内边距；
    overflow:hidden 裁切内部内容贴合圆角，实色底保证角落不透出星空。 */
@@ -1680,7 +1680,7 @@ html:fullscreen body.video-space-active #sfv-search-page {
   -webkit-backdrop-filter: none;
   /* T137迭代10：不设 border-radius —— 圆角交由 #desktop-window-shell 统一裁切 */
   overflow: hidden;
-  /* T150 修复（P0）：电影/动漫/汇联/世界 分页覆盖层永久透明且铺满视口，
+  /* T150 修复（P0）：电影/动漫分页覆盖层永久透明且铺满视口，
      若不关闭 pointer-events，这层 z-index:2147482000 的透明挡板会拦截其下一切
      hover/点击（FX 面板 z18、后台 WebGL 画布 z1），唯独 #sfv-nav(2147482100)/
      #top-right(2147482090) 因在其之上才可用 —— 即用户反馈的"除顶栏外全死"。
@@ -1689,7 +1689,7 @@ html:fullscreen body.video-space-active #sfv-search-page {
   pointer-events: none;
 }
 /* T151-fix：page 模式覆盖层永久透明以透出星空/3D 画布，但影视态首页 #empty-home
-   会叠在星空之上并被透出来，导致历史/电影/动漫/汇联/世界页与首页卡片/接着看混叠。
+   会叠在星空之上并被透出来，导致历史/电影/动漫页与首页卡片/接着看混叠。
    进入 page 模式时隐藏 #empty-home，保留星空背景；覆盖层关闭后自动恢复。 */
 body:has(#sfv-browse.sfv-browse--page.sfv-show) #empty-home {
   opacity: 0 !important;

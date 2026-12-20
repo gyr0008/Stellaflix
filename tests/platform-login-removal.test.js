@@ -278,7 +278,7 @@ test('② server.js：退役面由一条统一路由守卫收口，非散落 if'
     assert.ok(first >= guardStart && first < guardEnd, needle + ' 必须位于统一守卫块内而非散落 handler');
   }
   const removedCount = (src.match(/error: 'REMOVED'/g) || []).length;
-  assert.ok(removedCount <= 4, 'REMOVED 只允许 世界页/播客/平台登录 三条守卫级，实际 ' + removedCount + ' 处');
+  assert.ok(removedCount <= 4, 'REMOVED 只允许 播客/平台登录 守卫级（留余量），实际 ' + removedCount + ' 处');
 });
 
 // ---------- ② 前端登录族物理删除 ----------
@@ -541,6 +541,9 @@ test('⑤ 保留面 server 侧：电台/收听统计/导入桥/lx 路由族/播�
   assert.match(src, /pn === '\/api\/lx\/playlists'/, '/api/lx/playlists 保留');
   assert.match(src, /pn\.startsWith\('\/api\/lx-source\/'\)/, '/api/lx-source/* 路由族保留');
   assert.match(src, /pn === '\/api\/podcast' \|\| pn\.startsWith\('\/api\/podcast\/'\)/, '播客守卫（16c）保留');
+  // C5 评审返修：世界页整条下线，其 /api/world/* REMOVED 收口必须已消失（防回潮）
+  assert.doesNotMatch(src, /pn === '\/api\/world\/beacons'/, '世界页 REMOVED 守卫已随 C5 下线');
+  assert.doesNotMatch(src, /pn\.startsWith\('\/api\/world\/'\)/, '/api/world/* 守卫不得回潮');
   assert.match(src, /pn === '\/api\/cover'/, '封面代理保留');
   assert.match(src, /pn === '\/api\/proxy'/, '通用代理保留');
   assert.match(src, /pn === '\/api\/audio'/, '/api/audio 代理保留（缺口台账）');

@@ -149,3 +149,16 @@ C1（质量分级/排序增强）不依赖删页，可立即开工；C3（全局
 - **§8 三态更正**：`tests/huilian-mpv-exit-overlay.test.js`、`tests/huilian-overlay-bounds.test.js` 实为**保留**（见「迁移保留」），原「随页删除」清单有误；`huilian-stream-link.test.js` 补充入「随页删除」。
 - **计数口径统一**：C4 执行记录统一为提交时实测 **406/409**；余 3 失败均并发 WIP（bundle-modules / platform-login-removal / desktop-lyrics-word-payload），其中「135 vs 134」为并发新增模块所致，非本批。返修复测 406/410（新增 5 例），另 2 个顺序/外网抖动失败单独重跑通过。
 - **登记（不改代码，待主人拍板）**：qBt 完整下载连续性——删页后仅剩手动「转完整下载」，无应用内任务列表/进度/删除/打开入口，内核失败自动转 qBt 行为随页消失；列为主计划 §4-6 决策项（补自动回落 / 补最小下载管理入口 / 接受现状）。另登记：`makeAddParams` 随页退役；`addMagnet` 失败自动转 qBt 用例随页删除（能力由手动「转完整下载」承担）；`desktop/preload-video.js` 的 `qbtList/qbtFiles/qbtProgress` 白名单暂无幸存 UI 消费，仅登记不擅动。
+
+## 14. C5 评审返修登记（2026-12-20，被修提交 `66b4643` + `d8577ce`）
+
+- **P1 任务栏歌词 UI 恢复（证据）**：`66b4643` 误删父提交 `84f5ca0` 在 `public/index.html` 加入的 `#t-taskbarLyrics` 开关与 `syncTaskbarLyricSetting()` 脚本块。返修以 `git show 84f5ca0:public/index.html` 取回精确原文比对，工作区已有恢复内容与原文逐字节一致；按 hunk 只暂存这两块，文件由 HEAD 的 **2348 行 → 2390 行（+42）**，`npm run bundle` + `bundle:check` 通过。
+- **P2 路由/导航能力补测**：新增 `tests/router-nav-generic.test.js`（4 例）覆盖 `router.go/leave`（卸载当前页、清 currentId、无当前页幂等）与「nav 只渲染 home」；`router.js` 头注释同步去「世界 / 2 个分页」表述。
+- **P3 打包去留登记（本次补全重点）**：
+  - `public/data/boundaries/china-provinces.geojson`（582KB）、`china-cities.geojson`（1.4KB）、`world-countries.geojson`（1.97MB），合计约 **2.56MB**：C5 后无消费者，但不在 C0 删除清单内 → **保留**，随 `build.files` 的 `public/**/*` 打进安装包；若主人要求瘦身可后续单独批删（数据不可再生，未擅动）。
+  - `public/video/_archive/`（21 文件 / 约 216KB）：历史归档，不参与构建与 test runner，但位于 `public/` 下仍随 `public/**/*` 进包 → **保留并登记**；如需从安装包剔除，须在 `build.files` 增加 `!public/video/_archive/**`（属打包口径变更，待主人拍板）。
+  - `hearthere-3d-earth/`（根目录 7 文件 / 约 72KB）：上游参考源码，根级路径不被 `build.files` 任何条目命中 → **不进安装包**，仅作参考留存。
+  - `public/models/lighthouse.glb` / `lighthouse.obj`（约 1.3MB）：世界页 3D 模型，删页后全仓仅 `_archive/` 引用 → 已随本批**物理删除**（二选一取「删除」）。
+- **P3 守卫反向断言**：`tests/platform-login-removal.test.js` ⑤ 补 `/api/world/*` REMOVED 守卫「已下线、不得回潮」反证；守卫计数报文去掉世界页口径。
+- **P3 计划前瞻口径**：主计划在 C5 段落旁含 §0.9 与 **C5.5 内核失败自动转 qBt** 小节（主人已拍板、代码未实现）——口径＝**计划前瞻，代码待 C5.5**，不计入 C5 完成面。
+- **P3 全量回归口径**：净删 40 个世界相关测试文件（38 个 `world-*.test.js` + 2 个 webgl probe）；固定失败仅 `bundle-modules` / `platform-login-removal`（现场 135 vs 钉死 134 的并发新增模块钉桩），与 C5 无关。

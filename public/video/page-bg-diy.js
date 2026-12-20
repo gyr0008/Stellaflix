@@ -69,7 +69,7 @@
     // activePageId 仍残留上一页 id，若仅凭 activePageId 判定会误判仍停在该源页，导致右下角
     // 「背景」按钮泄漏到详情页。故以当前视图 mode 为准：detail 视图一律视为非 DIY 页。
     if (S.current && S.current.mode === 'detail') return null;
-    // Router 页（世界 / 首页 / 汇联 / 片库 等）由 activePageId 识别；
+    // Router 页（首页 / 片库 等）由 activePageId 识别；
     // 除 collections / history / library 外，其它 router 页一律不挂 DIY 玻璃背景。category 页 activePageId 为 null。
     if (S.activePageId === 'library' && S.overlay && S.overlay.classList.contains('sfv-library-chrome')) return 'library';
     if (S.activePageId && S.activePageId !== 'collections' && S.activePageId !== 'history') return null;
@@ -82,7 +82,7 @@
     if (S.activePageId === 'collections') return 'collections';
     if (S.activePageId === 'history') return 'history';
     if (S.bodyEl && S.bodyEl.querySelector('.sfv-track-tabs')) return 'track';
-    // 禁用 titleEl.textContent 判断：进入电影/动漫/世界/汇联等 router 页时 titleEl 不会被重置，
+    // 禁用 titleEl.textContent 判断：进入电影/动漫等 router 页时 titleEl 不会被重置，
     // 若上一页是历史页则会残留 "历史" 文本，导致这些页面错误被套上玻璃背景。
     return null;
   }

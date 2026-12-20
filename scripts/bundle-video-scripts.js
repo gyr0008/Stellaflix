@@ -14,7 +14,8 @@
  *      模块间靠全局变量通信，顺序 = 执行顺序 = 语义。
  *   2. 每个文件原样进产物，不包 IIFE、不加 per-module try/catch。
  *   3. 首指令为 'use strict' 的文件必须独占一段：拼接后该指令会覆盖同段后续文件，
- *      把 sloppy-mode 的全局声明写坏（本仓库现场只有 video/world-lighthouse-effects.js）。
+ *      把 sloppy-mode 的全局声明写坏（C5 前现场唯一为 video/world-lighthouse-effects.js，
+ *      已随世界页删除；规则保留，防止后续新增 strict 文件被误拼）。
  *   4. SFV_SCRIPTS 引用的文件缺失 → 立刻报错退出，绝不静默跳过。
  *   5. 任何校验失败 → 非零退出，且不落地任何产物（旧 bundle 与 manifest 分毫不动）。
  *      理由：运行时加载器的自动回退只覆盖「读取失败」，不覆盖「bundle 内容报错」。
