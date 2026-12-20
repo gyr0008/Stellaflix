@@ -175,7 +175,7 @@
       if (!SFV.kazumi || !SFV.kazumi.getChapters) { fail('Kazumi 不可用'); return; }
       SFV.kazumi.getChapters(ref.ruleName, ref.src).then(function (res) {
         if (stale()) return;
-        var plays = orderPlaysByQuality((res && res.plays) || [], { sourceKey: 'kazumi:' + (ref.ruleName || '') });
+        var plays = (res && res.plays) || [];
         var chosen = plays[0];
         var episodes = (chosen && chosen.episodes) || [];
         if (!episodes.length) { fail('该源无可播放剧集'); return; }
@@ -207,7 +207,6 @@
     SFV.sources.detail(v.sourceId, v.vodId).then(function (res) {
       if (stale()) return; // 含 playIntentSeq：新播放意图（续播等）放行后旧切换整段丢弃
       if (!res || !res.ok || !res.plays || !res.plays.length) { fail('该源无播放地址'); return; }
-      res.plays = orderPlaysByQuality(res.plays, { sourceKey: 'cms:' + (v.sourceId || '') });
       var v2 = {
         key: (v.sourceId || '?') + ':' + (v.vodId || ''),
         title: (playbackSession.view && playbackSession.view.title) || v.title || c.label,
@@ -940,7 +939,7 @@
       if (!SFV.kazumi || !SFV.kazumi.getChapters) { toast('Kazumi 不可用'); return; }
       SFV.kazumi.getChapters(ref.ruleName, ref.src).then(function (res) {
         if (stale()) return; // 已被更新的选择取代，丢弃
-        var plays = orderPlaysByQuality((res && res.plays) || [], { sourceKey: 'kazumi:' + (ref.ruleName || '') });
+        var plays = (res && res.plays) || [];
         var chosen = plays[0];
         var episodes = (chosen && chosen.episodes) || [];
         if (!episodes.length) { toast('该源无可播放剧集'); return; }
@@ -968,8 +967,7 @@
       SFV.sources.detail(v.sourceId, v.vodId).then(function (res) {
         if (stale()) return; // 已被更新的选择取代，丢弃
         if (!res || !res.ok || !res.plays || !res.plays.length) { toast('该源无播放地址'); return; }
-        res.plays = orderPlaysByQuality(res.plays, { sourceKey: 'cms:' + (v.sourceId || '') });
-        var v2 = {
+          var v2 = {
           key: (v.sourceId || '?') + ':' + (v.vodId || ''),
           title: (view && view.title) || v.title || c.label,
           pic: (view && view.pic) || v.pic || '',
@@ -1000,10 +998,7 @@
     if (D.isKazumiView(view) || (view && view.source && view.vodId != null)) {
       loadPlays(view).then(function (res) {
         if (myIntent !== playIntentSeq) return; // 已被更新的播放意图取代
-        var ownSrcKey = (view.source && view.source.id)
-          ? ((String(view.source.id).indexOf('kazumi:') === 0 ? '' : 'cms:') + view.source.id)
-          : (view.key || '');
-        var plays = orderPlaysByQuality((res && res.plays) || [], { sourceKey: ownSrcKey });
+        var plays = (res && res.plays) || [];
         view._plays = plays;
         if (!plays.length || !plays[0] || !plays[0].episodes || !plays[0].episodes.length) {
           toast('未找到「' + title + '」的可用播放源'); return;
@@ -1142,16 +1137,6 @@
       return 0; // 同分保持原顺序（依赖稳定排序）
     });
     return indexed.map(function (x) { return { play: x.play, fromIndex: x.fromIndex, score: x.score }; });
-  }
-
-  // 按画质重排 plays（返回新数组，同分保持原顺序）。
-  // 2026-11-15：555dy 系详情页常有 10+ 条线路（HD中字/正片/蓝光…），此前默认固定取
-  // plays[0]（站方顺序），用户先看到的往往不是最高画质。此处仅在取得 plays 后重排，
-  // 让 plays[0] 即最优线路，下游起播/面板/热切换顺序完全一致（不改数据源）。
-  // A7：透传 opts（{ sourceKey } / { priority }）给 sortPlaysByQuality。
-  function orderPlaysByQuality(plays, opts) {
-    if (!plays || plays.length <= 1) return plays || [];
-    return sortPlaysByQuality(plays, opts).map(function (x) { return x.play; });
   }
 
   // ---------------------------------------------------------------- 续播候选池
