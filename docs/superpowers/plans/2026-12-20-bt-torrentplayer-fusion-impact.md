@@ -91,9 +91,10 @@ SFV.globalPlayer = {
 
 ## 8. 测试影响（逐文件三态）
 
-**随页删除**：`tests/world-*.test.js`（38 个）、`tests/huilian-page-contract.test.js`、`tests/huilian-page-queue.test.js`、`tests/huilian-queue.test.js`、`tests/huilian-css-contract.test.js`、`tests/huilian-mpv-exit-overlay.test.js`、`tests/huilian-overlay-bounds.test.js`、`tests/world-m0-webgl-probe.js`（不进 run-all，随 harness 删）。
+**随页删除**：`tests/world-*.test.js`（38 个）、`tests/huilian-page-contract.test.js`、`tests/huilian-page-queue.test.js`、`tests/huilian-queue.test.js`、`tests/huilian-stream-link.test.js`、`tests/world-m0-webgl-probe.js`（不进 run-all，随 harness 删）。
+（更正：`tests/huilian-mpv-exit-overlay.test.js`、`tests/huilian-overlay-bounds.test.js` 实为**保留**，见下「迁移保留」；`huilian-css-contract.test.js` 删除后由 C4 评审返修补回小型版。）
 
-**迁移保留（通用能力，禁止净减）**：mpv overlay/生命周期/Job Object 用例迁到全局 bar 载体——`tests/huilian-player-bar*.test.js`、`tests/stream-kernel-b3-torrserver.test.js:400-413`（回落两表相等 + :408 huilianQueue stub）、`tests/changcheng-batch9-state-and-log-sanitize.test.js:476`、`tests/changcheng-batch7-lifecycle-recycle.test.js`、`tests/changcheng-batch5-ipc-hardening.test.js`。**qBt 凭证/buildAddFormBody 用例仅存在于** `tests/huilian-qbt-credential.test.js`、`tests/huilian-qbt-upload-form.test.js`，必须迁移保留（qBt 完整下载是保留能力）。
+**迁移保留（通用能力，禁止净减）**：mpv overlay/生命周期/Job Object 用例迁到全局 bar 载体——`tests/huilian-player-bar*.test.js`、`tests/huilian-mpv-exit-overlay.test.js`、`tests/huilian-overlay-bounds.test.js`、`tests/stream-kernel-b3-torrserver.test.js:400-413`（回落两表相等 + :408 huilianQueue stub）、`tests/changcheng-batch9-state-and-log-sanitize.test.js:476`、`tests/changcheng-batch7-lifecycle-recycle.test.js`、`tests/changcheng-batch5-ipc-hardening.test.js`。**qBt 凭证/buildAddFormBody 用例仅存在于** `tests/huilian-qbt-credential.test.js`、`tests/huilian-qbt-upload-form.test.js`，必须迁移保留（qBt 完整下载是保留能力）。
 
 **改造**：`tests/helpers/huilian-harness.js`、`tests/drpy-special-protocol.test.js`（huilianPage stub → globalPlayer，样本来自 :30/:48/:57/:86）、`tests/source-picker-retry.test.js:29`（依赖 harness 的 makeEl/fire）、`tests/b5-torrent-playback.test.js`（测试 F :231/:239 断言「close 不得调 remove」必须反转；:124-238 增删触发点断言）、`tests/b5-torznab-candidates.test.js`、`tests/b7-legacy-sources-deprecation.test.js:61`、`tests/video-reform-c1.test.js:313`。
 
@@ -131,9 +132,20 @@ C1（质量分级/排序增强）不依赖删页，可立即开工；C3（全局
 ## 12. C3 评审返修登记（2026-12-20，被修提交 `a1f57d1`）
 
 - **语义拍板落地**：主人 §0.3「边看边删：正常播完 / 用户关闭 / 换源即删任务+本地数据」，**不存在「保留」语义**。bar 的「仅关闭」控件与结束面板「保留文件」按钮已删；error/quit 面板只留「换源重试 / 关闭并删除」。
-- **C4 前置（尚未做，属 C4 批次）**：`public/video/global-player.js` 目前由 `torrent-playback.js` 尾部 `ensureGlobalPlayerScript()` 动态注入；C4 需改为静态注册进 `index.html` SFV_SCRIPTS（插在 `torrent-playback.js` 后）并 `npm run bundle`。脚本未就绪时各调用方按「未加载」降级（不抛错、可恢复），该说明随 C4 一并落文档。
+- **C4 前置（已完成，C4 批次落地）**：`public/video/global-player.js` 已由 `torrent-playback.js` 尾部动态注入改为静态注册进 `index.html` SFV_SCRIPTS（紧邻 `torrent-playback.js` 之后）；脚本未就绪时各调用方按「未加载」降级（不抛错、可恢复）。
 - **退出即删的预期副作用**：会一并清掉历史残留任务/文件（含 C1 前「保留文件」语义下留下的残留），属**预期语义退役**，不作数据恢复处理。
 - **未接入退出清理的早退分支**：`main.js` before-quit 的 `updaterInstallPending` 早退分支只停 mpv/qBt，未调 `shutdownStreamRuntime`；因更新器路径要求尽快退出，暂不接入，登记备查。
 - **`restoreCollectionsPage`**：只关浏览层、不触发 `globalPlayer.close()`（与「离开详情页不删」一致），登记备查；若后续产品口径改为「回首页即删」，需同步补。
 - **体验遗留**：eof 自动删后播放层（bar/overlay）未自动收起，画面静止需手动关闭；C4/C6 评估是否补自动收起。
 - **测试口径变更**：`huilian-player-bar.test.js`、`huilian-css-contract.test.js`、`video-reform-c1.test.js`、`stream-kernel-b3-torrserver.test.js`、`c3-exit-cleanup.test.js` 中「保留任务/保留文件」命名与断言同步反转为「任何关闭即删」；新增迟到 add、retry 回收、同身份、删除失败、首次选源 close、online-nav close 用例。
+
+## 13. C4 评审返修登记（2026-12-20，被修提交 `8de6f61`，返修提交 `3b40576`）
+
+- **P1 设置齿轮死链**：首页工具排齿轮 onclick 误用不存在的 `window.SFV`（影视态命名空间为 `window.StellaflixVideo`），改为正确守卫、未加载时静默短路；`#sfv-capsule-search-btn` 回退分支同步修正（保留主路径 `_sfvTryToggleSearch`）。
+- **P1 测试手法**：`tests/stream-kernel-b3.test.js` 不再以正则匹配源码自证，改为取出真实 onclick 表达式在带命名空间的 vm 沙盒执行并断言 `open()` 调用 + 缺命名空间安全短路。
+- **P2 visibility 红线迁移**：旧汇联页 `document.hidden → destroyBar()/destroyOverlay`（只拆画面不删任务）迁入 `torrent-playback.js` 全局层；恢复显示不自动重挂。补 `c3-global-player.test.js` F1/F2（隐藏→overlay 销毁且任务仍在、恢复显示不重建、新一轮可再触发）；bar 级「destroy 只销 overlay 不删任务」由 `huilian-player-bar.test.js` 用例 4 覆盖。
+- **P2 CSS 契约补测**：重增小型 `tests/huilian-css-contract.test.js`（驱动 bar 收集真实 class → 核验 `.huilian-stage/.huilian-bar/.huilian-done-panel/.huilian-degraded-panel`），闭合「huilian-css-contract 删除」的净减缺口。
+- **P3 注释/死面收口**：`huilian-player-bar.js` 「由汇联页注入」、`:351` 失效 `.huilian-error` 表述；`router.js` 「3 个分页」；`tests/helpers/huilian-harness.js` 头注释装载顺序（实际为 huilian-player-bar → torrent-playback → global-player）。
+- **§8 三态更正**：`tests/huilian-mpv-exit-overlay.test.js`、`tests/huilian-overlay-bounds.test.js` 实为**保留**（见「迁移保留」），原「随页删除」清单有误；`huilian-stream-link.test.js` 补充入「随页删除」。
+- **计数口径统一**：C4 执行记录统一为提交时实测 **406/409**；余 3 失败均并发 WIP（bundle-modules / platform-login-removal / desktop-lyrics-word-payload），其中「135 vs 134」为并发新增模块所致，非本批。返修复测 406/410（新增 5 例），另 2 个顺序/外网抖动失败单独重跑通过。
+- **登记（不改代码，待主人拍板）**：qBt 完整下载连续性——删页后仅剩手动「转完整下载」，无应用内任务列表/进度/删除/打开入口，内核失败自动转 qBt 行为随页消失；列为主计划 §4-6 决策项（补自动回落 / 补最小下载管理入口 / 接受现状）。另登记：`makeAddParams` 随页退役；`addMagnet` 失败自动转 qBt 用例随页删除（能力由手动「转完整下载」承担）；`desktop/preload-video.js` 的 `qbtList/qbtFiles/qbtProgress` 白名单暂无幸存 UI 消费，仅登记不擅动。

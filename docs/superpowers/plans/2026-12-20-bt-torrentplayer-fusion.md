@@ -104,8 +104,19 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 - `nav.js` 去 discover（余 world/home），`online-nav.js` 去 discover case；`player.css` 清除页面专属样式（wrap/input/btn/browse/error/tasks/files），保留全局播放层与播控条仍在用的规则。
 - 测试收尾：删纯汇联页用例 5 个（huilian-page-contract / huilian-page-queue / huilian-queue / huilian-css-contract / huilian-stream-link）；`tests/helpers/huilian-harness.js` 改为「全局层 + bar」最小装载（loadPlayer/makeStage/makeEl/fire）；迁移 huilian-player-bar(-stream)、stream-kernel-b3(-torrserver)、torznab-discovery、drpy-special-protocol、changcheng-batch9、b5/c3 相关断言；qbt 两测本即直接调用，保留。mpv overlay/生命周期/Job Object 用例（desktop 侧）与本批无关，保留。
 - grep 判据：`huilianPage`/`huilianQueue` 在 public/desktop/server.js/tests 为零（排除 `_archive/`、docs 与 bundles 生成物）；nav/router/index/online-nav 无 discover 条目。
-- 全量回归 406/408；剩余 2 失败均为并发会话未提交 WIP（bundle-modules / platform-login-removal 现场 135 vs 钉桩 134），非本批引入、未代改。
+- 全量回归口径统一为**提交时实测 406/409**（此前文档误记 406/408）；剩余 3 失败均为并发会话未提交 WIP（bundle-modules / platform-login-removal / desktop-lyrics-word-payload），非本批引入、未代改。
+- 计数差异说明：bundle-modules 与 platform-login-removal 的「135 vs 134」来自并发会话新增模块后未同步钉桩，与 C4 删页无关。
 - 遗留：eof 自动删后播放层未自动收起（C3 登记，C4/C6 评估）；真机项（设置入口可达性、边看边删时序、入口布局）待真机。
+
+#### C4 评审返修记录（2026-12-20，被修提交 `8de6f61`，返修提交 `3b40576`）
+
+- **P1 设置齿轮死链**：`public/index.html` 齿轮 onclick 误用不存在的 `window.SFV` 命名空间（影视态实为 `window.StellaflixVideo`），改为正确守卫并在未加载时静默短路；`#sfv-capsule-search-btn` 回退分支同步修正（保留主路径 `_sfvTryToggleSearch`）。
+- **P1 测试手法**：`tests/stream-kernel-b3.test.js` 相关用例不再用正则匹配源码自证，改为从 index.html 取出真实 onclick 表达式、在带 `StellaflixVideo` 命名空间的 vm 沙盒里按函数体执行，断言 `open()` 被调用；并覆盖命名空间缺失时的安全短路。
+- **P2 visibility 红线迁移**：旧汇联页 `document.hidden → destroyBar()/destroyOverlay`（只拆画面不删任务）语义迁入全局层 `torrent-playback.js`（`ensureVisibilityGuard/detachForHidden`）：隐藏销 bar/overlay 与轮询但保留 layer 与任务记账；恢复显示**不自动重挂**。`tests/c3-global-player.test.js` 新增 F1/F2：隐藏→overlay 销毁且任务仍在、恢复显示不重建；新一轮起播后可再次触发。bar 级「destroy 只销 overlay 不删任务」仍由 `huilian-player-bar.test.js` 用例 4 覆盖。
+- **P2 CSS 契约补测**：重增小型 `tests/huilian-css-contract.test.js`——真实驱动 bar 到「控件条/播完面板/降级面板」收集 class，核验 `player.css` 存在 `.huilian-stage/.huilian-bar/.huilian-done-panel/.huilian-degraded-panel` 规则，闭合「huilian-css-contract 删除」的净减缺口。
+- **P3 注释/死面收口**：`huilian-player-bar.js` 「由汇联页注入」改为「由全局播放层注入」、`:351` 失效的 `.huilian-error` 表述更正；`router.js` 「3 个分页」改为「首页/世界 2 个分页（汇联已删）」；`tests/helpers/huilian-harness.js` 头注释装载顺序更正为实际的 `huilian-player-bar → torrent-playback → global-player`。
+- **登记（随页退役/未擅动）**：① `makeAddParams` 随 queue 页删除退役（回落判定已由 bar 内联表与 route.js 承担）；② 原「addMagnet 失败自动转 qBt」用例随页删除，能力改由失败面板手动「转完整下载」承担；③ `desktop/preload-video.js` 的 `qbtList/qbtFiles/qbtProgress` 白名单暂无幸存 UI 消费，仅登记不擅动。
+- **全量复测**：本批新增 5 例后实测 406/410；4 失败中 bundle-modules / platform-login-removal 为例行并发钉桩差异（135 vs 134 来自并发新模块），proxy-image-disk-cache（外网依赖抖动）、video-bundle-scripts（共享工作树顺序敏感）单独重跑均通过，非本批引入。
 
 ### C5 删除「世界」页全套（七期 C3）
 
@@ -124,6 +135,7 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 3. **是否引入存储上限/自动清理**：建议本期不做。
 4. **CMS/Kazumi 隐藏开关位置**：维持现详情页/设置内，随设置面板迁移，不新增入口。
 5. **qBt 完整下载任务**：确认不受边看边删约束（本文件 §0.6 已按是处理）。
+6. **qBt 完整下载的产品连续性（C4 删页后新增决策项）**：删页后应用内仅剩失败面板手动「转完整下载」，原内核失败**自动**转 qBt 的行为随页消失，且无 qBt 任务列表/进度/删除/打开入口。请主人三选一：① 补自动回落（内核失败自动 addTorrent）；② 补最小下载管理入口（任务列表/进度/删除/打开）；③ 接受现状（仅手动转完整下载）。
 
 ## 5. 红线
 
