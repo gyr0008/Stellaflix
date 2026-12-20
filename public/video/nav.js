@@ -2,8 +2,8 @@
  * Stellaflix 影视模块 — 共享顶部导航栏组件 (T134 → T134c)
  *
  * 设计要点：
- *  - 2 tab 单一数据源 NAV_ITEMS（key 对齐 router id；home 走 goHome，不进 router）。
- *    C4 起「汇联」页已删除，导航只余 world/home（world 待 C5 收口）。
+ *  - 1 tab 单一数据源 NAV_ITEMS（key 对齐 router id；home 走 goHome，不进 router）。
+ *    C4 删「汇联」、C5 删「世界」，导航只余 home。
  *  - **直接挂到 document.body**（与 #search-area/#search-box 完全解耦），自带原生玻璃样式
  *    （与音乐态 #search-box 一致：var(--glass-bg) / var(--glass-border) / var(--glass-shadow)）。
  *  - **静态常驻**：T134c 起删除图钉按钮与自动隐藏/固定两态——顶栏始终可见；
@@ -17,7 +17,6 @@
   if (SFV.nav) return; // 幂等：避免重复加载
 
   var NAV_ITEMS = [
-    { key: 'world',    label: '世界' },
     { key: 'home',     label: '首页' }
   ];
 

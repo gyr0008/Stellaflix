@@ -14,7 +14,7 @@
  *    (.sfv-bgm-modal-overlay 2147482000)，且守 z-index 铁律 < 2147482099；
  *  - JS 不再构造 .sfv-bgm-tl-sheet-mask。
  *
- * 断言面为 CSS/JS 源码契约（与 world-titlebar-peek.test.js 同风格）。
+ * 断言面为 CSS/JS 源码契约（源码文本级断言风格）。
  */
 
 const test = require('node:test');

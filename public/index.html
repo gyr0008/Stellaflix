@@ -43,8 +43,6 @@
 <link rel="stylesheet" href="video/bangumi-timeline.css">
 <link rel="stylesheet" href="video/wallpaper-engine.css">
 <link rel="stylesheet" href="css/music-library.css">
-<link rel="stylesheet" href="video/lighthouse/lighthouse.css">
-<link rel="stylesheet" href="video/world-ht-panel.css">
 <link rel="stylesheet" href="css/music-agent-command.css">
 <link rel="stylesheet" href="css/folia-host.css">
 </head>
@@ -1138,9 +1136,6 @@
               title="桌面歌词绑定鼓点电影震动，基础漂浮始终保留"><span>桌面歌词电影震动</span><span class="dot"></span></div>
             <div class="fx-toggle" id="t-desktopLyricsHighlight" onclick="toggleFx('desktopLyricsHighlight')"
               title="桌面歌词按播放进度高亮"><span>桌面歌词高亮跟随</span><span class="dot"></span></div>
-            <div class="fx-toggle" id="t-taskbarLyrics" onclick="toggleFx('taskbarLyrics');window.syncTaskbarLyricSetting&&window.syncTaskbarLyricSetting();"
-              title="Windows 任务栏单行歌词，默认关闭；需同时开启桌面歌词才有歌词数据"><span>任务栏歌词</span><span
-                class="dot"></span></div>
             <div class="fx-toggle" id="t-wallpaperMode" onclick="toggleFx('wallpaperMode')"
               title="把当前完整 Stellaflix 放到 Windows 桌面；右上控制器可显示、隐藏桌面图标，Esc 退出">
               <span>完整桌面模式<em class="fx-dev-badge">试验</em></span><span class="dot"></span></div>
@@ -2166,7 +2161,6 @@
 <script>
 (function(){
   var SFV_SCRIPTS = [
-    "video/lighthouse/config.js",
     "video/state.js",
     "video/poster-cache.js",
     "video/data-vault.js",
@@ -2228,30 +2222,6 @@
     "video/page-browse-3d-grid.js",
     "video/back-to-top.js",
 "video/page-home.js",
-"video/lighthouse/security.js",
-"video/lighthouse/edge-local.js",
-"video/lighthouse/state.js",
-"video/lighthouse/room.js",
-"video/lighthouse/webrtc.js",
-"video/lighthouse/sync.js",
-"video/lighthouse/ui.js",
-"video/world-params.js",
-"video/world-globe.js",
-"video/world-pick.js",
-"video/world-lighthouse-effects.js",
-"video/world-poster-color.js",
-"video/world-lighthouse-deck.js",
-"video/world-social.js",
-"video/world-ui.js",
-"video/world-map-actions.js",
-"video/world-data.js",
-"video/world-movies.js",
-"video/world-room.js",
-"video/world-sync.js",
-"video/world-flags.js",
-"video/world-sky.js",
-"video/world-ht-panel.js",
-"video/page-world.js",
     "video/kazumi/rule-schema.js",
     "video/kazumi/url-utils.js",
     "video/kazumi/http-client.js",
@@ -2395,9 +2365,6 @@
  <script src="js/platform-playlist-import.js"></script>
  <script src="js/txt-playlist-import.js"></script>
 
- <!-- 世界页 hearthere parity 步骤①：globe SDK ESM 桥接（@maptiler/sdk 3.9.0 + maplibre 5.6.2） -->
- <script type="module" src="video/world-globe-esm.js"></script>
-
  <!-- 音源入口已迁移至 #desktop-titlebar 内的 #lx-source-title-btn（0.1.3 摆位，主人 11-07 A 方案）。
      原右上角 205px 胶囊 #lx-source-top-right 整块撤掉；LX 面板与逻辑层保持不变。 -->
 
@@ -2443,45 +2410,6 @@
    </div>
  </div>
  <!-- lx-source-manager-mask 面板结束 -->
- <script>
- // B4：任务栏歌词开关同步。渲染层不直连主进程，复用既有 desktop-lyrics IPC 通道
- // （updateDesktopLyrics）把 taskbarLyrics 标志带给主进程；非 Windows 直接灰显。
- (function () {
-   var TOGGLE_ID = 't-taskbarLyrics';
-   function isWindows() {
-     try { return /Windows|Win32|Win64/i.test(navigator.userAgent || ''); } catch (e) { return false; }
-   }
-   function markUnsupported() {
-     var el = document.getElementById(TOGGLE_ID);
-     if (!el) return;
-     el.style.opacity = '0.4';
-     el.style.pointerEvents = 'none';
-     el.setAttribute('title', '仅 Windows 支持任务栏歌词');
-   }
-   window.syncTaskbarLyricSetting = function () {
-     var el = document.getElementById(TOGGLE_ID);
-     if (!el) return;
-     if (!isWindows()) { markUnsupported(); return; }
-     var value = el.classList.contains('on');
-     try {
-       if (window.fx) window.fx.taskbarLyrics = value;
-     } catch (e) {}
-     try {
-       if (window.desktopWindow && typeof window.desktopWindow.updateDesktopLyrics === 'function') {
-         window.desktopWindow.updateDesktopLyrics({ taskbarLyrics: value });
-       }
-     } catch (e) {}
-   };
-   function init() {
-     var el = document.getElementById(TOGGLE_ID);
-     if (!el) return;
-     if (!isWindows()) markUnsupported();
-     else if (window.fx && window.fx.taskbarLyrics === true) el.classList.add('on');
-   }
-   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-   else init();
- })();
- </script>
  </body>
 
 </html>

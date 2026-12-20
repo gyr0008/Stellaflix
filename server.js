@@ -356,12 +356,6 @@ const agentApi = require('./agent-api');
 // 宿主沙箱见 lx-source-host.js，五家免 cookie 爬虫与冷却/缓存见 lx-search.js）。
 const { createLxSourceHost } = require('./lx-source-host');
 const { createLxSearch } = require('./lx-search');
-// 世界页数据代理（M4）：Radio Browser / USGS / CelesTrak 免 key 源
-const worldApi = require('./world-api');
-// 世界页「一起看」房间信令（M5）：本地内存房间 + 轮询信箱
-const worldRoomApi = require('./world-room-api');
-// 世界页地图瓦片内存缓存（LRU，最多 600 片 ≈ 10MB）
-const mapTileCache = new Map();
 const platformPlaylistImport = require('./platform-playlist-import');
 // 平台歌单导入的跨平台匹配桥：sp/qs/am 导入歌曲无 Stellaflix 原生 id，
 // 用 lx-search 的 wy 爬虫按歌名+歌手匹配出可播版本；匹配不上的歌保留
@@ -2900,75 +2894,6 @@ const server = http.createServer(async (req, res) => {
   }
 
 
-  // ---------- 世界页数据源（M4 内容已移除，保留接口说明） ----------
-  if (pn === '/api/world/beacons' || pn === '/api/world/quakes' || pn === '/api/world/satellites') {
-    sendJSON(res, { ok: false, error: 'REMOVED', message: '内容数据源已移除；放映房间见 /api/rooms' }, 404);
-    return;
-  }
-
-  // ---------- 世界页「一起看」房间信令（M5） ----------
-  if (pn === '/api/rooms' || pn.startsWith('/api/room')) {
-    if (req.method !== 'GET' && req.method !== 'POST') {
-      sendJSON(res, { error: 'METHOD_NOT_ALLOWED' }, 405);
-      return;
-    }
-    await worldRoomApi.handle(req, res, url, sendJSON);
-    return;
-  }
-
-  // ---------- 世界页地图瓦片代理（同源，消除 CORS / 网络不稳） ----------
-  // GET /api/map-tile/{z}/{y}/{x}
-  if (pn.startsWith('/api/map-tile/')) {
-    const parts = pn.split('/').filter(Boolean); // ['api','map-tile',z,y,x]
-    const z = parseInt(parts[2], 10);
-    const y = parseInt(parts[3], 10);
-    const x = parseInt(parts[4], 10);
-    if (!Number.isInteger(z) || !Number.isInteger(y) || !Number.isInteger(x) ||
-        z < 0 || z > 19 || y < 0 || x < 0) {
-      sendJSON(res, { ok: false, error: 'BAD_TILE' }, 400);
-      return;
-    }
-    const tileKey = z + '/' + y + '/' + x;
-    const cached = mapTileCache.get(tileKey);
-    if (cached) {
-      res.writeHead(200, {
-        'Content-Type': 'image/jpeg',
-        'Cache-Control': 'public, max-age=86400',
-        'Access-Control-Allow-Origin': '*'
-      });
-      res.end(cached);
-      return;
-    }
-    const tileUrl = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/' + z + '/' + y + '/' + x;
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
-      const resp = await fetch(tileUrl, { signal: controller.signal });
-      clearTimeout(timer);
-      if (!resp.ok) {
-        sendJSON(res, { ok: false, error: 'TILE_HTTP_' + resp.status }, 502);
-        return;
-      }
-      const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.length > 0 && buf.length < 2 * 1024 * 1024) {
-        mapTileCache.set(tileKey, buf);
-        if (mapTileCache.size > 600) {
-          const firstKey = mapTileCache.keys().next().value;
-          mapTileCache.delete(firstKey);
-        }
-      }
-      res.writeHead(200, {
-        'Content-Type': 'image/jpeg',
-        'Cache-Control': 'public, max-age=86400',
-        'Access-Control-Allow-Origin': '*'
-      });
-      res.end(buf);
-    } catch (e) {
-      sendJSON(res, { ok: false, error: 'TILE_FETCH_FAIL', message: e && e.message }, 502);
-    }
-    return;
-  }
-
   if (pn === '/api/app/version') {
     sendJSON(res, {
       name: APP_PACKAGE.name || 'stellaflix',
@@ -3234,7 +3159,7 @@ const server = http.createServer(async (req, res) => {
   // 主人裁定：在线音乐对齐 LX 世界观后，播客不再由官方平台 cookie 供给，整套退役
   // （不是隐藏、不是加开关）。原 /api/podcast/{search,hot,detail,programs,my,my/items,
   // dj-beatmap} 的实现体（mapPodcast 系列 / fetchMyPodcast 系列 / 官方 dj 前缀接口常量 /
-  // dj-analyzer 依赖）随批删除；此处保留显式 REMOVED 收口，形态沿用 /api/world/* 同款
+  // dj-analyzer 依赖）随批删除；此处保留显式 REMOVED 收口，形态为固定
   // { ok:false, error:'REMOVED' }，不借 LX_ROUTE_NOT_FOUND、不依赖路由兜底造成「假 404」。
   if (pn === '/api/podcast' || pn.startsWith('/api/podcast/')) {
     sendJSON(res, { ok: false, error: 'REMOVED', message: '播客功能已整条下线' }, 404);

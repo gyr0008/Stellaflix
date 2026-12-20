@@ -16,6 +16,7 @@
 6. qBt「完整下载」是用户主动行为，**不受边看边删约束**（B5 失败兜底「转完整下载」保留）。
 7. （2026-12-20 主人拍板）SPECIAL_PROTO 磁力链删页后改为**合成最小候选并直连全局播放层起播**；同步删除 play-orchestrator 的「去汇联看进度」死文案。
 8. （2026-12-20 主人拍板）**退出即删**：main.js 关闭窗口路径补 stream-kernel 清理，残留任务按 `remove(deleteFiles=true)` 处理（对内核未启动/索引缺失容错），不采用「启动对账回收」方案。
+9. （2026-12-20 主人拍板）qBt 连续性采用 **②自动回落**：内核/路由判定走 qBt（route=qbt、FALLBACK_ERRORS 命中）时**自动** `download.addTorrent`，不再仅弹手动面板；**不补**下载管理 UI（任务列表/进度/删除入口仍缺，登记遗留）。
 
 ## 1. 调研结论（TorrentPlayer 是什么、和我们差在哪）
 
@@ -124,6 +125,27 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 - 热映 CTA 等对世界的引用：择一删除入口或改指向详情页，并在 C0 文档说明（需 C0 确认 `daily-hot-api.js` 是否被世界页独占）。
 - 完成标准：路由/导航只剩首页；`grep -i world` 仅剩文档历史；全量无新增失败。
 
+#### C5 执行记录（2026-12-20）
+
+- **前端删除**：`public/video/page-world.js`、`world-data/flags/globe-esm/globe/ht-panel.css/ht-panel/lighthouse-deck/lighthouse-effects/map-actions/movies/params/pick/poster-color/room/sky/social/sync/ui.js`（19 个）、`public/video/lighthouse/**`（9 个）、`public/world-globe-harness.html`、`public/world-m0-webgl-harness.html`。
+- **注册清理**：`public/index.html` 删 2 条 `<link>`（lighthouse.css / world-ht-panel.css）、SFV_SCRIPTS 内 25 项（`lighthouse/config.js` + lighthouse 7 + world 17）、`:2379` 的 `world-globe-esm.js` module script；`npm run bundle` 重建为 **123 脚本 / 8 段**（strict 段消失），`bundle:check` 通过。
+- **导航**：`nav.js` NAV_ITEMS 只余 `{key:'home'}`；`online-nav.js` 去 `case 'world'`，`close()` 注释改为通用「退出必卸载当前 router 分页」语义（不再提已删页）。
+- **服务端**：删 `worldApi`/`worldRoomApi` require 与 `mapTileCache`；按整块删 `/api/world/{beacons,quakes,satellites}` REMOVED 收口、`/api/rooms`|`/api/room*`、`/api/map-tile/{z}/{y}/{x}` 三块；删 `world-api.js`、`world-room-api.js`。**保留** `/api/daily-hot`、`/api/platform-charts`（音乐态首页仪表盘消费，实测 `03a-home-dashboard.js`/`04b-daily-hot.js` 引用）。`node --check server.js` 通过。
+- **样式**：`public/css/index.css` 删 `body.sfv-world-page` 悬浮胶囊整段（约 125 行）；`public/video/player.css` 删「世界页独立化」段（约 19 行）。
+- **vendor**：删 `public/vendor/{cesium,deck.gl,hearthere,maplibre,maptiler,loaders}`（约 16.4MB）；`NOTICE.md` 无这些条目，`vendor/maptiler/LICENSES.md` 随目录删除（未再分发，许可义务终止）；`hearthere-3d-earth/` 为上游参考源码、不在 C0 清单，保留登记。
+- **测试**：删 `tests/world-*.test.js` 38 个 + `world-m0-webgl-probe.js`/`-main.js`；`video-bundle-scripts.test.js` 测试②现场断言改为「无 strict 文件 → 返回空数组」，虚构样本文件名同步去 world 化。
+- **实测点名修复（影响文档 §8 未列）**：`tests/platform-login-removal.test.js` ⑤ 原断言 server 保留 `/api/world/beacons` REMOVED 守卫，随 C5 删除后必挂 → 去掉该断言并更新用例名；`tests/bangumi-sheet-layer-ordering.test.js` 头注释对已删 `world-titlebar-peek.test.js` 的 dangling 引用一并收口。
+- **grep 判据**：世界页专有模式（`page-world`/`lighthouse`/`sfv-world-page`/`world-*` 模块名/`worldApi`/`worldRoomApi`/`/api/rooms`/`/api/room`/`map-tile`/`SFV.world*`）在 `public/ desktop/ server.js tests/` 为 **0**（排除 `_archive/`、`bundles/` 生成物、剩余无关 vendor 目录）。裸 `grep -i world` 剩余命中均为无关词：Electron `exposeInMainWorld`、Folia `.lattice-world`、`hello world` 测试串、Three.js `W_world` 变量。
+- **回归**：见下方「C5 评审返修/全量口径」补充。
+- **遗留（待主人裁决）**：`public/data/boundaries/world-countries.geojson` 已无消费者，但不在 C0 删除清单内，本批保留；真机项（导航只剩首页后的入口可达性）本环境不可得，登记待真机。
+
+### C5.5 内核失败自动转 qBt（新增批，主人 2026-12-20 拍板 §0.9）
+
+- 现行为：`torrent-playback.runCandidate` 在 route=`qbt`/内核失败时只弹面板给手动「转完整下载」（:345-366 fail/fallbackToQbt）。
+- 改为：命中「应走 qBt」的固定情形时**自动** `b.download.addTorrent({url:magnet})` 并 toast 告知，随后关闭/替换播放层；非 fallback 类错误维持现有失败面板。判据复用 `desktop/stream-kernel/route.js` 的 `FALLBACK_ERRORS` 与 route reason（KERNEL_QBT/MODE_OFF/V2_UNSUPPORTED/GRAY_MULTI_FILE）。
+- 边界：自动转仅针对 BT 候选；qBt 任务不受边看边删约束；不新增下载管理 UI；失败时保留手动重试按钮。
+- 完成标准：vm 用例覆盖各 qBt 判定分支的自动/手动行为；全量回归；计划回填。
+
 ### C6 全量回归 + 收口（七期 C4）
 
 - 全量回归两种口径；回填进度表；CHANGELOG 增 v0.1.5 待发版草稿（不发布）；真机清单更新；遗留汇总（含体积变化、是否建议重打包）。
@@ -135,7 +157,7 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 3. **是否引入存储上限/自动清理**：建议本期不做。
 4. **CMS/Kazumi 隐藏开关位置**：维持现详情页/设置内，随设置面板迁移，不新增入口。
 5. **qBt 完整下载任务**：确认不受边看边删约束（本文件 §0.6 已按是处理）。
-6. **qBt 完整下载的产品连续性（C4 删页后新增决策项）**：删页后应用内仅剩失败面板手动「转完整下载」，原内核失败**自动**转 qBt 的行为随页消失，且无 qBt 任务列表/进度/删除/打开入口。请主人三选一：① 补自动回落（内核失败自动 addTorrent）；② 补最小下载管理入口（任务列表/进度/删除/打开）；③ 接受现状（仅手动转完整下载）。
+6. **qBt 完整下载的产品连续性（已拍板 §0.9）**：采用②补自动回落；不补下载管理 UI（任务列表/进度/删除/打开入口仍缺，登记遗留）。
 
 ## 5. 红线
 

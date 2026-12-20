@@ -163,9 +163,6 @@
 
   function handleNavAction(key) {
     switch (key) {
-      case 'world':
-        goToNav('world');
-        break;
       case 'home':
         goHome();
         break;
@@ -369,10 +366,9 @@
 
   function close() {
     if (!S.overlay) return;
-    // 世界页独立化（2026-09-27）：退出浏览层（goHome/✕/Esc 栈底/切音乐态）必卸载
-    // 当前 router 分页——page-world 依赖 unmount 摘 body.sfv-world-page 并销毁
-    // globe/deck/轮询；此前沿用「close 不 unmount」旧路径，从世界页点首页会
-    // 同时留下地球泄漏与类残留（首页星空被一并藏掉）。
+    // 退出浏览层（goHome/✕/Esc 栈底/切音乐态）必卸载当前 router 分页：各页依赖
+    // unmount 销毁自身画布/轮询，避免切回首页后泄漏（历史上独立分页曾在此路径
+    // 清理画布与 body 类残留）。
     if (SFV.router && typeof SFV.router.leave === 'function') SFV.router.leave();
     // C3 退出影视态：关闭全局 BT 播放层（边看边删——本轮任务 remove(deleteFiles=true)）。
     // 幂等：无播放层/已关闭时静默；与 spacechange 分支（:119-122）同一路径生效。

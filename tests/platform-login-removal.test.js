@@ -532,7 +532,7 @@ test('③ desktop 登录窗口族/IPC/QR 配置退役，凭据清理块与 subso
 });
 
 // ---------- ⑤ 反证保留面（不得连坐误删） ----------
-test('⑤ 保留面 server 侧：电台/收听统计/导入桥/lx 路由族/世界页守卫完好', () => {
+test('⑤ 保留面 server 侧：电台/收听统计/导入桥/lx 路由族/播客守卫完好', () => {
   const src = read('server.js');
   assert.match(src, /pn === '\/api\/weather\/radio'/, '电台主体保留');
   assert.match(src, /function buildWeatherRadio/, 'buildWeatherRadio 保留');
@@ -540,7 +540,6 @@ test('⑤ 保留面 server 侧：电台/收听统计/导入桥/lx 路由族/世�
   assert.match(src, /pn === '\/api\/platform-playlist\/import'/, 'lx 导入口保留');
   assert.match(src, /pn === '\/api\/lx\/playlists'/, '/api/lx/playlists 保留');
   assert.match(src, /pn\.startsWith\('\/api\/lx-source\/'\)/, '/api/lx-source/* 路由族保留');
-  assert.match(src, /pn === '\/api\/world\/beacons'/, '世界页 REMOVED 守卫保留');
   assert.match(src, /pn === '\/api\/podcast' \|\| pn\.startsWith\('\/api\/podcast\/'\)/, '播客守卫（16c）保留');
   assert.match(src, /pn === '\/api\/cover'/, '封面代理保留');
   assert.match(src, /pn === '\/api\/proxy'/, '通用代理保留');

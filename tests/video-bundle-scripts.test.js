@@ -42,18 +42,19 @@ test('① 顺序守恒：buildSegments 展平结果与 index.html 的 SFV_SCRIPT
 });
 
 test('② strict 隔离：首指令为 use strict 的文件独占一段，且不吞掉后续文件的 sloppy 语义', () => {
-  const files = ['video/a.js', 'video/world-lighthouse-effects.js', 'video/b.js', 'video/c.js'];
-  const segments = bundler.buildSegments(files, ['video/world-lighthouse-effects.js'], 16);
-  const iso = segments.find((s) => s.files.indexOf('video/world-lighthouse-effects.js') >= 0);
+  const files = ['video/a.js', 'video/strict-sample.js', 'video/b.js', 'video/c.js'];
+  const segments = bundler.buildSegments(files, ['video/strict-sample.js'], 16);
+  const iso = segments.find((s) => s.files.indexOf('video/strict-sample.js') >= 0);
   assert.equal(iso.files.length, 1, 'strict 文件必须独占一段');
   assert.deepEqual(segments.flatMap((s) => s.files), files, '隔离后仍须逐位守恒');
 });
 
-test('② 本仓库现场：detectUseStrictFiles 只认 world-lighthouse-effects.js', () => {
+test('② 本仓库现场：删世界页后无 use strict 文件，detectUseStrictFiles 返回空数组', () => {
   const publicDir = path.join(APP_ROOT, 'public');
   const files = bundler.readSfvScripts(publicDir);
   const readText = (rel) => fs.readFileSync(path.join(publicDir, rel), 'utf8');
-  assert.deepEqual(bundler.detectUseStrictFiles(files, readText), ['video/world-lighthouse-effects.js']);
+  // C5 已删除原唯一 strict 文件（世界页专用，随该页下线）。
+  assert.deepEqual(bundler.detectUseStrictFiles(files, readText), []);
 });
 
 test('③ 段大小上限：没有任何一段超过 maxFiles', () => {
