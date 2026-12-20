@@ -377,6 +377,11 @@
     // globe/deck/轮询；此前沿用「close 不 unmount」旧路径，从世界页点首页会
     // 同时留下地球泄漏与类残留（首页星空被一并藏掉）。
     if (SFV.router && typeof SFV.router.leave === 'function') SFV.router.leave();
+    // C3 退出影视态：关闭全局 BT 播放层（边看边删——本轮任务 remove(deleteFiles=true)）。
+    // 幂等：无播放层/已关闭时静默；与 spacechange 分支（:119-122）同一路径生效。
+    if (SFV.globalPlayer && typeof SFV.globalPlayer.close === 'function') {
+      try { SFV.globalPlayer.close(); } catch (e) {}
+    }
     // T157→重审：退出浏览层（含所有分页）时清除 body.sfv-browse-active，
     // 解除浏览态标记；#top-right 胶囊因 T157 重审后已不再依赖该 class 切换显示，
     // 清理该标记主要用于状态同步与后续样式命中。

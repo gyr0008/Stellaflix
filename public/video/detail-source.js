@@ -143,6 +143,11 @@
       tzCtrl.start({ candidate: c, candidates: tzPool.length ? tzPool : [c], view: playbackSession.view });
       return;
     }
+    // C3 边看边删：切到非 BT 源前先关闭全局 BT 播放层（本轮 btih remove(deleteFiles=true)）。
+    // 离开详情页不删——全局层跨页存活；仅显式切源/关闭/eof/退出触发删除。
+    if (SFV.globalPlayer && typeof SFV.globalPlayer.close === 'function') {
+      try { SFV.globalPlayer.close(); } catch (e) {}
+    }
     var key = candKeyOf(c);
     if (key && playbackSession.currentKey === key) return;
     var prevKey = playbackSession.currentKey;

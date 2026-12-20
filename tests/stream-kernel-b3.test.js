@@ -11,7 +11,7 @@
  *   - ipc-video：config-get/config-set/route/status 通道、mode 门禁、gray 多文件
  *     复判、sizeBytes 排除 excluded、list 实时进度/完成态对账、删除幂等；
  *   - 渲染层：汇联页路由分叉与自动回落、设置弹窗读写、播控条「转完整下载」与
- *     播毕不做种（remove(btih,false)）。
+ *     播毕边看边删（C3：remove(btih,true)）。
  *
  * 手法：主进程侧 vm 载入 ipc-video 源码 + stub；渲染层复用 huilian-harness。
  * 运行：node --test tests/stream-kernel-b3.test.js
@@ -829,7 +829,7 @@ test('B3-ui：stalled 事件弹面板，「转完整下载」回调页面回落�
   assert.ok(created, 'bar 实例应可用');
 });
 
-test('B3-ui：播毕（end-file）落实不做种——stream.remove(btih,false)', async () => {
+test('B3-ui：播毕（end-file）落实边看边删——stream.remove(btih,true)，不弹「已播完」面板', async () => {
   const t = uiSetup();
   t.sandbox.StellaflixVideo.huilianPlayerBar.create({
     bridge: t.bridge,
@@ -844,10 +844,12 @@ test('B3-ui：播毕（end-file）落实不做种——stream.remove(btih,false)
   await flush();
   const ended = t.events.find((e) => e.event === 'end-file' && !e.removed);
   assert.ok(ended, '应订阅 end-file 事件');
-  // eof（正常播毕）→ 不做种
+  // C3：eof（正常播毕）→ 删任务+文件（旧口径 remove(btih,false) 留文件与关闭即删矛盾）
   ended.cb({ reason: 'eof' });
   await flush();
-  assert.deepEqual(norm(t.calls.streamRemove), [[BTIH, false]], 'eof 应 forget（保留文件）停做种');
+  assert.deepEqual(norm(t.calls.streamRemove), [[BTIH, true]], 'eof 应删任务+文件（deleteFiles=true）');
+  assert.equal(t.doc.querySelector('.huilian-done-panel'), null,
+    '流式任务已自动删，不得再弹「删/留」两钮面板');
 });
 
 test('B3-ui：异常结束（error/quit）不摘索引——仅弹面板，不调 stream.remove', async () => {

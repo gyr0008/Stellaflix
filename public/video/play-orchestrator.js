@@ -151,14 +151,20 @@
 
     // 直链播放：经 source-adapter 跨域直链走 /api/proxy；进度键锚定 站点:vod:集数
     var doPlay = function (playUrl) {
-      // 特殊协议（磁力/FTP）：不进播放器，转交 BT 队列，避免把放不了的地址喂给 mpv
+      // 特殊协议（磁力/FTP）：不进播放器，直连全局 BT 播放层起播（八期 C3）。
+      // 旧实现经 SFV.huilianPage.handoff 入队去「汇联」页看进度；删页后该依赖已移除，
+      // 改为合成最小候选并直连 SFV.globalPlayer.startMagnet（等价用户已选中该链接）。
       if (SPECIAL_PROTO.test(playUrl)) {
-        var bt = SFV.huilianPage;
-        var moved = !!(bt && typeof bt.handoff === 'function' && bt.handoff(playUrl));
-        dep('toast')(moved ? '该集为磁力/FTP 地址，已转交 BT 下载队列（影视「汇联」页看进度）'
-                           : '该集为磁力/FTP 地址，需桌面版并配置好 BT 下载后才能播放');
-        if (SFV.detailSource && typeof SFV.detailSource.failPlaybackSwitch === 'function') {
-          try { SFV.detailSource.failPlaybackSwitch('磁力/FTP 地址需经 BT 下载播放'); } catch (e) {}
+        var gp = SFV.globalPlayer;
+        var started = !!(gp && typeof gp.startMagnet === 'function' &&
+          gp.startMagnet(playUrl, { name: title }));
+        if (started) {
+          dep('toast')('正在通过 BT 流式播放…');
+        } else {
+          dep('toast')('该集为磁力/FTP 地址，需桌面版并配置好 BT 下载后才能播放');
+          if (SFV.detailSource && typeof SFV.detailSource.failPlaybackSwitch === 'function') {
+            try { SFV.detailSource.failPlaybackSwitch('磁力/FTP 地址需经 BT 流式播放'); } catch (e) {}
+          }
         }
         return;
       }

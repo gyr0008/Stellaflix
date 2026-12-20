@@ -9,7 +9,9 @@
  *   C. 续播口径：命中既有任务（cached）时 getUrl 带 fromlast=true，否则 false；
  *   D. route 判 qBt → 面板给「转完整下载」，点击走 qBt 且不重复入队；
  *   E. 代次守卫：旧候选迟到回调不得顶掉新起播（起播序号令牌）；
- *   F. 关闭只拆画面保留任务（不调 stream.remove），与汇联页红线一致；
+ *   F. C3 边看边删：用户关闭 → 对本轮 btih remove(deleteFiles=true)；
+ *   F2. C3 换源：start() 记录上一 btih，起新代次前 remove(old,true)；
+ *   F3. C3 播毕：eof 事件 → remove(btih,true) 且不弹「已播完」两钮面板；
  *   G. 纯函数：候选键/状态文案/错误码中文化/下一条选取。
  *
  * 运行：node --test tests/b5-torrent-playback.test.js
@@ -226,18 +228,51 @@ test('E 旧候选迟到回调不得顶掉新起播（连点两候选）', async 
   assert.strictEqual(ov.title, '片名B', '起播应为 B');
 });
 
-// ---------------------------------------------------------------- F 关闭保留任务
+// ---------------------------------------------------------------- F 关闭即删（C3）
 
-test('F 关闭只拆画面不删任务（与汇联页红线一致）', async () => {
+test('F 用户关闭 → 拆画面并删本轮任务+文件；关闭钮文案改为「关闭并删除任务」', async () => {
   const ctx = load();
   const api = ctx.sf.torrentPlayback;
   api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
   await flush();
   assert.ok(ctx.sf.torrentPlayback._test._getBar());
+  const closeBtn = ctx.body.querySelector('.sfv-torrent-close');
+  assert.strictEqual(closeBtn.getAttribute('title'), '关闭并删除任务', '关闭钮不得再宣称保留任务');
   api.close();
   assert.strictEqual(ctx.sf.torrentPlayback.isOpen(), false);
-  assert.deepStrictEqual(ctx.calls.remove, [], '控制器不得删任务');
+  assert.deepStrictEqual(norm(ctx.calls.remove), [[HASH_A, true]], '关闭应删任务+文件（deleteFiles=true）');
   assert.ok(ctx.calls.destroyOverlay.indexOf('mpv-1') >= 0, '应经播控条销毁 overlay');
+  assert.strictEqual(ctx.sf.torrentPlayback.currentBtih(), '', '关闭后不得再报 btih');
+});
+
+test('F2 起新代次前删掉上一轮任务+文件（换源即删，绝不批量）', async () => {
+  const ctx = load({
+    addMagnet: (m) => Promise.resolve({
+      ok: true,
+      data: { btih: m === MAG_A ? HASH_A : HASH_B, taskId: 't', name: m === MAG_A ? 'A' : 'B', fileIndex: 0 },
+    }),
+  });
+  const api = ctx.sf.torrentPlayback;
+  api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A'), cand(HASH_B, '片名B')] });
+  await flush();
+  assert.deepStrictEqual(ctx.calls.remove, [], '首轮起播不得删任务');
+  api.start({ candidate: cand(HASH_B, '片名B'), candidates: [cand(HASH_A, '片名A'), cand(HASH_B, '片名B')] });
+  await flush();
+  assert.deepStrictEqual(norm(ctx.calls.remove), [[HASH_A, true]], '起新代次前应只删上一轮那一个 btih');
+});
+
+test('F3 流式任务 eof → remove(btih,true) 且不弹「已播完」两钮面板', async () => {
+  const ctx = load();
+  const api = ctx.sf.torrentPlayback;
+  api.start({ candidate: cand(HASH_A, '片名A'), candidates: [cand(HASH_A, '片名A')] });
+  await flush();
+  const ended = ctx.events.find((e) => e.ev === 'end-file');
+  assert.ok(ended, '应订阅 end-file');
+  ended.cb({ reason: 'eof' });
+  await flush();
+  assert.deepStrictEqual(norm(ctx.calls.remove), [[HASH_A, true]], 'eof 应删任务+文件');
+  assert.strictEqual(ctx.body.querySelector('.huilian-done-panel'), null,
+    '已自动删就不得再问「删/留」（自相矛盾）');
 });
 
 // ---------------------------------------------------------------- G 纯函数

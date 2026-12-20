@@ -30,6 +30,40 @@
   // I2：'player not found' 语义 = 进程已退出即「已停止」，删除流程照常（真实停止失败仍须中止不删文件）。
   function isPlayerGoneError(msg) { return String(msg || '').indexOf('player not found') >= 0; }
 
+  /*
+   * C3：回落错误判定内联（不再硬依赖 SFV.huilianQueue——该模块将随「汇联」页在 C4 删除）。
+   * 本表与 desktop/stream-kernel/route.js 的 FALLBACK_ERRORS、huilian-queue.js 的
+   * STREAM_FALLBACK_ERRORS 逐项一致；三处同口径，改动需同步（C4 收敛为唯一模块时再合并）。
+   */
+  var STREAM_FALLBACK_ERRORS = [
+    'STREAM_METADATA_TIMEOUT',
+    'STREAM_STALLED',
+    'STREAM_NOT_AVAILABLE',
+    'STREAM_UNSUPPORTED_V2',
+    'STREAM_NOT_FRIENDLY',
+    'STREAM_DISABLED',
+    'TORRSERVER_TIMEOUT',
+    'TORRSERVER_CONNECT_REFUSED',
+    'TORRSERVER_REQUEST_FAILED',
+    'TORRSERVER_BAD_RESPONSE',
+    'TORRSERVER_ADD_NO_HASH',
+    'TORRSERVER_NOT_FOUND',
+    'TORRSERVER_READY_TIMEOUT',
+    'TORRSERVER_SPAWN_FAILED',
+    'TORRSERVER_EXITED_BEFORE_READY',
+    'TORRSERVER_PORT_FAILED',
+    'TORRSERVER_CLIENT_UNAVAILABLE',
+    'TORRSERVER_DATA_DIR_FAILED',
+    'TORRSERVER_ACCS_DB_FAILED',
+    'TORRSERVER_DIST_MANIFEST_INVALID',
+    'TORRSERVER_CHECKSUM_MISMATCH',
+    'TORRSERVER_SIZE_MISMATCH',
+    'TORRSERVER_UNREADABLE'
+  ];
+  function isStreamFallbackError(code) {
+    return STREAM_FALLBACK_ERRORS.indexOf(code) >= 0;
+  }
+
   function el(tag, id, cls) {
     var n = global.document.createElement(tag);
     if (id) n.setAttribute('id', id);
@@ -228,27 +262,31 @@
       panelNode = box;
     }
     /*
-     * B3「不做种」落实：播毕即经内核移除任务（deleteFiles=false 保留本地数据），
-     * 停止做种/续传并清掉 store 索引与在用锁（主进程 stream-delete 内完成）。
-     * 语义对齐 B1 index.js 留档：「任务播后 / 删除时经 client.remove(id,{deleteFiles})」。
-     * C1 口径：保留仅表示「删除动作不当场清盘」，文件仍计入缓存总量，超上限时按最旧优先被自动清理。
-     * 已知取舍（登记）：索引条目随 remove 一并清除，磁盘残留目录由后续清理批对账回收。
+     * C3 边看边删：流式任务（file.stream_btih）正常播毕即删任务+文件
+     * （stream.remove(btih,true) → 主进程 client.remove + 清索引/在用锁）。
+     * 旧口径 remove(btih,false) 只停做种留文件，与「关闭即删/退出即删」矛盾，故收口。
+     * qBt 完整下载任务不经此通道（content_path 起播、无 stream_btih），仍走下方播完面板。
      */
-    function stopStreamSeeding() {
+    function deleteStreamTask() {
       var btih = file && file.stream_btih;
       if (!btih || !bridge || !bridge.stream || typeof bridge.stream.remove !== 'function') return;
-      Promise.resolve(bridge.stream.remove(btih, false)).catch(function () {});
+      Promise.resolve(bridge.stream.remove(btih, true)).catch(function () {});
     }
 
     // I6：播完面板统一入口——桌面 end-file 事件与轮询推导皆走此；ended/cleaned 双守卫，每次播放仅弹一次。
-    // payload.reason: eof=正常播毕（可做种清理）；error/quit=非正常结束（不摘索引）。
+    // payload.reason: eof=正常播毕（流式任务自动删）；error/quit=非正常结束（保留任务）。
     function handleEnded(payload) {
       if (ended || cleaned) return;
       var reason = payload && payload.reason ? String(payload.reason) : '';
       var completed = !reason || reason === 'eof';
       ended = true;
       try { onEnded({ reason: completed ? 'eof' : (reason || '') }); } catch (e) {}
-      if (completed) stopStreamSeeding(); // B3：不做种——仅正常播毕才停流式任务
+      // C3：流式任务播毕即自动删，不再弹「删/留」两钮面板（否则「已自动删却又问是否删」自相矛盾）。
+      if (completed && file && file.stream_btih) {
+        deleteStreamTask();
+        return;
+      }
+      // error/quit 与非 BT（qBt 本地文件）维持既有口径：保留任务，给「删/留」面板供重试。
       showPanel('huilian-done-panel', '已播完', [
         { id: 'huilian-done-del', label: '删任务+删文件', on: deleteTaskAndFiles },
         { id: 'huilian-done-keep', label: '保留文件（超限可被自动清理）', on: function () { keepOnly(); } },
@@ -429,8 +467,8 @@
         report(null, src.text || src.error);
         // B3：可回落的流式失败（停滞/超时/内核不可用等）额外给出「转完整下载」动作，
         // 与既有错误条并存（不改变旧文案，既有契约测不受影响）。
-        var q = SFV.huilianQueue;
-        if (q && typeof q.isStreamFallbackError === 'function' && q.isStreamFallbackError(src.error)) {
+        // C3：判定内联，不再读 SFV.huilianQueue（该模块 C4 随汇联页删除）。
+        if (isStreamFallbackError(src.error)) {
           showPanel('huilian-degraded-panel', '流式起播失败，可改用完整下载（qBt）', [
             { id: 'huilian-fallback-qbt', label: '转完整下载', on: onFallbackQbt },
             { id: 'huilian-switch', label: '关闭', on: function () { onClose(); } },

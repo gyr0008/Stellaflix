@@ -35,6 +35,10 @@
   var tried = {};        // 本轮已尝试候选 id（换源重试跳过）
   var exitNotified = false;
   var currentOpts = null; // 当前轮 onExit 等回调（close 时通知一次）
+  // C3 边看边删：本轮已加入内核的种子标识。addMagnet 成功即记录（即便后续取流失败，
+  // 关闭/起新代次也会清掉），起播/关闭/换源只对这一个 btih 做 remove(deleteFiles=true)，
+  // 绝不批量删；qBt 完整下载任务不在此列。
+  var activeBtih = '';
 
   function doc() { return global.document || null; }
   function bridge() { return global.stellaflixVideo || null; }
@@ -187,7 +191,8 @@
     if (x) {
       x.type = 'button';
       x.setAttribute('aria-label', '关闭');
-      x.setAttribute('title', '关闭（保留任务）');
+      // C3 边看边删：关闭即删任务+文件（不再保留任务）
+      x.setAttribute('title', '关闭并删除任务');
       x.addEventListener('click', function () { api.close(); });
     }
     if (head) { if (title) head.appendChild(title); if (x) head.appendChild(x); }
@@ -397,6 +402,8 @@
         var d = ar.data || {};
         var btih = d.btih || c.infoHash;
         if (!btih) { fail('BT_ADD_NO_HASH', describeError('BT_ADD_NO_HASH'), c, o, seq); return; }
+        // C3：拿到种子标识即记账，后续关闭/换源可精确清理（即便取流失败也不残留）。
+        activeBtih = String(btih);
         var idx = Number.isInteger(d.fileIndex) && d.fileIndex >= 0 ? d.fileIndex : 0;
         // 续播口径：命中既有任务（cached）时带 fromlast，由引擎从上次读取位置继续。
         var fromlast = d.cached === true;
@@ -428,6 +435,17 @@
    * 对外 API
    * ================================================================== */
 
+  /**
+   * C3 边看边删：删除本轮 btih 对应的任务与本地文件（deleteFiles=true）。
+   * 只打 TorrServer stream.delete（client.remove + 清索引/在用锁），对缺失任务幂等；
+   * qBt 下载通道（download.*）不受影响。失败静默（复用固定码由调用方提示，退出路径不弹窗）。
+   */
+  function removeActiveTask(btih) {
+    var b = bridge();
+    if (!btih || !b || !b.stream || typeof b.stream.remove !== 'function') return;
+    Promise.resolve(b.stream.remove(btih, true)).catch(function () {});
+  }
+
   /** 清场（不动作废代次）：拆播放层/停轮询/销 bar，保留 startSeq 语义给调用方决定。 */
   function reset() {
     stopPolling();
@@ -437,6 +455,7 @@
     barApi = null;
     removeLayer();
     tried = {};
+    activeBtih = '';
   }
 
   var api = {
@@ -452,7 +471,9 @@
     start: function (opts) {
       var o = opts || {};
       if (!o.candidate) { toast('缺少种子候选'); return false; }
-      reset();                           // 幂等清理旧层
+      var prevBtih = activeBtih;         // C3：记录上一轮 btih，起新代次前清理
+      reset();                           // 幂等清理旧层（并清 activeBtih）
+      if (prevBtih) removeActiveTask(prevBtih); // 换源即删：绝不让旧任务残留
       var seq = ++startSeq;              // 新代次：旧在途回调整段丢弃
       tried = {};
       exitNotified = false;
@@ -462,10 +483,13 @@
       return true;
     },
     close: function () {
+      var btih = activeBtih;             // C3：关闭即删——先记账再清场
       startSeq += 1;                     // 作废旧在途回调
       reset();
       notifyExit(currentOpts);
+      if (btih) removeActiveTask(btih);  // 边看边删：删任务+文件（幂等，重复调安全）
     },
+    currentBtih: function () { return activeBtih; },
     isOpen: function () { return !!layer; },
     _test: {
       candidateId: candidateId,
@@ -476,10 +500,29 @@
       pickNextCandidate: pickNextCandidate,
       _getLayer: function () { return layer; },
       _getTried: function () { return tried; },
-      _getBar: function () { return barApi; }
+      _getBar: function () { return barApi; },
+      _getActiveBtih: function () { return activeBtih; }
     }
   };
 
   // close 内引用 api（点击关闭按钮时 api 已定义；此处仅挂接）
   SFV.torrentPlayback = api;
+
+  // ---- C3：按需注入全局播放层 ---------------------------------------------
+  // global-player.js 是本模块的薄入口（委托回 torrentPlayback），必须在本模块
+  // 装配完成后才存在，否则它启动时取不到 SFV.torrentPlayback。这里注入一次即可：
+  // ① 不改并发 WIP 中的 index.html SFV_SCRIPTS；② 调用方（编排器/detail-source/
+  //    online-nav）都在用户交互时才读 SFV.globalPlayer，彼时脚本早已加载。
+  // 脚本缺失/未就绪时各调用方按「未加载」降级，不影响既有链路。
+  (function ensureGlobalPlayerScript() {
+    var d = doc();
+    if (!d || !d.createElement || SFV.globalPlayer) return;
+    if (d.getElementById && d.getElementById('sfv-global-player-script')) return;
+    var s = d.createElement('script');
+    s.id = 'sfv-global-player-script';
+    s.src = 'video/global-player.js';
+    s.async = true;
+    var host = (d.head || d.documentElement || d.body);
+    if (host && host.appendChild) host.appendChild(s);
+  })();
 })(typeof window !== 'undefined' ? window : this);

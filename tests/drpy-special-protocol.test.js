@@ -64,7 +64,7 @@ const path = require('node:path');
 
 /**
  * 以最小假依赖装载 play-orchestrator：记录 doPlay 落点（source.open）与 toast 文案。
- * opts.huilian 传入 {handoff:fn} 模拟 BT 页存在；缺省=不存在。
+ * opts.globalPlayer 传入 {startMagnet:fn} 模拟全局播放层存在；缺省=不存在（降级分支）。
  */
 function loadOrchestrator(opts) {
   const toasts = [];
@@ -83,7 +83,8 @@ function loadOrchestrator(opts) {
       confirmPlaybackSwitch: () => {},
       failPlaybackSwitch: (r) => switched.push(r),
     },
-    huilianPage: (opts || {}).huilian,
+    // C3：磁力链不再依赖 SFV.huilianPage.handoff（删页后无此模块），改直连全局播放层。
+    globalPlayer: (opts || {}).globalPlayer,
   };
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'video', 'play-orchestrator.js'), 'utf8'),
@@ -98,25 +99,29 @@ function loadOrchestrator(opts) {
 
 const VIEW = { key: 'k', title: '片子', source: { id: 'drpy:示例', name: '示例' }, vodId: '1' };
 
-test('编排器：磁力集不进播放器，转交 BT 并落失败态', () => {
-  const handed = [];
-  const { P, toasts, opened, switched } = loadOrchestrator({ huilian: { handoff: (m) => { handed.push(m); return true; } } });
+test('编排器：磁力集不进播放器，直连全局播放层起播（不依赖 huilianPage）', () => {
+  const started = [];
+  const { P, toasts, opened, switched, SFV } = loadOrchestrator({
+    globalPlayer: { startMagnet: (m, o) => { started.push([m, o]); return true; } },
+  });
+  assert.strictEqual(SFV.huilianPage, undefined, '编排器不得再依赖汇联页 handoff');
   P.play(VIEW, { index: 0, name: '第1集', url: MAGNET }, { episodes: [] });
-  assert.deepEqual(handed, [MAGNET]);
+  assert.deepEqual(started.map((x) => x[0]), [MAGNET], '应把磁力直交全局播放层');
   assert.equal(opened.length, 0, '绝不得把磁力喂给播放器');
-  assert.match(toasts.join('|'), /BT 下载队列/);
-  assert.equal(switched.length, 1, '热切换状态机要收到失败');
+  assert.match(toasts.join('|'), /BT 流式播放/);
+  assert.equal(switched.length, 0, '已受理起播，不应回滚切换态');
 });
 
-test('编排器：无 BT 页时给出可懂的降级提示', () => {
-  const { P, toasts, opened } = loadOrchestrator({});
+test('编排器：全局播放层不可用时给出可懂的降级提示并落失败态', () => {
+  const { P, toasts, opened, switched } = loadOrchestrator({});
   P.play(VIEW, { index: 0, name: '第1集', url: 'ftp://host/电影.mp4' }, { episodes: [] });
   assert.equal(opened.length, 0);
   assert.match(toasts.join('|'), /需桌面版并配置好 BT/);
+  assert.equal(switched.length, 1, '未受理必须落失败态（既有错误码口径）');
 });
 
 test('编排器：普通 http 直链不受影响', () => {
-  const { P, opened } = loadOrchestrator({ huilian: { handoff: () => { throw new Error('不该被调用'); } } });
+  const { P, opened } = loadOrchestrator({ globalPlayer: { startMagnet: () => { throw new Error('不该被调用'); } } });
   P.play(VIEW, { index: 0, name: '第1集', url: 'https://cdn.example.com/v.m3u8' }, { episodes: [] });
   assert.deepEqual(opened, ['https://cdn.example.com/v.m3u8']);
 });

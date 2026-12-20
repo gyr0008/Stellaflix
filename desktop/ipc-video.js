@@ -523,6 +523,43 @@ function getStreamRuntime(cfg) {
 }
 
 /**
+ * C3 退出清理（main.js before-quit 调用）：停 TorrServer sidecar + 残留任务 remove(deleteFiles=true)。
+ * ----------------------------------------------------------------------------
+ * 口径（主人 2026-12-20 拍板「退出即删」）：
+ *   - 仅处理本会话已装配的运行时；未装配（无播放/无流设置读取）静默跳过——内核此时必未启动；
+ *   - 先停内核再清索引/文件，避免边删边被内核占用目录；
+ *   - 待删 btih = 索引条目 ∪ 磁盘任务目录（覆盖 forget(deleteFiles=false) 的残留账本与孤儿）；
+ *     逐个 store.remove(btih,{deleteFiles:true})，单个失败不阻断其余；
+ *   - qBt「完整下载」任务在另一条链路（download.*），不受影响；
+ *   - 不做「启动对账回收」：不为了清理去拉起内核。
+ * @returns {Promise<{ok:boolean, skipped?:boolean, stopped?:boolean, removed:string[]}>}
+ */
+async function shutdownStreamRuntime() {
+  const rt = _streamRt;
+  if (!rt || !rt.store) return { ok: true, skipped: true, removed: [] };
+  let known = [];
+  try { known = (rt.store.list() || []).map((e) => e && e.btih); } catch (_) { known = []; }
+  let disk = [];
+  try { disk = typeof rt.store.diskBtihs === 'function' ? (rt.store.diskBtihs() || []) : []; } catch (_) { disk = []; }
+  const seen = new Set(known);
+  for (const b of disk) {
+    if (b && !seen.has(b)) { known.push(b); seen.add(b); }
+  }
+  // 先停内核（未启动/已停止时 stop 幂等返回）。
+  try {
+    if (rt.kernel && typeof rt.kernel.stop === 'function') await rt.kernel.stop();
+  } catch (e) {
+    _log('stream-kernel shutdown:', (e && e.message) || e);
+  }
+  const removed = [];
+  for (const btih of known) {
+    if (!btih) continue;
+    try { rt.store.remove(btih, { deleteFiles: true }); removed.push(btih); } catch (_) { /* 单个失败容错 */ }
+  }
+  return { ok: true, stopped: true, removed };
+}
+
+/**
  * B3：用户设置的持久化路径与写入。
  * - userDataPath 由 initIpc({userDataPath}) 注入（main.js 传 app.getPath('userData')）；
  *   未注入时回退 electron app.getPath('userData')；仍拿不到则只改内存不落盘。
@@ -1289,6 +1326,8 @@ function initIpc(options) {
 
 module.exports = {
   initIpc,
+  // C3：退出清理（停 stream-kernel + 残留任务 remove(deleteFiles=true)）
+  shutdownStreamRuntime,
   MPV_COMMAND_ALLOWLIST,
   MPV_PROPERTY_ALLOWLIST,
   // B2/B3 stream-kernel 桥接（通道/错误码/超时供 preload 与单测对齐）

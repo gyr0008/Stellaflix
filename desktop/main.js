@@ -12,7 +12,7 @@ const secondInstanceNotice = require('./second-instance-notice');
 const videoConfig = require('./video-config');
 const mpvController = require('./mpv-controller');
 const downloadManager = require('./download-manager');
-const { initIpc: initVideoIpc } = require('./ipc-video');
+const { initIpc: initVideoIpc, shutdownStreamRuntime: shutdownVideoStreamRuntime } = require('./ipc-video');
 const {
   WallpaperEngineLibrary,
   registerWallpaperEngineScheme,
@@ -7375,6 +7375,11 @@ if (!_lock) {
         }),
         Promise.resolve().then(() => downloadManager.shutdown()).catch((error) => {
           console.warn('[Shutdown] qbt shutdown failed:', error && error.message || error);
+        }),
+        // C3 退出即删：停 TorrServer sidecar + 残留任务 remove(deleteFiles=true)。
+        // 未装配运行时静默跳过；qBt 完整下载任务不受影响。
+        Promise.resolve().then(() => shutdownVideoStreamRuntime()).catch((error) => {
+          console.warn('[Shutdown] stream-kernel cleanup failed:', error && error.message || error);
         }),
       ]);
     })();
