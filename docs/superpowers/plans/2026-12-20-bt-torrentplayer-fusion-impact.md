@@ -111,6 +111,8 @@ SFV.globalPlayer = {
 - bundle：删 SFV_SCRIPTS 后必须 `npm run bundle`，硬性完成标准＝`node tests/run-all.js` 通过且 `npm run bundle:check` 无差异（`build:win` 前置会校验，产物缺失/过期直接失败）。产物不入库。
 - vendor 回收：删世界专属 vendor 前核对 `vendor/maptiler/LICENSES.md` 与 NOTICE/第三方清单口径；harness html 随删。
 - 真机项：删页后入口可达性、全局浮层跨页存活、边看边删时序（eof/关闭/换源）、退出清理——本环境不可得，登记「待真机」。
+
+**C6 收口补充（2026-12-21，本环境不可得）**：在以上基础上补齐本期新增真机项并汇总为主计划 §4.2——导航只剩首页的入口可达性、设置齿轮布局与点击、候选面板观感与推荐理由可读性、退出即删清盘、qBt 自动转连通/收尾（含错误文案归一）、公网 swarm（沿用六期）。逐项清单以主计划 §4.2 为准。
 - 发布包：本期不重打包（C6 登记体积变化后再议）。
 
 ## 10. 移交后续批次
