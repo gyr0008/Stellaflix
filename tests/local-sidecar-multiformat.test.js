@@ -136,6 +136,36 @@ const QRC_PLAIN = [
   '',
 ].join('\n');
 
+// P2 回归：LRC/TXT 正文里的尖括号、花括号属于歌词内容，不得被当字幕标记删掉。
+const LRC_ANGLE_BRACE = [
+  '[00:01.00]a < b 且 c > d {副歌}',
+  '[00:05.00]普通一行',
+  '',
+].join('\n');
+
+// P3-2 回归：Format 重排 Start/End 后仍要按名字取字段。
+const ASS_REORDERED = [
+  '[Script Info]',
+  'Title: 测试',
+  '',
+  '[Events]',
+  'Format: Layer, End, Start, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  'Dialogue: 0,0:00:04.00,0:00:01.00,Default,,0,0,0,,重排句',
+  '',
+].join('\n');
+
+// P3-3 回归：SRT 的 mm:ss,mmm 两段时钟写法。
+const SRT_SHORT_CLOCK = [
+  '1',
+  '00:01,000 --> 00:04,000',
+  '短时钟第一句',
+  '',
+  '2',
+  '05:05,500 --> 07:00,000',
+  '短时钟第二句',
+  '',
+].join('\n');
+
 test('SRT：正例产出正确的行级时间轴与文本', () => {
   const ctx = boot();
   const r = ctx.parseSidecarLyricText(SRT, 'srt');
@@ -263,6 +293,61 @@ test('QRC 明文：圆括号逐字标注产出文本与逐字', () => {
   assert.equal(r.lines[1].text, '第二');
 });
 
+test('P2 回归：LRC 正文的尖括号与花括号原样保留（不删比较符号/装饰文本）', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(LRC_ANGLE_BRACE, 'lrc');
+  assert.equal(r.lines.length, 2);
+  assert.equal(r.lines[0].text, 'a < b 且 c > d {副歌}', '不得剥掉尖括号/花括号内容');
+  assert.equal(r.lines[1].text, '普通一行');
+});
+
+test('P3-1 回归：.txt 内含 SRT 时按内容嗅探出时间轴', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(SRT, 'txt');
+  assert.equal(r.format, 'srt', '应嗅探成 srt');
+  assert.equal(r.lines.length, 2);
+  near(r.lines[0].start, 1.0);
+  near(r.lines[1].start, 5.5);
+  assert.equal(r.lines[1].text, '第二句 加粗');
+});
+
+test('P3-1 回归：.lrc 内含 WebVTT 时按内容嗅探出时间轴', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(VTT, 'lrc');
+  assert.equal(r.format, 'vtt', '应嗅探成 vtt');
+  assert.equal(r.lines.length, 2);
+  assert.equal(r.lines[1].text, '第二句 & 尾声');
+});
+
+test('P3-1 回归：无法嗅探时仍回退扩展名（txt/lrc）', () => {
+  const ctx = boot();
+  const plainTxt = ctx.parseSidecarLyricText('没有时间轴的纯文本', 'txt');
+  assert.equal(plainTxt.format, 'txt');
+  emptyLines(plainTxt);
+  const lrc = ctx.parseSidecarLyricText('[00:01.00]嗅探', 'lrc');
+  assert.equal(lrc.format, 'lrc');
+  near(lrc.lines[0].start, 1.0);
+});
+
+test('P3-2 回归：ASS Format 重排 Start/End 后仍取对时间与正文', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(ASS_REORDERED, 'ass');
+  assert.equal(r.lines.length, 1);
+  near(r.lines[0].start, 1.0, '应按 Format 声明的 Start 索引取值');
+  near(r.lines[0].duration, 3.0, '应按 Format 声明的 End 索引取值');
+  assert.equal(r.lines[0].text, '重排句');
+});
+
+test('P3-3 回归：SRT 接受 mm:ss,mmm 两段时钟', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(SRT_SHORT_CLOCK, 'srt');
+  assert.equal(r.lines.length, 2);
+  near(r.lines[0].start, 1.0);
+  near(r.lines[0].duration, 3.0);
+  near(r.lines[1].start, 305.5);
+  assert.equal(r.lines[1].text, '短时钟第二句');
+});
+
 test('未知扩展名：按内容嗅探格式（SRT/LRC/KRC）', () => {
   const ctx = boot();
   assert.equal(ctx.parseSidecarLyricText(SRT, '').format, 'srt');
@@ -289,8 +374,19 @@ test('readLocalSidecarLyric：File 字节经解码后给出结构化行与 LRC �
   const out = await ctx.readLocalSidecarLyric(file);
   assert.equal(out.format, 'srt');
   assert.equal(out.lines.length, 2);
-  assert.equal(out.text, ctx.serializeLyricLinesToLrc(out.lines));
-  assert.ok(out.text.indexOf('[00:01.000]第一句歌词') >= 0);
+  assert.equal(out.text, '[00:01.000]第一句歌词\n[00:05.500]第二句 加粗', '应显式序列化为标准 LRC');
+});
+
+test('readLocalSidecarLyric：BOM + CRLF 字节仍能解析出时间轴', async () => {
+  const ctx = boot();
+  const raw = String.fromCharCode(0xFEFF) + SRT.replace(/\n/g, '\r\n');
+  const bytes = new Uint8Array(Buffer.from(raw, 'utf8'));
+  const file = { name: 'song.srt', arrayBuffer: async () => bytes };
+  const out = await ctx.readLocalSidecarLyric(file);
+  assert.equal(out.format, 'srt');
+  assert.equal(out.lines.length, 2);
+  near(out.lines[0].start, 1.0);
+  assert.equal(out.lines[1].text, '第二句 加粗', 'CRLF 与 BOM 不应污染正文');
 });
 
 test('readLocalSidecarLyric：解析不出时间轴时退回原始文本', async () => {

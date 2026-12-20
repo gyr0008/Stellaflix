@@ -17,7 +17,8 @@
 //   parseId3v2SyncedLyricFrame / formatLrcTimestamp —— ID3v2 SYLT 同步歌词转 LRC；
 //   同样来自上述退役类（当时经 music-metadata 的 common.lyrics[].syncText），参照库不解析 SYLT。
 // 公开入口：extractLocalMetadataTags / extractEmbeddedCoverSource / extractEmbeddedLyricsText
-//   / readLocalLyricText（旁挂歌词解码入口，由批3-C 引擎 13-local-library-engine.js 调用）。
+//   / readLocalLyricText（兼容保留：引擎已改走 11-local-track-map.js 的 readLocalSidecarLyric，
+//   本函数无生产调用点，仅为旧调用方与单测保留）。
 // ============================================================================
 async function readLocalTextFileBytes(file) {
   if (!file) return null;
@@ -534,14 +535,23 @@ function sidecarLyricDecodeXmlEntities(text) {
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 }
+// 需要剥离字幕标记并折叠空白的格式（字幕/XML 时间轴）：其余格式（lrc/txt/krc/qrc/yrc）
+// 把尖括号、花括号视为正文，只保留硬换行转换与首尾空白清理，避免误删比较符号与装饰文本。
+var LOCAL_SIDECAR_MARKUP_FORMATS = { srt: true, vtt: true, ass: true, ssa: true, ttml: true };
 /**
- * 剥掉字幕/歌词标记：尖括号样式标签、ASS 覆盖标签、硬换行。
+ * 按格式剥标记：字幕/XML 格式剥掉元数据标签、尖括号样式标签、ASS 覆盖标签并折叠空白；
+ * LRC/TXT/KRC/QRC/YRC 不删尖括号/花括号内容，只做硬换行转换与首尾清理。
  * 圆点括号不在这里处理——非数字的括号是歌词正文，数字括号在扫描时间标签时按需剔除。
  * @param {string} text 原文。
- * @returns {string} 剥标记后的文本。
+ * @param {string} format 格式标识。
+ * @returns {string} 清理后的文本。
  */
-function sidecarLyricStripMarkup(text) {
-  return String(text || '')
+function sidecarLyricStripMarkup(text, format) {
+  var raw = String(text || '');
+  if (!LOCAL_SIDECAR_MARKUP_FORMATS[String(format == null ? '' : format).toLowerCase()]) {
+    return raw.replace(/\\[Nnh]/g, ' ').trim();
+  }
+  return raw
     .replace(/\[\s*(?:ti|ar|al|by|re|ve|length|author)\s*:[^\]]*\]/gi, '')
     .replace(/<[^>]*>/g, '')
     .replace(/\{[^}]*\}/g, '')
@@ -684,7 +694,7 @@ function sidecarLyricBuildWords(text, timings, lineStartSec, lineDurSec, source)
  */
 function sidecarLyricParseBody(body, lineStartSec, lineDurSec, source, allowParen) {
   var scanned = sidecarLyricScanInlineTimings(body, lineStartSec * 1000, lineDurSec * 1000, allowParen);
-  var text = sidecarLyricStripMarkup(scanned.text);
+  var text = sidecarLyricStripMarkup(scanned.text, source);
   if (!text) return null;
   var words = sidecarLyricBuildWords(text, scanned.timings, lineStartSec, lineDurSec, source);
   return { text: text, words: words.length ? words : null };
@@ -855,14 +865,15 @@ function parseSrtText(text) {
   var rows = sidecarLyricNormalizeText(text).split('\n');
   var lines = [];
   for (var i = 0; i < rows.length; i++) {
-    var m = rows[i].match(/(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})/);
+    // 小时段可缺省：兼容 mm:ss,mmm 两段写法（标准 SRT 为 hh:mm:ss,mmm）。
+    var m = rows[i].match(/(\d{1,2}:)?(\d{1,2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}:)?(\d{1,2}):(\d{2})[,.](\d{1,3})/);
     if (!m) continue;
     var start = sidecarLyricHmsToSeconds(m[1], m[2], m[3], m[4]);
     var end = sidecarLyricHmsToSeconds(m[5], m[6], m[7], m[8]);
     var bodyRows = [];
     var j = i + 1;
     while (j < rows.length && rows[j].trim()) { bodyRows.push(rows[j]); j++; }
-    var body = sidecarLyricDecodeXmlEntities(sidecarLyricStripMarkup(bodyRows.join(' ')));
+    var body = sidecarLyricDecodeXmlEntities(sidecarLyricStripMarkup(bodyRows.join(' '), 'srt'));
     if (body) lines.push(sidecarLyricMakeLine(start, body, 'srt', end > start ? (end - start) * 1000 : 0));
     i = j - 1;
   }
@@ -877,6 +888,9 @@ function parseAssText(text) {
   var rows = sidecarLyricNormalizeText(text).split('\n');
   var lines = [];
   var inEvents = false;
+  // Format 行可能重排字段，按名字记下 Start/End/Text 的真实索引；缺省即标准 V4+ 顺序。
+  var startIndex = 1;
+  var endIndex = 2;
   var textFieldIndex = 9;
   for (var i = 0; i < rows.length; i++) {
     var row = rows[i];
@@ -889,18 +903,21 @@ function parseAssText(text) {
     if (!inEvents) continue;
     if (/^format\s*:/i.test(trimmed)) {
       var names = trimmed.slice(trimmed.indexOf(':') + 1).split(',').map(function (s) { return s.trim().toLowerCase(); });
-      var idx = names.indexOf('text');
-      if (idx >= 0) textFieldIndex = idx;
+      for (var f = 0; f < names.length; f++) {
+        if (names[f] === 'start') startIndex = f;
+        else if (names[f] === 'end') endIndex = f;
+        else if (names[f] === 'text') textFieldIndex = f;
+      }
       continue;
     }
     if (!/^dialogue\s*:/i.test(trimmed)) continue;
     // 先保护转义逗号，避免正文里的逗号被当成字段分隔。
     var rest = trimmed.slice(trimmed.indexOf(':') + 1).split('\\,').join('\u0001');
     var parts = rest.split(',');
-    if (parts.length <= textFieldIndex) continue;
-    var start = sidecarLyricAssTimeToSeconds(parts[1]);
-    var end = sidecarLyricAssTimeToSeconds(parts[2]);
-    var body = sidecarLyricStripMarkup(parts.slice(textFieldIndex).join(',')).replace(/\u0001/g, ',');
+    if (parts.length <= Math.max(startIndex, endIndex, textFieldIndex)) continue;
+    var start = sidecarLyricAssTimeToSeconds(parts[startIndex]);
+    var end = sidecarLyricAssTimeToSeconds(parts[endIndex]);
+    var body = sidecarLyricStripMarkup(parts.slice(textFieldIndex).join(','), 'ass').replace(/\u0001/g, ',');
     if (body) lines.push(sidecarLyricMakeLine(start, body, 'ass', end > start ? (end - start) * 1000 : 0));
   }
   return { lines: finalizeSidecarLyricLines(lines), offset: 0, format: 'ass', source: 'ass' };
@@ -921,7 +938,7 @@ function parseVttText(text) {
     var bodyRows = [];
     var j = i + 1;
     while (j < rows.length && rows[j].trim()) { bodyRows.push(rows[j]); j++; }
-    var body = sidecarLyricDecodeXmlEntities(sidecarLyricStripMarkup(bodyRows.join(' ')));
+    var body = sidecarLyricDecodeXmlEntities(sidecarLyricStripMarkup(bodyRows.join(' '), 'vtt'));
     if (body) lines.push(sidecarLyricMakeLine(start, body, 'vtt', end > start ? (end - start) * 1000 : 0));
     i = j - 1;
   }
@@ -962,7 +979,7 @@ function parseTtmlText(text) {
     var begin = beginRaw != null ? sidecarLyricTtmlTimeToSeconds(beginRaw) : null;
     if (begin == null) continue;
     var end = endRaw != null ? sidecarLyricTtmlTimeToSeconds(endRaw) : null;
-    var body = sidecarLyricDecodeXmlEntities(sidecarLyricStripMarkup(m[2]));
+    var body = sidecarLyricDecodeXmlEntities(sidecarLyricStripMarkup(m[2], 'ttml'));
     if (!body) continue;
     lines.push(sidecarLyricMakeLine(begin, body, 'ttml', end != null && end > begin ? (end - begin) * 1000 : 0));
   }
@@ -976,7 +993,9 @@ function parseTtmlText(text) {
  */
 function sidecarLyricDetectFormat(text, ext) {
   var e = String(ext == null ? '' : ext).trim().toLowerCase().replace(/^\./, '');
-  if (['srt', 'vtt', 'ass', 'ssa', 'ttml', 'lrc', 'txt', 'yrc', 'krc', 'qrc'].indexOf(e) >= 0) return e;
+  // txt/lrc 不进早退名单：它们的内容可能是字幕/XML，先让内容嗅探说话；
+  // 其余格式名有歧义（如 krc/qrc 同为 [ms,dur] 头），仍按扩展名优先。
+  if (['srt', 'vtt', 'ass', 'ssa', 'ttml', 'yrc', 'krc', 'qrc'].indexOf(e) >= 0) return e;
   var head = sidecarLyricNormalizeText(text).slice(0, 4096);
   if (/^\s*WEBVTT/.test(head)) return 'vtt';
   if (/\[Script Info\]/i.test(head)) return 'ass';
@@ -985,6 +1004,7 @@ function sidecarLyricDetectFormat(text, ext) {
   if (/\d{1,2}:\d{2}[.,]\d{1,3}\s*-->/.test(head)) return 'vtt';
   if (/\[\d+\s*,\s*\d+\]/.test(head)) return 'krc';
   if (/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(head)) return 'lrc';
+  // 嗅探不出来才回退扩展名（含 txt/lrc）。
   return e || 'unknown';
 }
 /**
