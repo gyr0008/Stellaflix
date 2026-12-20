@@ -594,7 +594,7 @@
       var allSettled = rs.units.every(function (x) { return rs.settledKeys[x.key]; });
       if (!allSettled) return;
       rs.fallbackDone = true; // 每轮最多自动回退一次，重试不再重复触发
-      fallbackOwnSource(rs.view, rs.sections);
+      if (rs.hasLegacyUnit !== false) fallbackOwnSource(rs.view, rs.sections);
     });
   }
 
