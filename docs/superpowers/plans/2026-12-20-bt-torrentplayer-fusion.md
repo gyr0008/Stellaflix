@@ -1,0 +1,108 @@
+# 八期 · BT 单页融合计划（结合 TorrentPlayer 调研）
+
+- 日期：2026-12-20
+- 状态：**待主人通关批准，未开工**
+- 上游：六期 `2026-12-19-bt-torrserver-engine-swap.md`（已发布 v0.1.4）；七期草案 `2026-12-20-bt-only-single-nav.md`（本文件为其增补替代版）
+- 调研对象：GitHub `torrentplayer/torrentplayer`（Rust + Tauri v2 + Svelte，Apache-2.0/MIT，v0.3.3，1008 stars，2026-12-15 仍在更新）
+- 主人指令：先调研该仓库并结合进我们的计划；**计划文档先给主人通关，再执行**
+
+## 0. 已确认决策（沿用七期 §0）
+
+1. 影视导航只保留**首页**；「世界」「汇联」整页删除（含一起看、房间/WebRTC/信令、地图瓦片代理等专属依赖）。
+2. **不设首页搜种子入口**；种子选择只在详情页的**多源面板**（用户手动选条目），与 B5 候选面板一致。
+3. **BT 边看边删**：正常播完 / 用户关闭 / 换源即删任务与本地数据（`stream.remove(btih, true)`）；不做常驻任务列表，不做续播任务持久化。
+4. CMS10/Kazumi 维持六期「默认隐藏、设置可开」，与 Torznab 共用多源面板。
+5. 原挂在「汇联」页的流内核/索引器设置入口必须迁出（落首页工具区或既有设置弹窗）。
+6. qBt「完整下载」是用户主动行为，**不受边看边删约束**（B5 失败兜底「转完整下载」保留）。
+
+## 1. 调研结论（TorrentPlayer 是什么、和我们差在哪）
+
+TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-first 引擎 `torrentplayer-swarm`（截止式调度、seek 取消、头尾预热），librqbit 仅作 magnet 元数据解析与可选引擎；播放走本机回环 HTTP range server（`127.0.0.1` 随机端口 + 每会话 token）；UI 为 Svelte，后端 Tauri/Rust。搜索走其自建聚合服务 emberglow.tech（SSE 流式 + fanout 降级），排序用「相关性 → watch score（做种对数 + swarm 健康 + 清晰度/源/HDR/可播放性/CAM/假4K 惩罚）」。另有队列后台下载、续播检查点（10s 双向阈值）、存储上限+天数清理、WireGuard/SOCKS5 kill switch。
+
+**值得吸收的三件事**（子代理调研结论）：一是表驱动标题解析 + 可播放性分级，是防「黑屏/无声」的第一道闸，纯函数易移植；二是「快慢分组聚合 + 2s settle + 只下头尾」用很小代价换近瞬时起播与稳定选源；三是持久化的保守设计——原子写、异常先备份、degraded 不清理、10 秒续播窗口——把兜底做扎实。
+
+**不可照搬**：Tauri/Rust 引擎与 ts-rs DTO；系统 WebView 的 Dolby/DTS 转 AAC（我们用 mpv 原生解码，无此需求）；中心化 emberglow 搜索（合规/隐私，且我们已有 Jackett/Torznab 路线）；WireGuard/kill switch（超范围）；多平台（我们仅 Windows）；量化 benchmark KPI（主人已明确不设）。
+
+## 2. 我们对它的取舍（逐项）
+
+| 借鉴点 | 处置 | 理由 |
+|---|---|---|
+| quality.rs 标题解析 + Playability 五档 + 假4K体积检测（600MiB） | **采用**，新模块实现，不改已冻结的 `quality-core.js` | 提升候选面板可信度；`quality-core.js` 契约与 16 例不动 |
+| rank.rs watch_score（做种对数/swarm 健康/CAM/假4K/不可播放惩罚） | **采用（改造）**，叠加到现有「清晰度优先」排序上作为惩罚项与推荐理由 | 保持既有排序直觉，避免推倒重来；relevance 仍由面板硬过滤负责 |
+| best pick「推荐」标记 + 理由文案 | **采用** | 低成本高感知；理由串来自固定枚举，不含远端原文 |
+| fanout 快慢分组聚合 | **部分采用（默认不做）**：现有多索引器串行/并发≤3 保留；「慢源超时不阻塞整体返回」由 C1 评估，若收益不足则登记遗留 | 现有限流/缓存/2MiB 上限已够稳；分组改造收益有限 |
+| settle 2s + preloadTopResult 预热 | **可选采用（默认关）**：选中候选预取头尾（len/30 夹 24–96MiB + 尾 2MiB） | 体验提升明显，但引入「未观看任务」生命周期与磁盘占用，需专门设计清理 |
+| source.rs 链接护栏（16KiB/16MiB、重定向≤5 禁降级、magnet tracker 限 20） | **按需采用**：仅作用于用户粘贴/导入链接路径；**放开内网/回环**（NAS/Jellyfin/本地内核） | 与既有取舍一致 |
+| queue.json 原子写/异常备份/degraded 不清理 | **不采用**（我们无边看边删任务持久化队列）；其思想并入进度/设置存储审计 | 边看边删后无常驻任务 |
+| progress.rs 10s 续播窗口 | **不采用**（主人已定边看边删、不做续播任务持久化；位置信息按 fromlast 口径） | 需求已否决 |
+| storage.cacheLimitGb/cleanupAfterDays 双阈值清理 | **不做**（后续可议） | 边看边删已大幅降低磁盘占用；本期聚焦单页改造 |
+
+## 3. Batch 任务清单（C0–C6；映射七期 C0–C4）
+
+### C0 只读影响清单与迁移设计（纯文档批，含借鉴对照）
+
+- 产出 `docs/superpowers/plans/2026-12-20-bt-torrentplayer-fusion-impact.md`：两分页逐文件依赖图与死引用清单；全局播放浮层设计；「边看边删」三个触发点（eof/关闭/换源）映射到具体文件与行号；设置入口新落点核实（已知按钮在 `huilian-page.js:513`，弹层为 `SFV.streamKernelSettings.open()`）；`/api/rooms`、`/api/map-tile/`、`/api/world/*`、`world-api.js`/`world-room-api.js` 等独占资源清单；测试与真机影响。
+- 新模块落点草案：`desktop/torznab/quality.js`（标题解析/Playability/假4K）、`desktop/torznab/preload-plan.js`（若采用预热）——C0 核实与现有 `normalize/rank/service` 的边界。
+- 边界：只读；产出后调度侧双子评审（文档批）再进入 C1。
+
+### C1 候选质量分级与排序增强（TorrentPlayer 借鉴核心）
+
+- 新增 `desktop/torznab/quality.js`：词表切分 + `release_like` 门控 + Resolution/Source/HDR/Container/Audio 推断 + Playability 五档 + `suspect_size`（2160p 且体积 < 600MiB）。纯函数、零网络，可被 node:test 与 vm 加载。
+- 扩展 `desktop/torznab/rank.js`：在现有「清晰度↓ 有hash↓ 做种数↓ 体积↓ 标题」之上叠加惩罚/奖励项（做种对数、swarm 健康、CAM/TS/SCR −60、假4K −20、不可播放降级、非视频 −25），并输出固定枚举的理由文案；保持既有比较器与全部旧用例通过。
+- `detail-source.js` 候选面板增加「推荐」徽标与理由串（远端文本一律 textContent）。
+- 完成标准：新增用例覆盖 quality/rank（含 CAM/假4K/无做种降权）；全量回归无新增失败。
+
+### C2 「选中即预热」（可选批，默认关闭；请主人单独拍板）
+
+- 前置（C0 已核实）：`desktop/ipc-video.js:1082` 的 `getUrl(btih, fileIndex, {fromlast})` **无 preload 参数**；内核侧 `desktop/stream-kernel/torrserver-client.js:457 streamUrl(...,{preload,fromlast,stat})` 与 `:292 prefetch(hash)` 已具备预热通道，无需新内核。本批只需扩 `getUrl`/`redactedStreamUrl` 的 preload 透传。
+- 若可行：详情页对 best pick 预取 head=clamp(len/30,24–96MiB)+tail 2MiB；开关 `stellaflix-sfv-preload-best-v1` 默认关；**预热任务必须本会话有效**：离开详情页 / 起播其他源 / 退出应用即 `remove(deleteFiles=true)`，绝不跨会话残留。
+- 若成本或语义风险过高：本批降级为「仅排序+理由」（C1 已完成），预热登记遗留。
+- 完成标准：vm 用例覆盖预热创建/驱逐/清理时机；真机项登记（本环境不可得则标注）。
+
+### C3 全局播放层解耦 + 「边看边删」语义（七期 C1）
+
+- 将 mpv 播控浮层从汇联上下文解耦为**全局浮层**（挂影视根容器，任何页可用）；`torrent-playback` 与 SPECIAL_PROTO 磁力链改直连全局层，去掉 `SFV.huilianPage.handoff` 依赖（现依赖点：`play-orchestrator.js:162`；`huilian-page.js:573-574`）。
+- 边看边删落地：eof（`huilian-player-bar.js` 的 `handleEnded`，现仅 `stopStreamSeeding()=remove(btih,false)`）改为删除任务+文件（`remove(btih,true)`）；用户关闭、换源同理；加代次守卫，确保不误删其它任务（qBt 下载任务不受影响）。移除任务列表渲染与轮询展示。
+- 设置面板在本批做成**可复用弹层**（已存在 `SFV.streamKernelSettings.open()`，仅需新挂载点）。
+- 完成标准：vm 用例覆盖三触发点与删除时机、失败码归一；隔离 QA 不可得标「待真机」；全量回归无新增失败。
+
+### C4 删除「汇联」页与队列壳（七期 C2）
+
+- 删 `huilian-page.js`/`huilian-queue.js` 及汇联专属样式/脚本注册；`huilian-player-bar.js` 若在 C3 抽取为全局浮层则删除原文件（或更名 global 版）。
+- 设置入口落位：首页工具区齿轮 → `SFV.streamKernelSettings.open()`（含流内核与种子索引器面板）。
+- 死链检查：nav/router/index.html 一致性；全仓 grep `huilianPage`/`huilianQueue` 残留为零（文档历史除外）。
+- 用户路径收口为：首页 → 详情 → 多源面板 → 播（边看边删）。
+
+### C5 删除「世界」页全套（七期 C3）
+
+- 删 `page-world.js`、`world-*.js`、`lighthouse/**` 及专属测试；删/收口 `world-api.js`、`world-room-api.js`；`server.js` 删独占端点 `/api/rooms`、`/api/map-tile/{z}/{y}/{x}`、`/api/world/*` REMOVED 收口；index.html 清理脚本与 CSS 注册。
+- 热映 CTA 等对世界的引用：择一删除入口或改指向详情页，并在 C0 文档说明（需 C0 确认 `daily-hot-api.js` 是否被世界页独占）。
+- 完成标准：路由/导航只剩首页；`grep -i world` 仅剩文档历史；全量无新增失败。
+
+### C6 全量回归 + 收口（七期 C4）
+
+- 全量回归两种口径；回填进度表；CHANGELOG 增 v0.1.5 待发版草稿（不发布）；真机清单更新；遗留汇总（含体积变化、是否建议重打包）。
+
+## 4. 需要主人拍板的决策项（执行前）
+
+1. **预热**（C2）：做（默认关）/ 不做 / 只做排序不做预热。推荐「先不做，仅 C1 排序+理由」，预热登记后续版本。
+2. **排序口径**：A＝保持「清晰度优先」叠加惩罚项（改动小，推荐）；B＝改为「相关性→watch score」完全对齐 TorrentPlayer（改动大，需重写比较器与用例）。
+3. **是否引入存储上限/自动清理**：建议本期不做。
+4. **CMS/Kazumi 隐藏开关位置**：维持现详情页/设置内，随设置面板迁移，不新增入口。
+5. **qBt 完整下载任务**：确认不受边看边删约束（本文件 §0.6 已按是处理）。
+
+## 5. 红线
+
+沿用仓库红线：显式路径提交、禁 `-A/-u/.`、stash/reset/push；保留并发 WIP（工作树当前有大量他会话未提交改动，提交一律 hunk 隔离）；每批一次双子 reviewer；测试只增不减；注释/文案中文；异步代次守卫；IPC `{ok,data}/{ok,error}` 形状；远端不可信文本一律 textContent。
+
+## 6. 风险与依赖
+
+- 删世界页会永久移除「一起看」能力（已确认）；服务端僵尸端点须同批清理。
+- 「边看边删」误删会中断播放：删除触发严格绑定 eof/关闭/换源并做代次守卫（C3 重点）。
+- 预热若引入，会产生「未观看任务」；清理时机不清则会退化为常驻垃圾（C2 前提）。
+- 并发会话可能正在改共享文件（nav/router/index.html/server.js/package.json/desktop/ipc-video.js）。
+- 本环境不可得真机/公网 swarm，相关验证一律登记「待真机」。
+
+## 7. 与七期草案的关系
+
+本文件取代 `2026-12-20-bt-only-single-nav.md` 的批次设计（七期 C0–C4 → 本期 C0–C6，其中 C1/C2 为新增借鉴批，C3–C6 对应七期 C1–C4）。七期草案保留为历史；若主人批准本期，C0 文档中应注明该替代关系。
