@@ -16,9 +16,11 @@
  * 口径要点（与上游 Rust 实现对齐，细节见各函数注释）：
  *   - 分词：小写化，保留「数字间点」（如 5.1 / H.264 的 dot 先在 tokens 中保留，
  *     再派生 flat 视图用于相邻词匹配），避免把 5.1 声道拆成两个无关数字。
- *   - release_like 门控：标题须含 分辨率 / 编码 / 年份 至少一类，否则 cam/ts/tc/scr
- *     这类普通英文词不会被当成源标签（"Cambridge" / "Webcam" / "TS Eliot" 不误判）。
- *   - DV 仅在 2160p（4K）下计为杜比视界；1080p 的 "DV" 只是普通词。
+ *   - release_like 门控：标题须含 分辨率 / 编码 之一，或「年份 + 其它发行特征」；
+ *     仅孤立年份不放行（"TS Eliot selected poems 1998" / "SCR blog 2024 recap"
+ *     不会被当成 CAM/TC/SCR/TS）。
+ *   - DV 仅在 2160p（4K）下计为杜比视界；1080p 的 "DV" 只是普通词。任何 DV
+ *     （含裸 `dv`@4K）都隐含 HDR。
  *   - Playability 五档按 容器 + 编码 + 音频 组合判定（内置 webview 播放器视角，规则自定）。
  */
 
@@ -177,6 +179,7 @@ function hdrOf(title) {
   // 「DV 仅 4K 计」：杜比视界标记只在 2160p 下成立；HDR 本身仍由 DV 隐含。
   // 这里不复用 quality-core 的 dv⇒hdr 真值化口径（它会让 1080p 的 "DV camcorder"
   // 误判成 HDR），而是按本模块词表自行判定，语义与 TorrentPlayer 一致。
+  if (dv) hdr = true; // 裸 DV@4K / Dolby Vision 一律隐含 HDR
   const res = resolutionOf(title);
   return { hdr: !!hdr, dolbyVision: !!(dv && res === '2160p') };
 }
@@ -189,6 +192,33 @@ const CAM_WORDS = Object.freeze([
   'camrip', 'hdcam', 'hqcam', 'telesync', 'hdts', 'hdtc', 'telecine',
   'screener', 'dvdscr', 'bdscr', 'webscreener', 'predvd',
 ]);
+
+/**
+ * 「其它发行特征」词：片源/容器/音频/HDR/常见发行版本标记。release_like 门控要求
+ * 「分辨率/编码」或「年份 + 该类特征」，避免孤立年份把 CAM/TC/SCR/TS 普通词当源标签。
+ * 注意：不含裸 `cam`/`tc`/`scr`/`ts`（歧义大）与裸 `dv`（1080p 常见普通词）。
+ */
+const RELEASE_FEATURE_WORDS = Object.freeze([
+  // 容器
+  'mp4', 'm4v', 'mkv', 'webm', 'avi', 'wmv', 'flv', 'm2ts', 'mpg', 'mpeg',
+  // 片源（含无歧义的长词 CAM 家族）
+  'bluray', 'bdrip', 'brrip', 'bdremux', 'remux', 'webdl', 'webrip', 'hdtv', 'pdtv',
+  'dvdrip', 'dvd', 'dvd5', 'dvd9', 'camrip', 'hdcam', 'hqcam', 'telesync', 'hdts',
+  'hdtc', 'telecine', 'screener', 'dvdscr', 'bdscr', 'webscreener', 'predvd',
+  // 音频
+  'aac', 'opus', 'mp3', 'flac', 'vorbis', 'dd', 'ddp', 'ddplus', 'ac3', 'eac3', 'eac',
+  'dts', 'truehd', 'atmos', 'dolby', 'digital',
+  // 视频 / HDR 标记
+  'hdr', 'hdr10', 'hdr10plus', 'hlg', 'dovi', 'dolbyvision', 'vision', 'hevc', 'h265',
+  'h264', 'avc', 'x264', 'x265', 'av1', 'vp9', 'xvid', 'divx',
+  // 发行版本标记
+  'proper', 'repack', 'extended', 'unrated', 'remastered', 'internal', 'limited',
+]);
+
+/** 是否含「其它发行特征」词（用于 release_like 的年份补充证据）。 */
+function hasReleaseFeature(title) {
+  return anyWord(flatTokens(title), RELEASE_FEATURE_WORDS);
+}
 
 /**
  * 来源推断。CAM/TS/SCR 等含糊词只在 release_like 标题里生效；`ts` 只在**非末尾**
@@ -258,7 +288,8 @@ function audioOf(title, releaseLike) {
   if (hasWord(t, 'truehd') || pair(t, 'true', 'hd')) return 'TrueHD';
   if (stem(t, 'dts') || anyWord(t, ['dtshd', 'dtsx', 'dtsma', 'dtses'])) return 'DTS';
   if (ddPlus || stem(t, 'ddp') || hasWord(t, 'eac3') || hasWord(t, 'atmos')
-    || triple(t, 'e', 'ac', '3') || triple(t, 'dolby', 'digital', 'plus')) return 'DD+';
+    || pair(t, 'eac', '3') || triple(t, 'e', 'ac', '3')
+    || triple(t, 'dolby', 'digital', 'plus')) return 'DD+';
   if (stemNonEmpty(t, 'dd') || (releaseLike && hasWord(t, 'dd')) || hasWord(t, 'ac3')
     || pair(t, 'ac', '3') || pair(t, 'dolby', 'digital')) return 'DD';
   return 'Unknown';
@@ -365,11 +396,16 @@ function categoryKindOf(cat) {
     return 'Unknown';
   }
   const low = s.toLowerCase();
-  if (/movie|tv|anime|video|documentar|film|series/.test(low)) return 'Video';
-  if (/audiobook|audio book/.test(low)) return 'Audio';
-  if (/book|comic/.test(low)) return 'NotVideo';
-  if (/audio|music|podcast|flac|mp3|lossless/.test(low)) return 'Audio';
-  if (/software|game|console|app|pc\/|iso|mac|linux|windows/.test(low) || low === 'pc') return 'NotVideo';
+  const t = tokenize(s);
+  // 先判非视频：游戏/软件/系统/镜像优先，避免 "Video Games" 被 video 误伤。
+  if (anyWord(t, ['game', 'games', 'gaming', 'software', 'console', 'consoles',
+    'app', 'apps', 'iso', 'emulator', 'rom', 'roms'])
+    || /\b(?:pc|mac|linux|windows|android)\b/.test(low)) return 'NotVideo';
+  // 有声书优先于书籍（"Audiobooks" / "Audio Book" 不得因 book 落 NotVideo）。
+  if (/\baudiobooks?\b/.test(low) || /\baudio\s+book\b/.test(low)) return 'Audio';
+  if (/\bbooks?\b|\bcomics?\b|\bebooks?\b/.test(low)) return 'NotVideo';
+  if (/\bmovies?\b|\btv\b|\banime\b|\bvideos?\b|\bdocumentar(?:y|ies)\b|\bfilms?\b|\bseries\b/.test(low)) return 'Video';
+  if (/\baudio\b|\bmusic\b|\bpodcasts?\b|\bflac\b|\bmp3\b|\blossless\b/.test(low)) return 'Audio';
   return 'Unknown';
 }
 
@@ -445,8 +481,11 @@ function analyze(input, category, sizeBytes) {
   let resolutionClass = null;
   try { resolutionClass = qualityCore.resolutionClassFromText(title); } catch (_) { resolutionClass = null; }
   const codec = codecOf(title);
+  // release_like：分辨率/编码任一，或「年份 + 其它发行特征」。孤立年份不放行
+  // （避免 "TS Eliot selected poems 1998" / "SCR blog 2024 recap" 误判 CAM）。
+  const hasYear = flatTokens(title).some(isYearWord);
   const releaseLike = resolution !== 'Unknown' || codec !== 'Unknown'
-    || flatTokens(title).some(isYearWord);
+    || (hasYear && hasReleaseFeature(title));
   const src = sourceOf(title, releaseLike);
   const container = containerOf(title);
   const audio = audioOf(title, releaseLike);

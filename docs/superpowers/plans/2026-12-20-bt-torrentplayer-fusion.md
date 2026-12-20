@@ -54,6 +54,15 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 - `detail-source.js` 候选面板增加「推荐」徽标与理由串（远端文本一律 textContent）。
 - 完成标准：新增用例覆盖 quality/rank（含 CAM/假4K/无做种降权）；全量回归无新增失败。
 
+#### C1 返修记录（评审后，2026-12-20；被修提交 `94f3640`）
+
+- **排序口径回归**：比较器键序改回「清晰度 rank ↓ 有 hash ↓ watchScore ↓ 做种数 ↓ 体积 ↓ 标题」，有 hash 为硬口径；相对旧比较器是同 rank 内的行为变化，文件头注释与提交信息均如实描述（不再写「逐位保持」）。
+- **推荐守卫**：`isRecommendable` 前置 `magnet || infoHash`；排序后**首个**满足谓词者打 `recommended:true`（允许首行不推荐、次行起推荐），用例同步反转「非首位不得推荐」断言。
+- **ContentKind 类别接线**：`xml.js` 提取 `<category>` / `attr name="category"`（逗号分隔收敛），`normalize.js` 新增 `categories` 数组字段（只加字段），`rank.js` 维持读取；补 `parseFeed→normalize→aggregate` 管道级用例（`<category>7000` → NotVideo / not_video / −25）。
+- **质量细节**：裸 `DV`@4K 隐含 HDR；`release_like` 收紧为「分辨率/编码，或年份+其它发行特征」（孤立年份不再放行 CAM/TC/SCR/TS）；音频词表补 `EAC-3`/连写变体；`categoryKindOf` 先判 game/software 并加词边界（`Video Games`/`Facebook` 不误伤）；比较器复用已挂载的 `watchScore/qualityInfo`，避免重复 analyze。
+- **测试补强**：新增 `tests/c1-source-picker-recommend.test.js`（vm 沙盒，白名单过滤/文案/键集 parity）；删除凑数与恒真断言；补精确 watchScore（s=50,l=10）、经 normalize 的无 hash/有 hash 回归。
+- **遗留（登记，不改行为）**：① 尾部 `.TS` 仍按扩展名处理（`containerOf` 判 legacy→NeedsFullPlayer，`sourceOf` 不判 telesync）；该判定对真实 telesync 命名存在误伤风险，本批不做行为改动。② fanout「快慢分组聚合」经 C1 评估＝**不做**（现有限流/缓存/2MiB 上限已够稳），继续保留既有串行/并发≤3。③ `qualityInfo`/`watchScore` 透传暂无消费者，仅留作诊断。④ 真机项：候选面板观感与推荐理由可读性待真机复核。
+
 ### C2 「选中即预热」（可选批，默认关闭；请主人单独拍板）
 
 - 前置（C0 已核实）：`desktop/ipc-video.js:1082` 的 `getUrl(btih, fileIndex, {fromlast})` **无 preload 参数**；内核侧 `desktop/stream-kernel/torrserver-client.js:457 streamUrl(...,{preload,fromlast,stat})` 与 `:292 prefetch(hash)` 已具备预热通道，无需新内核。本批只需扩 `getUrl`/`redactedStreamUrl` 的 preload 透传。

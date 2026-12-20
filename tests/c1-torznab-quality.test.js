@@ -34,13 +34,19 @@ test('C1-quality-分词：小写化、数字间点保留、flat 视图供相邻�
     ['movie', 'dd5', '1', 'h', '264', 'web', 'dl']);
 });
 
-test('C1-quality-release 门控：仅分辨率/编码/年份三类证据触发深度解析', () => {
+test('C1-quality-release 门控：分辨率/编码，或「年份 + 其它发行特征」', () => {
   assert.strictEqual(q.isReleaseLike('Movie 1080p'), true, '分辨率');
   assert.strictEqual(q.isReleaseLike('Movie x264'), true, '编码');
-  assert.strictEqual(q.isReleaseLike('Movie 2026'), true, '年份');
+  assert.strictEqual(q.isReleaseLike('Movie 2026 BluRay'), true, '年份 + 片源特征');
+  assert.strictEqual(q.isReleaseLike('Movie 2026'), false, '孤立年份不放行');
   assert.strictEqual(q.isReleaseLike('Cambridge lectures on physics'), false);
   assert.strictEqual(q.isReleaseLike('Webcam basics'), false);
   assert.strictEqual(q.isReleaseLike('DV camcorder repair guide'), false, '裸 DV 不算证据');
+  // 门控收紧反例：仅孤立年份时不得把普通词当 CAM/TC/SCR/TS
+  assert.strictEqual(q.isReleaseLike('TS Eliot selected poems 1998'), false);
+  assert.strictEqual(q.isReleaseLike('SCR blog 2024 recap'), false);
+  assert.strictEqual(q.sourceOf('TS Eliot selected poems 1998'), 'Unknown');
+  assert.strictEqual(q.sourceOf('SCR blog 2024 recap'), 'Unknown');
   // 门控生效：普通英文词不会被当成 CAM
   assert.strictEqual(q.sourceOf('Scrubs complete'), 'Unknown');
   assert.strictEqual(q.sourceOf('TS Eliot poetry reading'), 'Unknown');
@@ -76,7 +82,7 @@ test('C1-quality-Source：CAM/TS/SCR/抢版识别与普通词排除', () => {
     'New Movie (2026) 1080p TS x264',
     'New.Movie.2026.TELESYNC.720p',
     'New Movie 2026 DVDScr XviD',
-    'New Movie 2026 CAM',
+    'New Movie 2026 1080p CAM',
     'New.Movie.2026.HDTC.1080p',
   ];
   for (const t of cams) assert.strictEqual(q.sourceOf(t, true), 'CAM', t);
@@ -96,6 +102,10 @@ test('C1-quality-HDR：hdr/hdr10plus/dovi/dolbyvision；DV 仅 4K 计', () => {
   const dv4k = q.analyze('Movie 2019 4K Dolby Vision x265');
   assert.strictEqual(dv4k.hdr, true);
   assert.strictEqual(dv4k.dolbyVision, true, '4K 的 DV 才算杜比视界');
+  // 裸 DV@4K：词表命中且分辨率 2160p → DV 成立，并隐含 HDR。
+  const dvBare4k = q.analyze('Movie 2019 2160p DV x265');
+  assert.strictEqual(dvBare4k.dolbyVision, true, '裸 DV@4K 计杜比视界');
+  assert.strictEqual(dvBare4k.hdr, true, '裸 DV@4K 隐含 HDR');
   const dv1080 = q.analyze('Movie 2019 1080p Dolby Vision x265');
   assert.strictEqual(dv1080.hdr, true, 'DV 隐含 HDR');
   assert.strictEqual(dv1080.dolbyVision, false, '非 4K 不计 DV');
@@ -123,6 +133,8 @@ test('C1-quality-Audio：web 系优先 + DD/DD+/TrueHD/DTS 组合', () => {
     ['Movie 2024 1080p WEB-DL DD+ 5.1 x264', 'DD+'],
     ['Movie.2024.2160p.WEB-DL.DDP5.1.Atmos.HEVC', 'DD+'],
     ['Movie 2024 1080p WEB E-AC-3 x264', 'DD+'],
+    ['Movie 2024 1080p WEB-DL EAC-3 x264', 'DD+', 'EAC-3 连写变体'],
+    ['Movie.2024.2160p.UHD.BluRay.EAC-3.HEVC', 'DD+', '点分连写变体'],
     ['Movie.2024.720p.HDTV.DD5.1.x264', 'DD'],
     ['Movie 2024 DVDRip AC3 XviD', 'DD'],
     ['Movie 2024 1080p BluRay AC-3 x264', 'DD'],
@@ -207,6 +219,11 @@ test('C1-quality-ContentKind：类别名称串识别', () => {
   assert.strictEqual(q.categoryKindOf('Audiobooks'), 'Audio');
   assert.strictEqual(q.categoryKindOf('Books/EBook'), 'NotVideo');
   assert.strictEqual(q.categoryKindOf('Other'), 'Unknown');
+  // 词边界 + 先判 game/software：避免 Video Games / Facebook 误伤
+  assert.strictEqual(q.categoryKindOf('Video Games'), 'NotVideo', '游戏类别不得因 video 命中');
+  assert.strictEqual(q.categoryKindOf('PC Game'), 'NotVideo');
+  assert.strictEqual(q.categoryKindOf('Xbox Console'), 'NotVideo');
+  assert.strictEqual(q.categoryKindOf('Facebook'), 'Unknown', '整串 book 子串不得误判');
 });
 
 // ===========================================================================

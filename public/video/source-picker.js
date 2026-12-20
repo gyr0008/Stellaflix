@@ -835,6 +835,8 @@
       renderErrorWidget: renderErrorWidget, removeErrorWidget: removeErrorWidget,
       syncErrorWidget: syncErrorWidget, toastMsg: toastMsg,
       badgeModelFor: badgeModelFor, visibleEntries: visibleEntries,
+      // C1：推荐模型白名单/映射的可测出口（仅供测试；不影响面板行为）。
+      recommendModel: recommendModel, REASON_LABELS: REASON_LABELS,
       collectSourceKinds: collectSourceKinds, applyPanelView: applyPanelView,
       renderFilterBar: renderFilterBar, getFilterBox: function () { return filterBoxEl; },
       getGroups: function () { return groups; }

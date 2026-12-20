@@ -6,7 +6,11 @@
  * 六期 Batch B4（发现层）新增。
  *
  * 把 XML/JSON 解析出的原始条目统一成渲染层/后续批次可消费的形状：
- *   { title, sizeBytes, seeders, leechers, infoHash, magnet, link }
+ *   { title, sizeBytes, seeders, leechers, infoHash, magnet, link, categories }
+ *
+ * categories 为 C1 新增字段（Torznab `<category>` / `attr name="category"`），
+ * 只加字段，不改变既有字段、去重键与导出面；质量分级（rank/quality）读取它做
+ * ContentKind 判定。
  *
  * 去重键 = 归一后的 info-hash（40 位小写 hex）。base32（32 字符）与 hex 视为同一种子，
  * 口径直接复用 desktop/stream-kernel/btih.js 的纯函数（不另立一套换算，避免渲染层/
@@ -27,6 +31,25 @@ function toInt(v) {
 /** 从任意文本里取 magnet/裸 hash，归一为 hex；无则 null。 */
 function pickInfoHash(text) {
   return btih.normalizeBtih(text);
+}
+
+/**
+ * 类别归一（C1 新增）：`raw.categories`（XML `<category>` / JSON 数组）优先，
+ * `attrs.category`（torznab/newznab attr）补充；去重、保持顺序，缺省为空数组。
+ */
+function normalizeCategories(raw, attrs) {
+  const out = [];
+  const pushVal = (v) => {
+    if (v == null) return;
+    const parts = Array.isArray(v) ? v : String(v).split(/[\s,]+/);
+    for (let i = 0; i < parts.length; i++) {
+      const s = String(parts[i]).trim();
+      if (s && out.indexOf(s) < 0) out.push(s);
+    }
+  };
+  if (raw && typeof raw === 'object') pushVal(raw.categories);
+  if (attrs && typeof attrs === 'object') pushVal(attrs.category);
+  return out;
 }
 
 /**
@@ -82,6 +105,7 @@ function normalizeEntry(raw) {
     infoHash: infoHash || '',
     magnet,
     link,
+    categories: normalizeCategories(raw, attrs),
   };
 }
 

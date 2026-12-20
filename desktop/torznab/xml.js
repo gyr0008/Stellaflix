@@ -81,6 +81,36 @@ function collectSelfClosing(block, tag) {
 }
 
 /**
+ * 提取条目类别：`<category>` 元素值、`<category value="...">`、torznab/newznab
+ * `attr name="category"`（复用已解析 attrs）。允许逗号/空白分隔的多类别串。
+ * @returns {string[]} 去重后的类别值（原样字符串，不做数值归一）
+ */
+function collectCategories(block, attrs) {
+  const out = [];
+  const pushText = (text) => {
+    const v = decodeXmlEntities(stripCdata(String(text == null ? '' : text))).trim();
+    if (!v) return;
+    const parts = v.split(/[\s,]+/);
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] && out.indexOf(parts[i]) < 0) out.push(parts[i]);
+    }
+  };
+  const catTags = collectSelfClosing(block, 'category');
+  for (let i = 0; i < catTags.length; i++) {
+    const val = readAttr(catTags[i], 'value');
+    if (val) pushText(val);
+  }
+  const pairRe = /<category\b[^>]*>([\s\S]*?)<\/category>/gi;
+  let m;
+  while ((m = pairRe.exec(block)) !== null) pushText(m[1]);
+  if (attrs && typeof attrs === 'object') {
+    const byName = attrs.category || attrs.Category;
+    if (byName != null && byName !== '') pushText(byName);
+  }
+  return out;
+}
+
+/**
  * 解析 Torznab Atom/RSS XML。
  * @param {string} text
  * @returns {{ok:boolean, items?:Array<object>, reason?:string, truncated?:boolean}}
@@ -123,6 +153,7 @@ function parseTorznabXml(text) {
       pubDate: matchTag(block, 'pubDate'),
       enclosureUrl,
       enclosureType,
+      categories: collectCategories(block, attrs),
       attrs,
     });
   }
@@ -160,6 +191,16 @@ function parseTorznabJson(text) {
     if (r.attrs && typeof r.attrs === 'object') {
       Object.keys(r.attrs).forEach((k) => { attrs[String(k).toLowerCase()] = r.attrs[k]; });
     }
+    // 类别：数组原样收敛为字符串数组；单串按逗号/空白拆（与 XML 口径一致）。
+    const catsRaw = pick('categories', 'category', 'cat');
+    const cats = [];
+    const catParts = Array.isArray(catsRaw)
+      ? catsRaw.map((x) => String(x))
+      : String(catsRaw || '').split(/[\s,]+/);
+    for (let ci = 0; ci < catParts.length; ci++) {
+      const cv = catParts[ci].trim();
+      if (cv && cats.indexOf(cv) < 0) cats.push(cv);
+    }
     // JSON 常见字段名 → torznab attr 口径（seeders/leechers/infohash）
     const seeders = pick('seeders', 'seeders_count', 'Seeders');
     const leechers = pick('leechers', 'leechers_count', 'Leechers');
@@ -175,6 +216,7 @@ function parseTorznabJson(text) {
       pubDate: String(pick('pubDate', 'date', 'published') || ''),
       enclosureUrl: String(pick('magnetUri', 'magnet_uri', 'magnet', 'enclosureUrl') || '').trim(),
       enclosureType: '',
+      categories: cats,
       attrs,
     });
   }

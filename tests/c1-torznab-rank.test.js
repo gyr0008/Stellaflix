@@ -4,10 +4,12 @@
  * 八期 C1：Torznab 排序增强契约（desktop/torznab/rank.js）。
  * ----------------------------------------------------------------------------
  * 覆盖计划 §3-C1 完成标准：
- *   - 既有「清晰度↓ 有hash↓ 做种数↓ 体积↓ 标题」基线逐位不变；
+ *   - 排序键序：rank ↓ 有 hash ↓ watchScore ↓ 做种数 ↓ 体积 ↓ 标题；
+ *     rank 与「有 hash」是硬口径，watchScore 只影响同档同 hash 内的次级次序
+ *     （相对旧比较器是同 rank 内的行为变化，不再宣称逐位保持）；
  *   - watch score：做种对数 8*ln(1+s)、swarm 健康 4*s/(s+l)、无/少/未知做种降权；
  *   - CAM/TS/SCR 重罚、suspect_size −20 且不享 4K 分、不可播放降级、非视频 −25；
- *   - 结构化 reason 键（英文固定枚举）；best pick 的 recommended 谓词。
+ *   - 结构化 reason 键（英文固定枚举）；best pick 的推荐守卫与「首个满足谓词者」。
  *
  * 运行：node --test tests/c1-torznab-rank.test.js
  */
@@ -16,6 +18,7 @@ const assert = require('node:assert');
 
 const rank = require('../desktop/torznab/rank');
 const normalize = require('../desktop/torznab/normalize');
+const xml = require('../desktop/torznab/xml');
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -42,16 +45,13 @@ const ALLOWED_REASONS = [
 //  一、既有基线不回归
 // ===========================================================================
 
-test('C1-rank-基线：旧排序口径逐位保持（清晰度↓ 做种↓ 体积↓ 标题↑）', () => {
+test('C1-rank-基线：全同 hash 状态下与旧排序口径一致（清晰度↓ 做种↓ 体积↓ 标题↑）', () => {
   const items = [
     item('B 1080p', 900, 5), item('A 1080p', 900, 5), item('C 4K', 100, 0),
     item('D 1080p', 900, 9), item('E 1080p', 100, 9), item('F 2160p', 10, 1),
   ];
   assert.deepStrictEqual(rank.aggregate(items).results.map((x) => x.title),
     ['F 2160p', 'C 4K', 'D 1080p', 'E 1080p', 'A 1080p', 'B 1080p']);
-  // 稳定性：两次聚合一致
-  assert.deepStrictEqual(rank.aggregate(items).results.map((x) => x.title),
-    rank.aggregate(items).results.map((x) => x.title));
 });
 
 test('C1-rank-基线：无 hash 保留但排在有种之后；去重做种取最大', () => {
@@ -121,7 +121,6 @@ test('C1-rank-惩罚：CAM 重罚（−60）且理由含 cam', () => {
 test('C1-rank-惩罚：suspect_size −20 且不享 4K 分', () => {
   const fake4k = item('Movie 2160p HEVC', 100 * MIB, 5);
   const sameHd = item('Movie 1080p HEVC', 100 * MIB, 5);
-  assert.ok(fake4k.title.length > 0);
   assert.ok(rank.watchScore(fake4k) < rank.watchScore(sameHd), '假 4K 分数低于同做种 1080p');
   assert.ok(rank.reasonKeysOf(fake4k).indexOf('suspect_size') >= 0);
   // 「不享 4K 分」：真 4K 比假 4K 恰好多 UHD_BONUS 与惩罚之差
@@ -166,35 +165,48 @@ test('C1-rank-理由：全部为固定英文枚举，顺序稳定', () => {
     assert.ok(Array.isArray(r.reasonKeys));
     for (const k of r.reasonKeys) assert.ok(ALLOWED_REASONS.indexOf(k) >= 0, '非法理由键 ' + k);
   }
-  assert.deepStrictEqual(rank.reasonKeysOf(items[0]), rank.reasonKeysOf(items[0]));
 });
 
-test('C1-rank-推荐：综合首位且可做种/非CAM/非假4K/可播放 → recommended', () => {
+test('C1-rank-推荐：首个满足谓词者 recommended（允许首行无推荐、次行起推荐）', () => {
   const good = item('Movie 1080p BluRay AAC mp4', 2 * GIB, 42, { infoHash: 'a'.repeat(40) });
   const other = item('Movie 1080p WEB-DL x264', 1 * GIB, 7, { infoHash: 'b'.repeat(40) });
   const agg = rank.aggregate([other, good]);
-  assert.strictEqual(agg.results[0].recommended, true, '健康首位应推荐');
-  assert.strictEqual(agg.results[1].recommended, undefined, '非首位不得推荐');
+  assert.strictEqual(agg.results[0].recommended, true, '健康首选应推荐');
+  assert.strictEqual(agg.results.filter((r) => r.recommended).length, 1, '全表至多一个推荐');
 });
 
-test('C1-rank-推荐：不满足谓词时不设 recommended（假4K/CAM/不可播放）', () => {
-  // 假 4K：清晰度优先仍居首，但 suspect_size → 不推荐
+test('C1-rank-推荐：首位不满足谓词时顺延到次位（假4K/CAM/不可播放）', () => {
+  // 假 4K：清晰度优先仍居首，但 suspect_size → 不推荐，次位补上。
   const fake4k = item('Fake 2160p HEVC', 100 * MIB, 5, { infoHash: 'c'.repeat(40) });
   const good = item('Good 1080p BluRay AAC mp4', 2 * GIB, 42, { infoHash: 'd'.repeat(40) });
   let agg = rank.aggregate([fake4k, good]);
   assert.strictEqual(agg.results[0].title.indexOf('Fake'), 0);
   assert.strictEqual(agg.results[0].recommended, undefined, '假 4K 不得推荐');
+  assert.strictEqual(agg.results[1].recommended, true, '次位满足谓词者应推荐');
 
-  // CAM：做种极高时仍可居首，但 source=CAM → 不推荐
+  // CAM：做种极高时仍可居首，但 source=CAM → 不推荐，次位补上。
   const cam = item('Cam 1080p CAM x264', 2 * GIB, 100000, { infoHash: 'e'.repeat(40) });
   agg = rank.aggregate([cam, good]);
   assert.strictEqual(agg.results[0].title.indexOf('Cam'), 0);
   assert.strictEqual(agg.results[0].recommended, undefined, 'CAM 不得推荐');
+  assert.strictEqual(agg.results[1].recommended, true, '次位满足谓词者应推荐');
 
-  // 不可播放：DTS 音频内置解不了 → 不推荐
+  // 不可播放：DTS 音频内置解不了 → 不推荐，次位补上。
   const dts = item('Dts 1080p BluRay DTS x264', 2 * GIB, 1000, { infoHash: 'f'.repeat(40) });
   agg = rank.aggregate([dts, good]);
   assert.strictEqual(agg.results[0].recommended, undefined, '不可播放不得推荐');
+  assert.strictEqual(agg.results[1].recommended, true, '次位满足谓词者应推荐');
+});
+
+test('C1-rank-推荐守卫：必须携带 magnet/infoHash 才可推荐', () => {
+  const bare = item('Bare 1080p BluRay AAC mp4', 2 * GIB, 42); // 无 infoHash/magnet
+  let agg = rank.aggregate([bare]);
+  assert.strictEqual(agg.results[0].recommended, undefined, '无可播链接不得推荐');
+
+  const magnet = item('Mag 1080p BluRay AAC mp4', 2 * GIB, 42,
+    { magnet: 'magnet:?xt=urn:btih:' + 'a'.repeat(40) });
+  agg = rank.aggregate([magnet]);
+  assert.strictEqual(agg.results[0].recommended, true, 'magnet 满足可播链接守卫');
 });
 
 test('C1-rank-理由：渲染层可用字段齐全（qualityInfo/watchScore/reasonKeys）', () => {
@@ -207,4 +219,62 @@ test('C1-rank-理由：渲染层可用字段齐全（qualityInfo/watchScore/reas
   assert.strictEqual(r.qualityInfo.audio, 'AAC');
   assert.strictEqual(r.qualityInfo.playability, 'Plays');
   assert.strictEqual(r.qualityInfo.contentKind, 'Video');
+});
+
+// ===========================================================================
+//  四、精确数值与端到端管道（parseFeed → normalize → aggregate）
+// ===========================================================================
+
+test('C1-rank-watchScore：精确数值（s=50, l=10，无惩罚项）', () => {
+  const it = item('X 1080p x264', GIB, 50, { leechers: 10 });
+  const want = 8 * Math.log(51) + 4 * (50 / 60);
+  assert.ok(Math.abs(rank.watchScore(it) - want) < 1e-9,
+    'watchScore 应为 8*ln(1+s) + 4*s/(s+l)，实际 ' + rank.watchScore(it));
+});
+
+test('C1-rank-排序硬口径：经 normalize 管道，有 hash 低做种仍先于无 hash 高做种', () => {
+  const entries = [
+    normalize.normalizeEntry({
+      title: 'NoHash 1080p x264', size: '100',
+      attrs: { seeders: '1000', leechers: '10' },
+    }),
+    normalize.normalizeEntry({
+      title: 'Hash 1080p x264', size: '100',
+      attrs: { infohash: 'a'.repeat(40), seeders: '1', leechers: '0' },
+    }),
+  ];
+  const agg = rank.aggregate(entries);
+  assert.strictEqual(agg.results.length, 2);
+  assert.notStrictEqual(agg.results[0].infoHash, '', '有 hash 者居前（即使做种远低）');
+  assert.strictEqual(agg.results[1].infoHash, '', '无 hash 者居后');
+});
+
+test('C1-rank-ContentKind：parseFeed→normalize→aggregate 管道识别 <category>7000', () => {
+  const entry = (cat, idx, hex) =>
+    '<item><title>Algorithms textbook</title>' +
+    '<link>https://idx.test/' + idx + '</link>' +
+    '<category>' + cat + '</category>' +
+    '<enclosure url="magnet:?xt=urn:btih:' + hex + '" type="application/x-bittorrent"/>' +
+    '<torznab:attr name="seeders" value="42"/>' +
+    '<torznab:attr name="leechers" value="1"/>' +
+    '</item>';
+  const feed = '<?xml version="1.0" encoding="utf-8"?><rss version="2.0" ' +
+    'xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>' +
+    entry(7000, 'nv', 'b'.repeat(40)) + entry(2000, 'vid', 'c'.repeat(40)) +
+    '</channel></rss>';
+
+  const parsed = xml.parseFeed(feed);
+  assert.strictEqual(parsed.ok, true);
+  const entries = normalize.normalizeEntries(parsed.items);
+  assert.deepStrictEqual(entries.map((e) => e.categories), [['7000'], ['2000']],
+    '类别必须经 normalize 进入归一条目');
+
+  const agg = rank.aggregate(entries);
+  const nv = agg.results.filter((r) => r.qualityInfo.contentKind === 'NotVideo')[0];
+  const vid = agg.results.filter((r) => r.qualityInfo.contentKind === 'Video')[0];
+  assert.ok(nv && vid, '两类条目均应保留');
+  assert.ok(nv.reasonKeys.indexOf('not_video') >= 0, '非视频理由键');
+  assert.ok(nv.reasonKeys.indexOf('audio_content') < 0);
+  assert.ok(Math.abs((vid.watchScore - nv.watchScore) - 25) < 1e-9,
+    '非视频惩罚恒为 25（经管道）');
 });

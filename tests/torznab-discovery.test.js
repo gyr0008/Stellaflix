@@ -220,7 +220,7 @@ test('B4-xml：无 info-hash 的条目保留但键为 null', () => {
   assert.strictEqual(normalize.dedupeKey(item), null);
   assert.strictEqual(normalize.normalizeEntry({ title: '   ' }), null, '空标题丢弃');
   assert.deepStrictEqual(norm(normalize.normalizeEntries([null, {}, { title: 'X' }])), [
-    { title: 'X', sizeBytes: 0, seeders: null, leechers: null, infoHash: '', magnet: '', link: '' },
+    { title: 'X', sizeBytes: 0, seeders: null, leechers: null, infoHash: '', magnet: '', link: '', categories: [] },
   ]);
 });
 

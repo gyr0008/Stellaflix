@@ -8,16 +8,20 @@
  * 口径（计划 §4 B4 特殊要求 + C1，钉死）：
  *   1) 去重键 = 归一 hex info-hash（base32/hex 同种，见 normalize.js）；
  *      同一 info-hash 只保留一条（索引器顺序优先），做种数取各来源最大值。
- *   2) 无 info-hash 的结果**保留**但降权：排在有种结果之后。
- *   3) 排序基线：清晰度词表 rank（qualityCore.resolutionClassFromText，主进程直接
- *      复用渲染层同源纯函数，不另立词表）↓ 有 hash ↓ 做种数 ↓ 体积 ↓ 标题字典序。
- *   4) C1 叠加 watch score（TorrentPlayer rank.rs 思路，改造为「清晰度优先」的次级权重）：
- *      rank ↓ watchScore ↓ 有 hash ↓ 做种数 ↓ 体积 ↓ 标题。watchScore 由
- *      做种对数 8*ln(1+s)、swarm 健康 4*s/(s+l)、4K 奖励、CAM/TS/SCR/假4K/
- *      不可播放/非视频惩罚构成；既有的「同 rank 内做种多者先、体积大者先、
- *      标题字典序」在旧用例上逐位保持（见 tests/torznab-discovery.test.js）。
+ *   2) 无 info-hash 的结果**保留**但降权：同档位内排在有种结果之后。
+ *   3) 排序键序：清晰度词表 rank（qualityCore.resolutionClassFromText，主进程直接
+ *      复用渲染层同源纯函数，不另立词表）↓ 有 hash ↓ watchScore ↓ 做种数 ↓ 体积 ↓
+ *      标题字典序。rank 与「有 hash」是硬口径，先于 C1 的 watchScore 软权重，
+ *      因此无 hash 的高做种条目仍排到有 hash 的低做种条目之后（B4 契约回归）。
+ *   4) C1 叠加 watch score（TorrentPlayer rank.rs 思路，作为同 rank/同 hash 内的
+ *      次级权重）：由做种对数 8*ln(1+s)、swarm 健康 4*s/(s+l)、4K 奖励、CAM/TS/SCR/
+ *      假4K/不可播放/非视频惩罚构成。加入 watchScore 后，同 rank 内的相对次序由
+ *      「做种数 ↓ 体积 ↓ 标题」变为「watchScore ↓ 做种数 ↓ 体积 ↓ 标题」，
+ *      既有夹具仅在「全部同 hash 状态」时与原顺序一致（tests/torznab-discovery.test.js）；
+ *      这是 C1 刻意引入的通用行为变化，不再是「逐位保持」。
  *   5) 每条输出结构化 reason 键（英文固定枚举数组）+ qualityInfo + watchScore；
- *      综合排序首位且「可做种、非 CAM、非假 4K、可播放」时打 recommended:true。
+ *      排序后**首个**满足「可做种、非 CAM、非假 4K、可播放、有 magnet/infoHash」
+ *      的条目打 recommended:true（允许首行不可推荐、次行起推荐）。
  *      人类可读文案由渲染层映射（主进程不拼中文长句，也不外泄远端原文）。
  *
  * 纯函数、零网络，可被 node:test + vm 沙盒直接加载。
@@ -143,10 +147,11 @@ function reasonKeysOf(item) {
   return out;
 }
 
-/** best pick 谓词：综合排序首位 + 可做种 + 非 CAM + 非假 4K + 可播放。 */
+/** best pick 谓词：有可播链接 + 可做种 + 非 CAM + 非假 4K + 可播放。 */
 function isRecommendable(item) {
   const a = qualityInfoOf(item);
   const seeders = numOrNullOrZero(item && item.seeders);
+  if (!(item && (item.magnet || item.infoHash))) return false;
   if (seeders === null || seeders <= 0) return false;
   if (a.source === 'CAM') return false;
   if (a.suspectSize) return false;
@@ -190,7 +195,10 @@ function aggregate(items) {
 
   const all = Array.from(byKey.values()).concat(noHash).map(decorate);
   all.sort(compareResults);
-  if (all.length && isRecommendable(all[0])) all[0].recommended = true;
+  // 推荐标记：排序后首个满足谓词者（不要求一定是首位；首位不可推荐时顺延）。
+  for (let i = 0; i < all.length; i++) {
+    if (isRecommendable(all[i])) { all[i].recommended = true; break; }
+  }
   return {
     results: all,
     stats: {
@@ -202,22 +210,35 @@ function aggregate(items) {
   };
 }
 
+/** 复用 decorate 已挂载的 qualityInfo.resolutionClass（未装饰条目回退实时推断）。 */
+function rankOfItem(x) {
+  const qi = x && x.qualityInfo;
+  if (qi && typeof qi === 'object') return rankOf(qi.resolutionClass);
+  return rankOf(resolutionClassOf(x && x.title));
+}
+
+/** 复用 decorate 已挂载的 watchScore（未装饰条目回退实时计算），避免比较器重复 analyze。 */
+function scoreOfItem(x) {
+  if (x && typeof x.watchScore === 'number' && Number.isFinite(x.watchScore)) return x.watchScore;
+  return watchScore(x);
+}
+
 /**
- * 稳定比较器：rank ↓、watchScore ↓、有 hash ↓、做种数 ↓、体积 ↓、标题 ↑。
- * 未知档（rank=-1）排在已知档之后；同 rank 时 watchScore 高者优先。
+ * 稳定比较器：rank ↓、有 hash ↓、watchScore ↓、做种数 ↓、体积 ↓、标题 ↑。
+ * 未知档（rank=-1）排在已知档之后；同 rank 时有种优先，再比 watchScore。
  */
 function compareResults(a, b) {
-  const ra = rankOf(resolutionClassOf(a && a.title));
-  const rb = rankOf(resolutionClassOf(b && b.title));
+  const ra = rankOfItem(a);
+  const rb = rankOfItem(b);
   if (ra !== rb) return rb - ra;
-
-  const wa = watchScore(a);
-  const wb = watchScore(b);
-  if (wa !== wb) return wb - wa;
 
   const ha = a && a.infoHash ? 1 : 0;
   const hb = b && b.infoHash ? 1 : 0;
   if (ha !== hb) return hb - ha;
+
+  const wa = scoreOfItem(a);
+  const wb = scoreOfItem(b);
+  if (wa !== wb) return wb - wa;
 
   const sa = a && (a.seeders === null || a.seeders === undefined) ? 0 : a.seeders;
   const sb = b && (b.seeders === null || b.seeders === undefined) ? 0 : b.seeders;
