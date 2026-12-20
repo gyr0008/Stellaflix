@@ -33,6 +33,16 @@
         "from": "licenses/media",
         "to": "resources/licenses/media",
         "filter": ["**/*"]
+      },
+      {
+        "from": "_up_/resources/torrserver",
+        "to": "resources/torrserver",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "licenses/torrserver",
+        "to": "resources/licenses/torrserver",
+        "filter": ["**/*"]
       }
     ],
     "afterPack": "build/after-pack.js",
