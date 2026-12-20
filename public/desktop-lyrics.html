@@ -752,7 +752,8 @@
         console.warn('[DesktopLyrics] custom font register failed', e);
       }
     }
-    // 逐字模型统一经 preload 桥规范化（码点口径折算为 UTF-16 码元偏移）；桥不可用时退回原始对象。
+    // 逐字模型统一经 preload 桥规范化；码点→UTF-16 的折算由生产者负责，
+    // 桥只做形状兜底与夹取，不再二次换算（桥不可用时退回原始对象）。
     function normalizeIncomingLineModel(line) {
       try {
         if (window.desktopOverlay && typeof window.desktopOverlay.normalizeLyricsLine === 'function') {
@@ -791,7 +792,15 @@
         var c0 = Math.max(0, Math.min(len, Math.floor(Number(w.c0) || 0)));
         var c1 = Math.max(c0, Math.min(len, Math.ceil(Number(w.c1) || c0)));
         if (c1 <= c0) continue;
-        list.push({ text: text.slice(c0, c1), c0: c0, c1: c1, word: true, el: null });
+        list.push({
+          text: text.slice(c0, c1),
+          c0: c0,
+          c1: c1,
+          start: Number(w.start),
+          duration: Number(w.duration),
+          word: true,
+          el: null
+        });
       }
       list.sort(function (a, b) { return a.c0 - b.c0 || a.c1 - b.c1; });
       var merged = [], cursor = 0;
@@ -827,12 +836,14 @@
       }
       line.classList.add('words');
       wordSegments = buildDesktopLyricSegments(text, words);
+      var hasWordSpan = false;
       for (var i = 0; i < wordSegments.length; i++) {
         var seg = wordSegments[i];
         if (!seg.word) {
           line.appendChild(document.createTextNode(seg.text));
           continue;
         }
+        hasWordSpan = true;
         var span = document.createElement('span');
         span.className = 'w';
         span.textContent = seg.text;
@@ -842,6 +853,8 @@
       for (var j = 0; j < wordSegments.length; j++) {
         if (wordSegments[j].el) wordSegments[j].el.style.color = state.displayColors.primary;
       }
+      // 有关键词模式但没产出有效词 span 时退出逐字模式，避免整行渐变关闭却无着色。
+      if (!hasWordSpan) line.classList.remove('words');
     }
     function measureDesktopLyricTextWidth(text, fontSize) {
       ctx.save();
@@ -863,8 +876,21 @@
       if (wordRangeKey === key && wordRanges.length) return wordRanges;
       var fullText = line.textContent || '';
       var fullWidth = measureDesktopLyricTextWidth(fullText, renderedFontSize);
+      // 词区间按时间轴计算：p0/p1 与生产者 start/duration、line.start/end 同坐标系；
+      // 仅当行或词的时间数据缺失/异常时才回退到水平宽度占比。
+      var timeModel = state.line;
+      var lineStart = Number(timeModel && timeModel.start);
+      var lineEnd = Number(timeModel && timeModel.end);
+      var timeSpan = isFinite(lineStart) && isFinite(lineEnd) ? lineEnd - lineStart : 0;
       wordRanges = wordSegments.map(function (seg) {
         if (!seg.word) return null;
+        var wStart = Number(seg.start);
+        var wDuration = Number(seg.duration);
+        if (timeSpan > 0 && isFinite(wStart) && isFinite(wDuration) && wDuration >= 0) {
+          var tp0 = clamp((wStart - lineStart) / timeSpan, 0, 1, 0);
+          var tp1 = clamp((wStart + wDuration - lineStart) / timeSpan, 0, 1, tp0);
+          return { p0: tp0, p1: clamp(Math.max(tp1, tp0), tp0, 1, tp0) };
+        }
         var p0 = measureDesktopLyricTextWidth(fullText.slice(0, seg.c0), renderedFontSize) / fullWidth;
         var p1 = measureDesktopLyricTextWidth(fullText.slice(0, seg.c1), renderedFontSize) / fullWidth;
         return { p0: clamp(p0, 0, 1, 0), p1: clamp(Math.max(p1, p0), p0, 1, p0) };

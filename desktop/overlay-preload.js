@@ -23,9 +23,25 @@ function wordFillFraction(p0, p1, p) {
   return Math.max(0, Math.min(1, (x - a) / (b - a)));
 }
 
+// 码点下标 → UTF-16 码元偏移（代理对算 2 个码元）。
+function codepointToUtf16(text, cpIndex) {
+  let n = Number(cpIndex);
+  if (!isFinite(n) || n <= 0) return 0;
+  let offset = 0, cp = 0;
+  for (let i = 0; i < text.length && cp < n; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xDC00 && low <= 0xDFFF) { offset += 2; i++; cp++; continue; }
+    }
+    offset += 1; cp++;
+  }
+  return offset;
+}
+
 // 规范化浮窗歌词行模型：只做形状与数值兜底，不改语义。
-// 关键是 c0/c1 统一折算为 UTF-16 码元偏移（旁挂解析可能给码点下标），
-// 消费方（舞台/浮窗）按字符串切片使用，口径必须一致。
+// c0/c1 的码点→UTF-16 折算由生产者统一负责；此处仅在切片无法还原逐字文本时
+// 做一次性判定（先按码点重算，再 indexOf 兜底），已正确的下标原样保留，不二次换算。
 function normalizeLyricsLine(line) {
   if (!line || typeof line !== 'object') return null;
   const safe = Object.assign({}, line);
@@ -39,7 +55,6 @@ function normalizeLyricsLine(line) {
   safe.wordsDegraded = safe.wordsDegraded === true;
   const rawWords = Array.isArray(safe.words) ? safe.words : [];
   const textLen = safe.text.length;
-  let cursor = 0;
   safe.words = rawWords.map((w) => {
     w = w && typeof w === 'object' ? w : {};
     const wt = String(w.text == null ? '' : w.text);
@@ -47,14 +62,21 @@ function normalizeLyricsLine(line) {
     let c0 = Math.floor(Number(w.c0));
     let c1 = Math.ceil(Number(w.c1));
     if (!isFinite(c0) || !isFinite(c1)) { c0 = -1; c1 = -1; }
-    const found = safe.text.indexOf(wt, Math.max(0, Math.min(cursor, textLen)));
-    if (found >= 0) {
-      c0 = found;
-      c1 = found + wt.length;
-      cursor = c1;
+    let u0 = -1, u1 = -1;
+    const hasRaw = isFinite(c0) && isFinite(c1) && c1 > c0;
+    if (hasRaw && safe.text.slice(c0, c1) === wt) {
+      u0 = c0; u1 = c1;
+    } else if (hasRaw) {
+      const cp0 = codepointToUtf16(safe.text, Math.floor(c0));
+      const cp1 = codepointToUtf16(safe.text, Math.ceil(c1));
+      if (cp1 > cp0 && safe.text.slice(cp0, cp1) === wt) { u0 = cp0; u1 = cp1; }
     }
-    c0 = Math.max(0, Math.min(textLen, isFinite(c0) ? c0 : 0));
-    c1 = Math.max(c0, Math.min(textLen, isFinite(c1) ? c1 : c0));
+    if (u0 < 0 && wt) {
+      const found = safe.text.indexOf(wt);
+      if (found >= 0) { u0 = found; u1 = found + wt.length; }
+    }
+    c0 = Math.max(0, Math.min(textLen, isFinite(u0) ? u0 : 0));
+    c1 = Math.max(c0, Math.min(textLen, isFinite(u1) ? u1 : c0));
     if (c1 <= c0) return null;
     let start = Number(w.start);
     if (!isFinite(start)) start = Number(w.t);

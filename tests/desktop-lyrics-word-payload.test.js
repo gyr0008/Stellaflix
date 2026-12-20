@@ -8,7 +8,9 @@
  *   ② 共享 words 的多时间戳行降级为无逐字且不污染上游对象；
  *   ③ preload 桥：onLyricsState 原样转发、码点下标折算为 UTF-16 码元偏移；
  *   ④ 进度边界：行首 / 行尾 / 超出范围与退化区间；
- *   ⑤ 页面渲染：逐字 span 组装、无逐字回退单行、词状态随进度更新。
+ *   ⑤ 页面渲染：逐字 span 组装、无逐字回退单行、词状态随进度更新；
+ *   ⑥ P2-1：词区间按时间轴（宽度比例不同时以时间为准，缺失时回退宽度）；
+ *   ⑦ P2-2：生产者码点折算 + producer 时间轴进度经 preload 到页面 fill 的端到端一致。
  */
 
 const test = require('node:test');
@@ -148,7 +150,6 @@ test('①c 共享 words 的多时间戳行：降级为空逐字且不改写上�
     { t: 5, text: '重复句', duration: 2, charCount: 3, words: sharedWords },
     { t: 9, text: '重复句', duration: 2, charCount: 3, words: sharedWords },
   ];
-  const snapshot = lines.map((line) => ({ ...line, words: line.words.map((w) => ({ ...w })) }));
   // 直接用同一引用构造，模拟旁挂解析的共享数组缺陷
   const { sandbox } = buildProducerSandbox({ lyricsLines: lines });
   const before = sharedWords.map((w) => ({ ...w }));
@@ -486,5 +487,157 @@ test('④d 高亮关闭时逐字模式与旧单行观感一致（统一基础色
   spans.forEach((span) => assert.equal(span.style.color, 'rgb(171,205,239)', '关闭高亮时不着高亮色'));
 });
 
+// —— ⑤ P2-1：词区间按时间轴 ——
 
+test('⑤a 词时长比例与宽度比例不同时，fill 边界按时间轴而非水平宽度', () => {
+  const { sandbox, els, pumpRAF } = loadDesktopLyricsPage();
+  sandbox.__stellaflixDesktopLyricsApplyState({
+    enabled: true,
+    text: '甲乙',
+    progress: .3,
+    progressSpan: 4,
+    playing: false,
+    highlightFollow: true,
+    colors: { primary: '#111111', secondary: '#222222', highlight: '#ffcc00', glow: '#333333' },
+    line: {
+      text: '甲乙',
+      start: 0,
+      end: 4,
+      duration: 4,
+      index: 0,
+      charCount: 2,
+      // 「甲」只占 0..0.5 秒（时间 1/8），但宽度占一半；「乙」占 0.5..4 秒。
+      words: [
+        { text: '甲', start: 0, duration: .5, c0: 0, c1: 1 },
+        { text: '乙', start: .5, duration: 3.5, c0: 1, c1: 2 },
+      ],
+    },
+  });
+  const spans = els.line.children.filter((child) => child.className === 'w');
+  assert.equal(spans.length, 2);
+  pumpRAF(10000);
+  assert.equal(spans[0].style.color, 'rgb(255,204,0)', '甲按时间已结束，应为完成态');
+  assert.equal(spans[0].style.background, 'none', '完成态不保留裁剪渐变');
+  assert.ok(String(spans[1].style.background).includes('rgb(255,204,0)'), '乙按时间进行中，应为裁剪渐变');
+});
 
+test('⑤b 行/词时间数据缺失时回退水平宽度占比', () => {
+  const { sandbox, els, pumpRAF } = loadDesktopLyricsPage();
+  sandbox.__stellaflixDesktopLyricsApplyState({
+    enabled: true,
+    text: '甲乙',
+    progress: .3,
+    progressSpan: 4,
+    playing: false,
+    highlightFollow: true,
+    colors: { primary: '#111111', secondary: '#222222', highlight: '#ffcc00', glow: '#333333' },
+    line: {
+      text: '甲乙',
+      start: 0,
+      end: 0,
+      duration: 0,
+      index: 0,
+      charCount: 2,
+      words: [
+        { text: '甲', c0: 0, c1: 1 },
+        { text: '乙', c0: 1, c1: 2 },
+      ],
+    },
+  });
+  const spans = els.line.children.filter((child) => child.className === 'w');
+  pumpRAF(10000);
+  // 时间跨度为 0，只能按宽度：两词各占一半，progress .3 落在「甲」内且未完成。
+  assert.ok(String(spans[0].style.background).includes('linear-gradient'), '回退宽度占比后「甲」应为部分填充');
+  assert.notEqual(spans[0].style.color, 'rgb(255,204,0)', '部分填充不得着完成色');
+});
+
+test('⑤c 有关键词模式但无有效词 span 时不加 words 类', () => {
+  const { sandbox, els } = loadDesktopLyricsPage();
+  sandbox.__stellaflixDesktopLyricsApplyState({
+    enabled: true,
+    text: '甲乙',
+    progress: .1,
+    progressSpan: 2,
+    playing: false,
+    highlightFollow: true,
+    colors: { primary: '#111111', secondary: '#222222', highlight: '#ffcc00', glow: '#333333' },
+    line: {
+      text: '甲乙',
+      start: 0,
+      end: 2,
+      duration: 2,
+      index: 0,
+      charCount: 2,
+      words: [
+        { text: '', start: 0, duration: 1, c0: 0, c1: 0 },
+        { text: '丙', start: 0, duration: 1, c0: 9, c1: 9 },
+      ],
+    },
+  });
+  assert.ok(!els.line.classList.contains('words'), '没有有效词 span 必须退出逐字模式');
+  assert.equal(els.line.textContent, '甲乙', '仍应完整渲染整行文本');
+});
+
+// —— ⑥ P2-2：码点口径全链同坐标系 ——
+
+test('⑥a 生产者把码点下标折算为 UTF-16 码元偏移（辅助平面字符）', () => {
+  const text = 'a\u{20000}b';
+  const { sandbox } = buildProducerSandbox({
+    lyricsLines: [
+      { t: 0, text, duration: 4, charCount: 3, words: [
+        { text: 'a', t: 0, d: 1, c0: 0, c1: 1 },
+        { text: '\u{20000}', t: 1, d: 2, c0: 1, c1: 2 },
+        { text: 'b', t: 3, d: 1, c0: 2, c1: 3 },
+      ]},
+      { t: 4, text: '下一句', duration: 2, charCount: 3 },
+    ],
+    audio: { currentTime: 1.5, duration: 6, playbackRate: 1 },
+  });
+  const payload = sandbox.desktopLyricsPayload(false, false);
+  assert.equal(payload.line.text, text);
+  assert.equal(JSON.stringify(payload.line.words.map((w) => [w.c0, w.c1])), JSON.stringify([[0, 1], [1, 3], [3, 4]]));
+  payload.line.words.forEach((w) => assert.equal(text.slice(w.c0, w.c1), w.text, '切片必须还原逐字文本'));
+});
+
+test('⑥b 端到端：producer 时间轴进度 → preload → 页面词区间 fill 一致（辅助平面字符）', () => {
+  const text = 'a\u{20000}b';
+  const { sandbox } = buildProducerSandbox({
+    lyricsLines: [
+      { t: 0, text, duration: 4, charCount: 3, words: [
+        { text: 'a', t: 0, d: 1, c0: 0, c1: 1 },
+        { text: '\u{20000}', t: 1, d: 2, c0: 1, c1: 2 },
+        { text: 'b', t: 3, d: 1, c0: 2, c1: 3 },
+      ]},
+      { t: 4, text: '下一句', duration: 2, charCount: 3 },
+    ],
+    audio: { currentTime: 1.5, duration: 6, playbackRate: 1 },
+  });
+  const payload = sandbox.desktopLyricsPayload(false, false);
+  assert.equal(payload.progress, .375, '有逐字时生产者按时间轴给出整行进度');
+  assert.equal(JSON.stringify(payload.line.words.map((w) => [w.c0, w.c1])), JSON.stringify([[0, 1], [1, 3], [3, 4]]));
+  const normalized = getPageBridge().normalizeLyricsLine(payload.line);
+  assert.equal(
+    JSON.stringify(normalized.words.map((w) => [w.c0, w.c1])),
+    JSON.stringify([[0, 1], [1, 3], [3, 4]]),
+    'preload 不得对已正确的下标二次换算'
+  );
+  const { sandbox: page, els, pumpRAF } = loadDesktopLyricsPage();
+  page.__stellaflixDesktopLyricsApplyState({
+    enabled: true,
+    text: payload.text,
+    progress: payload.progress,
+    progressSpan: payload.progressSpan,
+    playing: false,
+    highlightFollow: true,
+    colors: { primary: '#111111', secondary: '#222222', highlight: '#ffcc00', glow: '#333333' },
+    line: normalized,
+  });
+  const spans = els.line.children.filter((child) => child.className === 'w');
+  assert.equal(spans.length, 3);
+  assert.equal(spans.map((span) => span.textContent).join(''), text, '词 span 拼接必须还原原文');
+  pumpRAF(10000);
+  // 时间区间 a[0,.25] / 𠀀[.25,.75] / b[.75,1]，progress .375 → a 完成、𠀀 半程、b 未到。
+  assert.equal(spans[0].style.color, 'rgb(255,204,0)', 'a 应为完成态');
+  assert.ok(String(spans[1].style.background).includes('rgb(255,204,0)'), '辅助平面词应为部分填充');
+  assert.equal(spans[2].style.color, 'rgb(17,17,17)', 'b 应为未到达态');
+});

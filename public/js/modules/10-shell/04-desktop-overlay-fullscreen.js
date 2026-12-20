@@ -934,8 +934,57 @@ function desktopLyricLinearLineProgress(line, nextLine, now) {
   var prog = Math.max(0, Math.min(1, (Math.max(0, now) - start) / span));
   return prog * prog * (3 - 2 * prog);
 }
+// 上游旁挂解析用 Array.from(text) 生成逐字下标（码点口径），而舞台/浮窗消费方
+// 按 UTF-16 码元切片。这里在生产者内把 c0/c1 统一折算为 UTF-16 偏移，保证 payload 全链同坐标系。
+function desktopLyricCodepointToUtf16(text, cpIndex) {
+  var n = Number(cpIndex);
+  if (!isFinite(n) || n <= 0) return 0;
+  var offset = 0, cp = 0;
+  for (var i = 0; i < text.length && cp < n; i++) {
+    var code = text.charCodeAt(i);
+    if (code >= 0xD800 && code <= 0xDBFF && i + 1 < text.length) {
+      var low = text.charCodeAt(i + 1);
+      if (low >= 0xDC00 && low <= 0xDFFF) { offset += 2; i++; cp++; continue; }
+    }
+    offset += 1; cp++;
+  }
+  return offset;
+}
+// 逐字下标折算：先按原样（视为 UTF-16）验证切片能否还原文本，再按码点解释重算，
+// 最后 indexOf 兜底；三级都失败返回 0/0，由下游丢弃该词。
+function desktopLyricWordUtf16Range(text, wordText, c0, c1) {
+  var hasIdx = isFinite(Number(c0)) && isFinite(Number(c1)) && Number(c0) >= 0 && Number(c1) > Number(c0);
+  var u0 = -1, u1 = -1;
+  if (hasIdx && text.slice(Number(c0), Number(c1)) === wordText) {
+    u0 = Number(c0); u1 = Number(c1);
+  }
+  if (u0 < 0 && hasIdx) {
+    var cp0 = desktopLyricCodepointToUtf16(text, Math.floor(Number(c0)));
+    var cp1 = desktopLyricCodepointToUtf16(text, Math.ceil(Number(c1)));
+    if (cp1 > cp0 && text.slice(cp0, cp1) === wordText) { u0 = cp0; u1 = cp1; }
+  }
+  if (u0 < 0 && wordText) {
+    var found = text.indexOf(wordText);
+    if (found >= 0) { u0 = found; u1 = found + wordText.length; }
+  }
+  if (u0 < 0) return { c0: 0, c1: 0 };
+  var len = text.length;
+  u0 = Math.max(0, Math.min(len, Math.floor(u0)));
+  u1 = Math.max(u0, Math.min(len, Math.ceil(u1)));
+  return { c0: u0, c1: u1 };
+}
+// 有可靠逐字时按时间轴给出整行进度（与浮窗页面词区间同一时间坐标系）；
+// 无逐字或数据异常仍走原有 getLyricLineProgress。
+function desktopLyricWordTimeProgress(model, now) {
+  var start = Number(model && model.start);
+  var end = Number(model && model.end);
+  if (!isFinite(start) || !isFinite(end) || !(end > start)) return NaN;
+  var t = Number(now);
+  if (!isFinite(t)) t = 0;
+  return Math.max(0, Math.min(1, (Math.max(0, t) - start) / (end - start)));
+}
 // 把上游歌词行整理成可序列化的浮窗逐字模型：不改写上游对象，逐字时间只取数值；
-// c0/c1 仍按上游口径透传，由 preload 桥统一折算为 UTF-16 码元偏移。
+// c0/c1 已折算为 UTF-16 码元偏移（见 desktopLyricWordUtf16Range）。
 function desktopLyricLineModel(curLine, nextLine, idx, now, fallbackText) {
   var rawText = curLine && curLine.text != null ? String(curLine.text) : '';
   var text = normalizeDesktopLyricText(rawText || fallbackText || '');
@@ -958,7 +1007,8 @@ function desktopLyricLineModel(curLine, nextLine, idx, now, fallbackText) {
       var wd = isFinite(Number(w.d)) && Number(w.d) > 0 ? Number(w.d) : (isFinite(Number(w.duration)) && Number(w.duration) > 0 ? Number(w.duration) : 0);
       var wc0 = isFinite(Number(w.c0)) ? Number(w.c0) : -1;
       var wc1 = isFinite(Number(w.c1)) ? Number(w.c1) : -1;
-      words.push({ text: wt, start: ws, duration: wd, c0: wc0, c1: wc1 });
+      var range = desktopLyricWordUtf16Range(text, wt, wc0, wc1);
+      words.push({ text: wt, start: ws, duration: wd, c0: range.c0, c1: range.c1 });
     }
   }
   return {
@@ -989,9 +1039,14 @@ function currentDesktopLyricSnapshot() {
       var nextT = nextLine && nextLine.t > curLine.t ? nextLine.t : Math.min((audio && audio.duration) || t + 4, curLine.t + (curLine.duration || 4.8));
       var span = Math.max(0.75, nextT - curLine.t);
       var model = desktopLyricLineModel(curLine, nextLine, idx, t, currentLyricFallbackText());
+      var wordTimeProgress = model && !model.wordsDegraded && model.words.length
+        ? desktopLyricWordTimeProgress(model, t)
+        : NaN;
       return {
         text: model ? model.text : normalizeDesktopLyricText(curLine.text || currentLyricFallbackText()),
-        progress: model && model.wordsDegraded ? desktopLyricLinearLineProgress(curLine, nextLine, t) : getLyricLineProgress(curLine, nextLine, t),
+        progress: isFinite(wordTimeProgress)
+          ? wordTimeProgress
+          : (model && model.wordsDegraded ? desktopLyricLinearLineProgress(curLine, nextLine, t) : getLyricLineProgress(curLine, nextLine, t)),
         progressSpan: span,
         line: model
       };
