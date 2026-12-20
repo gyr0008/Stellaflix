@@ -904,7 +904,8 @@ function initIpc(options) {
         return { ok: false, error: meta.error };
       }
       // B3 gray 复判：多文件种子不属于「流式友好」范畴，forget 后交回 qBt
-      // （其 filePrio 批量能力更完整）；on 模式不受限，由内核选择性下载兜住。
+      // （其 filePrio 批量能力更完整）；on 模式不受限——TorrServer 无选择性下载 API，
+      // 整种下载、按 index 取流（B1 源码核实）。
       const postRoute = streamRoute.resolveStreamRoute({
         magnet, fileCount: Array.isArray(meta.files) ? meta.files.length : 0,
         mode: rt.mode, defaultKernel: rt.defaultKernel,

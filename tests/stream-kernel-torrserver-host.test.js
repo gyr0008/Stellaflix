@@ -573,3 +573,114 @@ test('B1-ts-host：Job Object 桩缺 assign 时 start 不被 TypeError 拖垮', 
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+//  5. B6 评审返修补口：start/stop 并发竞态与 Job Object 守卫剩余分支
+//     （旧 rqbit 专属 tests/stream-kernel-process.test.js 删除后的覆盖缺口）
+// ---------------------------------------------------------------------------
+
+/** 通过完整性校验的候选二进制夹具（SHA256 与清单一致）。 */
+function tsFixture(name) {
+  const { path: cand, buf } = tmpCandidate(name, Buffer.from('official-torrserver-fixture-' + name));
+  return { cand, buf, sha: crypto.createHash('sha256').update(buf).digest('hex') };
+}
+
+function loadStartableKernel(fix, opts) {
+  return loadKernel(Object.assign({
+    files: { [fix.cand]: fix.buf },
+    readManifest: () => ({ version: 'MatriX.152', sha256: fix.sha, sizeBytes: fix.buf.length }),
+  }, opts || {}));
+}
+
+function startableTsKernel(h, fix, extra) {
+  return h.mod.createTorrserverKernel(Object.assign({
+    torrserver: { executable: fix.cand, dataDir: path.join(ROOT, '_scratch', 'b1-probe', 'gap-ts') },
+    readyTimeoutMs: 3000,
+    watchdog: false,
+    logger: h.logger,
+  }, extra || {}));
+}
+
+test('B6-ts-host：start 进行中调用 stop——stop 返回后不得有存活子进程', async () => {
+  const fix = tsFixture('race-stop-during-start');
+  const h = loadStartableKernel(fix, { portDelayMs: 60 });
+  const kernel = startableTsKernel(h, fix);
+  const starting = kernel.start();
+  await sleep(5); // 让 start 卡在 pickFreePort
+  assert.strictEqual(h.procs.length, 0, '此刻不应已 spawn');
+  const stopped = await kernel.stop();
+  assert.strictEqual(stopped, true, 'stop 应等 start 落地后完成回收');
+  await starting.catch(() => {});
+  assert.strictEqual(kernel.state.running, false, 'stop 返回后不得仍处于运行态');
+  assert.strictEqual(kernel.state.ready, false);
+  assert.ok(h.procs.length >= 1, 'start 应已把进程拉起（随后被 stop 收掉）');
+  const live = h.procs.filter((p) => p.exitCode === null && !p.killed);
+  assert.strictEqual(live.length, 0, 'stop 返回后不得有存活子进程');
+});
+
+test('B6-ts-host：stop 进行中调用 start——等待停止完成后安全起新实例', async () => {
+  const fix = tsFixture('race-start-during-stop');
+  const h = loadStartableKernel(fix);
+  const kernel = startableTsKernel(h, fix);
+  await kernel.start();
+  const stopping = kernel.stop();
+  const restarting = kernel.start();
+  assert.strictEqual(await stopping, true);
+  assert.strictEqual(await restarting, true);
+  assert.strictEqual(h.spawnCalls.length, 2, '应为全新实例再 spawn 一次');
+  assert.strictEqual(kernel.state.running, true);
+  assert.strictEqual(kernel.state.pid, 4322);
+  await kernel.stop();
+});
+
+test('B6-ts-host：Job Object assign 同步抛错只告警，不阻断 start()', async () => {
+  const fix = tsFixture('assign-sync-throw');
+  const h = loadStartableKernel(fix);
+  const stub = { assign: () => { throw new Error('boom'); } };
+  const kernel = startableTsKernel(h, fix, { jobObject: stub });
+  try {
+    await kernel.start();
+    assert.ok(h.logs.some((l) => l.indexOf('job assign error pid=4321') >= 0), h.logs.join(' | '));
+  } finally {
+    await kernel.stop();
+  }
+});
+
+test('B6-ts-host：Job Object assign 返回非 Promise 不产生 .then 错误', async () => {
+  const fix = tsFixture('assign-non-promise');
+  const calls = [];
+  const h = loadStartableKernel(fix);
+  const stub = { assign: (pid) => { calls.push(pid); return { ok: false, error: 'no-host' }; } };
+  const kernel = startableTsKernel(h, fix, { jobObject: stub });
+  try {
+    await kernel.start();
+    await sleep(5); // 等 Promise.resolve(ret).then 微任务落地
+    assert.deepStrictEqual(calls, [4321], '应以局部 pid 调用 assign');
+    assert.ok(h.logs.some((l) => l.indexOf('job assign failed pid=4321') >= 0), h.logs.join(' | '));
+  } finally {
+    await kernel.stop();
+  }
+});
+
+test('B6-ts-host：Job Object assign 延迟 reject 不产生 unhandledRejection', async () => {
+  const fix = tsFixture('assign-late-reject');
+  const h = loadStartableKernel(fix);
+  let rejectAssign;
+  const stub = {
+    assign: () => new Promise((resolve, reject) => { rejectAssign = reject; }),
+  };
+  const kernel = startableTsKernel(h, fix, { jobObject: stub });
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await kernel.start();
+    rejectAssign(new Error('late-boom'));
+    await sleep(50);
+    assert.strictEqual(unhandled.length, 0, '不得出现 unhandledRejection：' + unhandled.map(String).join(','));
+    assert.ok(h.logs.some((l) => l.indexOf('job assign error pid=4321') >= 0), h.logs.join(' | '));
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    await kernel.stop();
+  }
+});

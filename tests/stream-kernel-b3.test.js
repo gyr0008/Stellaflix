@@ -344,7 +344,6 @@ function fakeRuntime(overrides) {
       dlRateMbps: 2, ulRateMbps: 0.5, peers: { live: 7 },
     } }); },
     list: () => Promise.resolve({ ok: true, data: removed.has('task-1') ? [] : [liveTask] }),
-    updateOnlyFiles: () => Promise.resolve({ ok: true, data: {} }),
     remove: (id, opts) => {
       calls.remove.push([id, opts]);
       removed.add(String(id)); // 内核语义：remove 后 list 不再返回该任务
@@ -781,6 +780,28 @@ test('B6-review：监听地址文案说明 TorrServer HTTP API 语义，非回�
   listen.value = '127.0.0.1';
   fire(listen, 'input');
   assert.equal(warn.style.display, 'none', '恢复回环后警示收起');
+});
+
+test('B6-ui：陈旧 localStorage 内核值归一，内核下拉不空白', async () => {
+  const KEY = 'stellaflix-stream-kernel-settings';
+  const openKernelModal = async (seed) => {
+    const t = uiSetup();
+    if (seed !== undefined) t.sandbox.localStorage.setItem(KEY, JSON.stringify(seed));
+    fire(t.doc.querySelector('#huilian-stream-settings'), 'click');
+    await flush();
+    const modal = t.doc.getElementById('sfv-stream-settings-modal');
+    assert.ok(modal, '设置弹窗应挂载');
+    return modal.querySelector('[data-role="stream-kernel"]');
+  };
+  // 旧内核 rqbit 已从白名单退役：不得让 select 落到不存在选项而短暂空白
+  const stale = await openKernelModal({ mode: 'on', defaultKernel: 'rqbit' });
+  assert.strictEqual(stale.value, 'torrserver', '已退役内核应归一到缺省 torrserver');
+  // 未知值同样兜底
+  const unknown = await openKernelModal({ defaultKernel: 'weird' });
+  assert.strictEqual(unknown.value, 'torrserver');
+  // 合法镜像值保持不变
+  const keep = await openKernelModal({ mode: 'gray', defaultKernel: 'qbt' });
+  assert.strictEqual(keep.value, 'qbt', '合法内核值不应被误改');
 });
 
 test('B3-ui：stalled 事件弹面板，「转完整下载」回调页面回落动作', async () => {

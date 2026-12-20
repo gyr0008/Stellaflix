@@ -75,6 +75,13 @@
   function writeLocal(obj) {
     try { global.localStorage.setItem(LS_KEY, JSON.stringify(obj)); } catch (e) {}
   }
+  // 陈旧镜像可能含已退役内核（如 rqbit）或非法值：过滤到白名单，避免下拉短暂空白。
+  function validKernel(v) {
+    for (var i = 0; i < KERNEL_OPTIONS.length; i++) {
+      if (KERNEL_OPTIONS[i].value === v) return v;
+    }
+    return '';
+  }
 
   function fmtGiB(bytes) {
     var n = Number(bytes);
@@ -133,7 +140,7 @@
       kopt.textContent = KERNEL_OPTIONS[k].label;
       kernelSel.appendChild(kopt);
     }
-    kernelSel.value = local.defaultKernel || DEFAULTS.defaultKernel;
+    kernelSel.value = validKernel(local.defaultKernel) || DEFAULTS.defaultKernel;
     card.appendChild(kernelSel);
 
     // ---- 模式开关 ----

@@ -113,7 +113,6 @@ function fakeRt(overrides) {
       ok: true,
       data: removedIds.has('task-1') ? [] : [{ id: 'task-1', infoHash: BTIH, name: '演示电影' }],
     }),
-    updateOnlyFiles: () => Promise.resolve({ ok: true, data: {} }),
     remove: (id, opts) => {
       calls.remove.push([id, opts]);
       removedIds.add(String(id));

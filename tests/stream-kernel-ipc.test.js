@@ -93,7 +93,7 @@ function loadIpc(cfg) {
 /** 组装假运行时；可传入 client/kernel 行为覆盖。 */
 function fakeRuntime(overrides) {
   const entries = new Map();
-  const calls = { addMagnet: [], remove: [], info: [], stats: [], streamUrl: [], updateOnlyFiles: [], touch: [] };
+  const calls = { addMagnet: [], remove: [], info: [], stats: [], streamUrl: [], touch: [] };
   // B3 评审返修：forget 后按 infoHash 对账，夹具需真实反映「remove 成功 → list 不再命中」，
   // 否则对账会把夹具误判为「未销账」。
   const removedIds = new Set();
@@ -108,7 +108,6 @@ function fakeRuntime(overrides) {
       ok: true,
       data: removedIds.has('task-1') ? [] : [{ id: 'task-1', infoHash: BTIH, name: '演示电影' }],
     }),
-    updateOnlyFiles: (id, sel) => { calls.updateOnlyFiles.push([id, sel]); return Promise.resolve({ ok: true, data: {} }); },
     remove: (id, opts) => {
       calls.remove.push([id, opts]);
       removedIds.add(String(id));

@@ -242,3 +242,81 @@ test('B1-ts-client：streamRangeHeader 支持显式与 suffix（spike 实测）'
   assert.throws(() => mod.streamRangeHeader(10, 9), /TORRSERVER_INVALID_RANGE/);
   assert.throws(() => mod.streamRangeHeader(0), /TORRSERVER_INVALID_RANGE/);
 });
+
+// ---------------------------------------------------------------------------
+//  B6 评审返修补口：prefetch 边界（旧内核专属测试删除后余 1 例）
+// ---------------------------------------------------------------------------
+
+const flush = () => new Promise((r) => setImmediate(r));
+
+/** 可手动驱动 data/end/error/close 的假流；destroy 触发 close。 */
+function fakeStreamRes() {
+  const listeners = {};
+  return {
+    on(ev, cb) { (listeners[ev] = listeners[ev] || []).push(cb); },
+    destroy() { (listeners.close || []).forEach((cb) => cb()); },
+    emit(ev, arg) { (listeners[ev] || []).forEach((cb) => cb(arg)); },
+  };
+}
+
+function prefetchClient(openStream, extra) {
+  return mod.createTorrserverClient(Object.assign({
+    baseUrl: BASE, authUser: USER, authPassword: PASS, openStream,
+  }, extra || {}));
+}
+
+test('B6-ts-client：prefetch maxBytes 封顶且不超过 MAX_PREFETCH_BYTES', async () => {
+  const seen = [];
+  const res1 = fakeStreamRes();
+  const c = prefetchClient(async (opts) => {
+    seen.push(opts);
+    return { status: 206, headers: { 'content-range': 'bytes 0-99999/1000' }, res: res1 };
+  });
+  const p1 = c.prefetch('ab'.repeat(20), { maxBytes: 100000 });
+  await flush();
+  assert.strictEqual(seen[0].headers.Range, 'bytes=0-99999', '应按 maxBytes 收显式区间');
+  res1.emit('data', Buffer.alloc(120000)); // 单块越过封顶：到量即断
+  const r1 = await p1;
+  assert.strictEqual(r1.ok, true);
+  assert.strictEqual(r1.data.receivedBytes, 120000);
+
+  // 超过上限的请求值钳制到 MAX_PREFETCH_BYTES（不无限放大 Range）
+  const res2 = fakeStreamRes();
+  const c2 = prefetchClient(async (opts) => {
+    seen.push(opts);
+    return { status: 206, headers: {}, res: res2 };
+  });
+  const p2 = c2.prefetch('ab'.repeat(20), { maxBytes: 8 * 1024 * 1024 });
+  await flush();
+  assert.strictEqual(seen[1].headers.Range, 'bytes=0-1048575', 'maxBytes 应钳制到 1 MiB');
+  res2.emit('end'); // 空体 → 不算成功
+  const r2 = await p2;
+  assert.deepStrictEqual(plain(r2), { ok: false, error: 'TORRSERVER_REQUEST_FAILED' });
+});
+
+test('B6-ts-client：prefetch 空响应体不算成功', async () => {
+  const res = fakeStreamRes();
+  const c = prefetchClient(async () => ({ status: 206, headers: {}, res }));
+  const p = c.prefetch('ab'.repeat(20), { maxBytes: 1000 });
+  await flush();
+  res.emit('end'); // 一字节未收
+  assert.deepStrictEqual(plain(await p), { ok: false, error: 'TORRSERVER_REQUEST_FAILED' });
+});
+
+test('B6-ts-client：prefetch 超时归一；已收字节时超时仍算暖片成功', async () => {
+  const resIdle = fakeStreamRes();
+  const c1 = prefetchClient(async () => ({ status: 206, headers: {}, res: resIdle }), {});
+  const t0 = Date.now();
+  const r1 = await c1.prefetch('ab'.repeat(20), { timeoutMs: 30, maxBytes: 1000 });
+  assert.ok(Date.now() - t0 >= 25, '应等满超时预算');
+  assert.deepStrictEqual(plain(r1), { ok: false, error: 'TORRSERVER_TIMEOUT' });
+
+  const resPartial = fakeStreamRes();
+  const c2 = prefetchClient(async () => ({ status: 206, headers: {}, res: resPartial }));
+  const p2 = c2.prefetch('ab'.repeat(20), { timeoutMs: 30, maxBytes: 1000 });
+  await flush();
+  resPartial.emit('data', Buffer.alloc(16)); // 收到部分字节后超时
+  const r2 = await p2;
+  assert.strictEqual(r2.ok, true, '已有字节视为暖片成功');
+  assert.strictEqual(r2.data.receivedBytes, 16);
+});
