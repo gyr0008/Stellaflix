@@ -68,16 +68,16 @@ test('② 孤儿扫描跳过 *_1.js 副本', () => {
 // 11-15 现场实算 128→133：其他会话新增 06-lyrics/14-metadata-probe.js、
 // 06-lyrics/15-metadata-backfill.js、12-folia/03-folia-focus-chrome.js（+3）；
 // B2 新增 00-state/09a-resource-ledger.js、00-state/08a-bounded-cache.js（+2）。
-// 风格探测批 +1→134：03-beat/07-style-probe.js（按歌曲风格自动选 SF/DJ）。
-// 歌词能力 B2 +1→135：06-lyrics/07-fetch-order.js（可配置获取顺序 + 歌词界面模式）。
+// 歌词能力 B2 +1→134：06-lyrics/07-fetch-order.js（可配置获取顺序 + 歌词界面模式）。
+// 风格探测批（并发未提交）落地后现场重数为 135，由该批再 +1。
 // 分段仍为 17（新增模块都落在已有段内）。
-test('本仓库现场：modulePaths 全部存在且分段为 17 段/135 模块', () => {
+test('本仓库现场：modulePaths 全部存在且分段为 17 段/134 模块', () => {
   const paths = readModulePathsFromLoader();
   for (const p of paths) {
     assert.ok(fs.existsSync(path.join(APP_ROOT, 'public', p)), 'modulePaths 引用文件缺失: ' + p);
   }
   const runs = bundle.buildRuns(paths);
-  assert.strictEqual(paths.length, 135);
+  assert.strictEqual(paths.length, 134);
   assert.strictEqual(runs.length, 17);
 });
 

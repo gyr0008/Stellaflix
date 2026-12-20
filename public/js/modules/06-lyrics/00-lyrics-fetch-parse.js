@@ -224,9 +224,30 @@ function readPersistentLyricCache(song) {
   }).catch(function () { return null; });
 }
 
-function writePersistentLyricCache(song, payload) {
+function writePersistentLyricCache(song, payload, tier) {
   if (!window.desktopWindow || typeof window.desktopWindow.writeLyricCache !== 'function' || !payload || typeof payload !== 'object') return;
-  window.desktopWindow.writeLyricCache(persistentLyricCacheKey(song), payload).catch(function () {});
+  // 记录产出层级：读取时只有「缓存层级 == 当前顺序最高可用层级」才命中，
+  // 否则视为未命中继续链路（下次成功会覆盖旧缓存，等效清理）。
+  var stored = payload;
+  if (tier != null && String(tier)) {
+    stored = Object.assign({}, payload);
+    stored.tier = String(tier);
+  }
+  window.desktopWindow.writeLyricCache(persistentLyricCacheKey(song), stored).catch(function () {});
+}
+
+// 在线载荷对应的缓存层级：取当前顺序里第一个内容匹配的在线级。
+function lyricOnlineCacheTier(song, payload) {
+  var plan = lyricFetchPlanForSong(song);
+  if (!plan) return null;
+  var hasWords = !!(String((payload && (payload.yrc || payload.lxlyric)) || '').trim());
+  var hasLrc = !!(String((payload && payload.lyric) || '').trim());
+  for (var i = 0; i < plan.tiers.length; i++) {
+    var tier = plan.tiers[i];
+    if (tier.kind === 'online-word' && hasWords) return tier.id;
+    if (tier.kind === 'online-lrc' && hasLrc) return tier.id;
+  }
+  return null;
 }
 
 function lyricQueuePrefetchCandidate(song) {
@@ -280,7 +301,7 @@ async function runQueueLyricPrefetch(fromIndex, token) {
     var merged = mergeInlineLyricResponseForSong(candidate.song, response || {});
     var state = parseLyricResponseToOriginalState(candidate.song, merged);
     if (!state || !state.usableLyric) return false;
-    writePersistentLyricCache(candidate.song, merged);
+    writePersistentLyricCache(candidate.song, merged, lyricOnlineCacheTier(candidate.song, merged));
     return true;
   } catch (_) {
     return false;
@@ -300,7 +321,7 @@ function applyFetchedLyricResponse(song, token, response, options) {
   var state = parseLyricResponseToOriginalState(song, mergedResponse);
   setOriginalLyricsState(state.lines, state.hasNativeKaraoke, state.timingSource, state.translationLines, state.translationSource);
   applyPreferredLyricsForCurrent(true);
-  if (state.usableLyric && options.persist !== false) writePersistentLyricCache(song, mergedResponse);
+  if (state.usableLyric && options.persist !== false) writePersistentLyricCache(song, mergedResponse, options.tier);
   // 本地曲联网补词落库（主人 11-08 裁定③）：本地歌原本无词、这条是搜索补来的且应用成功
   // → 写回本地曲库 SQLite（owner=window.stellaMetaBackfill），重启后不必再联网。
   // 内嵌词路径（applyLocalTrackLyricOnDemand）带 persist:false 且应用前已有 localLyricText，不会进这里。
@@ -320,7 +341,7 @@ function refreshPersistentLyricCache(song) {
     if (!response) return;
     var mergedResponse = mergeInlineLyricResponseForSong(song, response || {});
     var state = parseLyricResponseToOriginalState(song, mergedResponse);
-    if (state && state.usableLyric) writePersistentLyricCache(song, mergedResponse);
+    if (state && state.usableLyric) writePersistentLyricCache(song, mergedResponse, lyricOnlineCacheTier(song, mergedResponse));
   }).catch(function () {});
 }
 function mergeInlineLyricResponseForSong(song, response) {
@@ -477,6 +498,32 @@ function lyricFetchPlanForSong(song) {
   }
 }
 
+// 某一层级能否由这份缓存内容胜任（用于把「最高可用层级」按内容过滤）。
+function lyricCacheTierSatisfies(tierId, payload) {
+  var p = payload || {};
+  if (tierId === 'online-word') return !!(String(p.yrc || p.lxlyric || '').trim());
+  if (tierId === 'online-lrc') return !!(String(p.lyric || '').trim());
+  if (tierId === 'search') return !!(String(p.lyric || p.yrc || p.lxlyric || '').trim());
+  // 本地级不走联网缓存（persist:false），带 tier 的本地缓存属脏值，保守放行给内嵌/旁挂判定。
+  return tierId === 'inline' || tierId === 'sidecar-word' || tierId === 'sidecar-lrc';
+}
+
+// 缓存命中判定：写入时记录了产出层级 tier；只有该层级是「当前顺序中能被此内容胜任的最高层级」时才命中。
+// - 未挂 07-fetch-order.js（plan 为 null）→ 沿用既有无条件命中，保证旧加载面/单测行为不变；
+// - 默认顺序下「缓存层级仍在顺序内且其上无更高可用级」等价于同一判定，无需额外分支；
+// - 顺序为默认且缓存层级仍可被更高内容级胜过时（如缓存只有 LRC、默认顺序逐字优先但缓存无逐字），
+//   过滤后缓存层级即最高可用级，仍命中，避免无网络时丢失既有缓存收益。
+function lyricCacheMatchesPlan(cachedResponse, plan) {
+  if (!plan) return true;
+  if (!plan.tiers || !plan.tiers.length) return false;
+  var cachedTier = cachedResponse && cachedResponse.tier != null ? String(cachedResponse.tier) : '';
+  if (!cachedTier) return false;
+  var tierIds = plan.tiers.map(function (tier) { return tier.id; });
+  if (tierIds.indexOf(cachedTier) < 0) return false;
+  var usable = tierIds.filter(function (id) { return lyricCacheTierSatisfies(id, cachedResponse); });
+  return usable.length > 0 && usable[0] === cachedTier;
+}
+
 // 既有隐式链（保留为回退）：缓存 → 直接 lx 取词/搜索 → 空白再搜索。
 async function fetchLyricLegacyChain(song, songOrId, token, attempt) {
   var lxSourceName = lxLyricSourceForSong(song || songOrId);
@@ -520,15 +567,15 @@ async function fetchLyric(songOrId, token, attempt) {
   var song;
   try {
     song = (songOrId && typeof songOrId === 'object') ? songOrId : null;
+    var plan = lyricFetchPlanForSong(song);
     var cachedResponse = song ? await readPersistentLyricCache(song) : null;
-    if (cachedResponse) {
+    if (cachedResponse && lyricCacheMatchesPlan(cachedResponse, plan)) {
       var cachedState = applyFetchedLyricResponse(song, token, cachedResponse, { persist: false });
       if (cachedState && cachedState.usableLyric) {
         refreshPersistentLyricCache(song);
         return;
       }
     }
-    var plan = lyricFetchPlanForSong(song);
     if (!plan) {
       // 未挂 07-fetch-order.js：保持既有隐式链，行为完全不变。
       return await fetchLyricLegacyChain(song, songOrId, token, attempt);
@@ -560,7 +607,9 @@ async function fetchLyric(songOrId, token, attempt) {
         response = searchResponse;
       }
       if (!response) continue;
-      var state = applyFetchedLyricResponse(song, token, response, LYRIC_LOCAL_TIER_KINDS[tier.kind] ? { persist: false } : undefined);
+      var applyOptions = { tier: tier.id };
+      if (LYRIC_LOCAL_TIER_KINDS[tier.kind]) applyOptions.persist = false;
+      var state = applyFetchedLyricResponse(song, token, response, applyOptions);
       if (!state) continue;
       if (state.usableLyric) return;
       // 取到但不可用 → 按配置顺序继续下一级（短路只对「可用」生效）。
