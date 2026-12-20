@@ -139,11 +139,9 @@
         return;
       }
       var progress = lineProgress(now);
-      if (line && !line.wordsDegraded && !renderWords(line, progress)) {
-        renderPlain(text, progress);
-      } else if (!line) {
-        renderPlain(text, progress);
-      }
+      // 逐字不可用（无词 / 词降级）时统一走整行 + 线性进度，避免页面留空。
+      if (line && !line.wordsDegraded && renderWords(line, progress)) return;
+      renderPlain(text, progress);
     }
 
     function tick() {

@@ -33,6 +33,10 @@ const TASKBAR_LYRIC_PAYLOAD_KEYS = Object.freeze([
   'title',
   'artist',
   'playing',
+  // 窗口尺寸：页面据此判定任务栏是否竖排（宽 < 高）。真实值由 sendState 用
+  // win.getBounds() 覆盖注入，白名单只是允许外部显式传入时透传。
+  'width',
+  'height',
 ]);
 
 function clampNumber(value, min, max, fallback) {
@@ -94,8 +98,10 @@ function clampBoundsToDisplay(bounds, displayBounds, edge, minSize = 16, anchorA
   };
   next.width = Math.max(min, Math.min(next.width, area.width));
   next.height = Math.max(min, Math.min(next.height, area.height));
-  const maxX = area.x + Math.max(area.x, area.width - next.width);
-  const maxY = area.y + Math.max(area.y, area.height - next.height);
+  // 右/下边界 = 显示区原点 + (显示区尺寸 - 窗口尺寸)。负原点副屏（area.x < 0）下
+  // 旧写法 Math.max(area.x, ...) 会把边界抬到 0 附近，导致窗口被夹出副屏。
+  const maxX = area.x + Math.max(0, area.width - next.width);
+  const maxY = area.y + Math.max(0, area.height - next.height);
   next.x = Math.round(clampNumber(next.x, area.x, maxX, area.x));
   next.y = Math.round(clampNumber(next.y, area.y, maxY, area.y));
   // 吸附边贴齐是硬要求：按 anchor（工作区）重新计算贴边坐标，避免被显示区外框拉偏。
@@ -251,6 +257,14 @@ function createTaskbarLyricRuntime(deps = {}) {
       enabled: true,
       ...normalizePayload(lastPayload),
     };
+    // 注入真实窗口尺寸（DIP），页面据此判定竖排；取不到时不下发，避免误判。
+    try {
+      const bounds = typeof win.getBounds === 'function' ? win.getBounds() : null;
+      if (bounds) {
+        payload.width = Math.round(Number(bounds.width) || 0);
+        payload.height = Math.round(Number(bounds.height) || 0);
+      }
+    } catch (_) { /* 假窗口无 getBounds 时忽略 */ }
     win.webContents.send(TASKBAR_LYRIC_CHANNEL, payload);
     return true;
   }
@@ -298,14 +312,18 @@ function createTaskbarLyricRuntime(deps = {}) {
     applyBounds(created, null);
     if (typeof created.once === 'function') {
       created.once('ready-to-show', () => {
-        if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
+        // 身份守卫：旧窗的延迟 ready-to-show 不得操作（show/send）新窗。
+        if (win !== created) return;
+        if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return;
         if (typeof win.showInactive === 'function') win.showInactive();
         sendState();
       });
     }
     if (typeof created.on === 'function') {
       created.on('closed', () => {
-        win = null;
+        // 竞态守卫：只有「当前实例」被关闭才清句柄；快速关→开时旧窗的异步
+        // closed 不得把新窗句柄清空，否则窗口失控且再也关不掉。
+        if (win === created) win = null;
       });
     }
     try {

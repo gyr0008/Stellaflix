@@ -4,9 +4,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const {
   TASKBAR_LYRIC_CHANNEL,
   TASKBAR_LYRIC_DEFAULTS,
+  clampBoundsToDisplay,
   computeTaskbarLyricBounds,
   createTaskbarLyricRuntime,
   detectTaskbarEdge,
@@ -68,7 +72,10 @@ class FakeBrowserWindow {
   on(event, callback) { if (event === 'closed') this.closeListeners.push(callback); }
   close() {
     this.destroyed = true;
-    this.closeListeners.forEach((cb) => cb());
+    // 真实 Electron 的 closed 是异步事件：延迟派发，用于覆盖「快速关→开」竞态。
+    setTimeout(() => {
+      this.closeListeners.slice().forEach((cb) => cb());
+    }, 0);
   }
   destroy() { this.destroyed = true; }
   loadURL(url) { this.url = url; return Promise.resolve(); }
@@ -305,4 +312,321 @@ test('随主窗口退出清理：dispose 幂等且释放窗口', () => {
   assert.equal(runtime.getSnapshot().enabled, false);
   runtime.dispose();
   assert.equal(created[0].destroyed, true);
+});
+
+test('异步 closed 竞态：快速关→开时旧窗的 closed 不得清掉新窗句柄', async () => {
+  const { runtime, created } = makeRuntime();
+  runtime.setEnabled(true, { text: '旧窗' });
+  assert.equal(created.length, 1);
+  const oldWin = created[0];
+
+  runtime.setEnabled(false);          // destroyWindow 同步置空 + 异步 close
+  const reopened = runtime.setEnabled(true, { text: '新窗' });
+  assert.equal(reopened.created, true);
+  assert.equal(created.length, 2, '关→开必须创建新窗');
+  const newWin = created[1];
+  assert.equal(runtime.getWindow(), newWin);
+
+  await new Promise((resolve) => setTimeout(resolve, 5)); // 放行旧窗 closed
+  assert.equal(runtime.getWindow(), newWin, '旧窗 closed 不得把新窗句柄置空');
+  assert.equal(newWin.destroyed, false, '新窗必须仍然受运行时管理（可关闭）');
+  runtime.dispose();
+  assert.equal(newWin.destroyed, true);
+});
+
+test('sendState 注入真实窗口尺寸（页面据此判定竖排）', () => {
+  const { runtime } = makeRuntime();
+  runtime.setEnabled(true, {});
+  const win = runtime.getWindow();
+  const bounds = win.getBounds();
+  win.sent.length = 0;
+  runtime.update({ text: '当前句' });
+  assert.equal(win.sent.length, 1);
+  const payload = win.sent[0].payload;
+  assert.equal(payload.width, Math.round(bounds.width));
+  assert.equal(payload.height, Math.round(bounds.height));
+  runtime.dispose();
+});
+
+test('夹取边界：正/负原点副屏都不允许窗口超出显示区右、下缘', () => {
+  const positiveOrigin = { x: 1920, y: 0, width: 1280, height: 720 };
+  const clampedPos = clampBoundsToDisplay(
+    { x: 99999, y: -99999, width: 1280, height: 40 },
+    positiveOrigin,
+    'bottom',
+    16,
+    { x: 1920, y: 0, width: 1280, height: 680 }
+  );
+  assert.ok(clampedPos.x + clampedPos.width <= positiveOrigin.x + positiveOrigin.width,
+    '正原点副屏不得被旧公式抬到显示区外');
+  assert.ok(clampedPos.y >= positiveOrigin.y);
+
+  const negativeOrigin = { x: -1920, y: 0, width: 1920, height: 1080 };
+  const clampedNeg = clampBoundsToDisplay(
+    { x: 99999, y: 99999, width: 28, height: 1080 },
+    negativeOrigin,
+    'left',
+    16,
+    { x: -1880, y: 0, width: 1880, height: 1080 }
+  );
+  assert.equal(clampedNeg.x, -1880, '左任务栏贴齐负原点副屏的工作区左缘');
+  assert.ok(clampedNeg.x >= negativeOrigin.x);
+  assert.ok(clampedNeg.x + clampedNeg.width <= negativeOrigin.x + negativeOrigin.width);
+  assert.ok(clampedNeg.y + clampedNeg.height <= negativeOrigin.y + negativeOrigin.height);
+});
+
+// —— 任务栏歌词页面渲染（public/taskbar-lyrics.html）——
+
+function fakeTbElement(tag) {
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '',
+    style: {},
+    children: [],
+    _text: '',
+    classList: {
+      add(...names) {
+        const set = new Set(el.className.split(/\s+/).filter(Boolean));
+        names.forEach((n) => set.add(n));
+        el.className = [...set].join(' ');
+      },
+      remove(...names) {
+        const set = new Set(el.className.split(/\s+/).filter(Boolean));
+        names.forEach((n) => set.delete(n));
+        el.className = [...set].join(' ');
+      },
+      toggle(name, force) {
+        const has = el.className.split(/\s+/).includes(name);
+        const on = force == null ? !has : !!force;
+        if (on) el.classList.add(name); else el.classList.remove(name);
+      },
+      contains(name) { return el.className.split(/\s+/).includes(name); },
+    },
+    appendChild(child) {
+      if (child && child.__fragment) el.children.push(...child.children);
+      else el.children.push(child);
+      return child;
+    },
+    setAttribute() {},
+    getAttribute() { return null; },
+    addEventListener() {},
+  };
+  Object.defineProperty(el, 'textContent', {
+    get() {
+      if (!el.children.length) return el._text;
+      return el.children.map((child) => (child && child.textContent) || '').join('');
+    },
+    set(value) { el.children = []; el._text = String(value); },
+  });
+  return el;
+}
+
+function loadTaskbarPage() {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'taskbar-lyrics.html'), 'utf8');
+  const match = html.match(/<script>\s*([\s\S]*?)\s*<\/script>/);
+  assert.ok(match, '任务栏歌词页缺少脚本块');
+  const lineEl = fakeTbElement('div');
+  const bodyEl = fakeTbElement('body');
+  let stateHandler = null;
+  const sandbox = {
+    document: {
+      getElementById: (id) => (id === 'tb-line' ? lineEl : null),
+      createElement: (tag) => fakeTbElement(tag),
+      createDocumentFragment: () => ({ __fragment: true, children: [], appendChild(child) { this.children.push(child); } }),
+      body: bodyEl,
+      readyState: 'loading',
+      addEventListener() {},
+    },
+    performance: { now: () => 10000 },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    navigator: { userAgent: 'Windows' },
+    console, Object, Promise, Math, Number, String, Array, JSON, isFinite,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.window.desktopOverlay = {
+    normalizeLyricsLine(line) {
+      if (!line || typeof line !== 'object') return null;
+      const text = String(line.text == null ? '' : line.text);
+      if (!text) return null;
+      return {
+        text,
+        start: Math.max(0, Number(line.start) || 0),
+        end: Math.max(0, Number(line.end) || 0),
+        duration: Math.max(0, Number(line.duration) || 0),
+        index: Number(line.index) || 0,
+        translation: String(line.translation || ''),
+        words: Array.isArray(line.words) ? line.words : [],
+        wordsDegraded: line.wordsDegraded === true,
+      };
+    },
+    wordFillFraction(p0, p1, p) {
+      if (!(p1 > p0)) return p >= p1 ? 1 : 0;
+      return Math.max(0, Math.min(1, (p - p0) / (p1 - p0)));
+    },
+    onLyricsState(cb) { stateHandler = cb; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(match[1], sandbox);
+  assert.equal(typeof stateHandler, 'function', '页面必须注册状态回调');
+  return { els: { line: lineEl, body: bodyEl }, apply: (payload) => stateHandler(payload) };
+}
+
+test('页面：wordsDegraded 词降级时整行线性进度渲染，不留空', () => {
+  const { els, apply } = loadTaskbarPage();
+  apply({
+    enabled: true,
+    text: '整行歌词',
+    progress: 0.4,
+    progressSpan: 2,
+    playing: false,
+    line: { text: '整行歌词', start: 0, end: 2, duration: 2, index: 0, words: [], wordsDegraded: true },
+  });
+  assert.equal(els.line.textContent, '整行歌词', '降级不得留空');
+  assert.equal(els.line.children.length, 1);
+  assert.equal(els.line.children[0].className, 'w');
+  assert.ok(String(els.line.children[0].style.backgroundImage).includes('linear-gradient'),
+    '降级路径应为整行 + 线性进度');
+});
+
+test('页面：无逐字普通行同样整行渲染（回归）', () => {
+  const { els, apply } = loadTaskbarPage();
+  apply({
+    enabled: true,
+    text: '普通一行',
+    progress: 0.2,
+    progressSpan: 2,
+    playing: false,
+    line: { text: '普通一行', start: 0, end: 2, duration: 2, index: 0, words: [] },
+  });
+  assert.equal(els.line.textContent, '普通一行');
+  assert.equal(els.line.children.length, 1);
+});
+
+test('页面：竖排任务栏（宽 < 高）加 vertical，横向移除', () => {
+  const { els, apply } = loadTaskbarPage();
+  apply({ enabled: true, text: '竖排', width: 28, height: 1080 });
+  assert.ok(els.body.classList.contains('vertical'), '窄高窗口应判为竖排');
+  apply({ enabled: true, text: '横排', width: 1920, height: 28 });
+  assert.ok(!els.body.classList.contains('vertical'), '宽扁窗口应移除竖排');
+});
+
+// —— 设置一致性：默认值 / 保存触发 / 持久化往返 / 启动恢复 ——
+
+test('P3-1 默认值：fxDefaults.taskbarLyrics 为 false', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public/js/modules/00-state/04-fx-defaults.js'), 'utf8');
+  assert.match(src, /taskbarLyrics:\s*false/, '任务栏歌词开关必须默认关闭');
+});
+
+test('P3-3 保存触发列表登记 taskbarLyrics', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public/js/modules/07-fx/07-bindings-shelf-immersive.js'), 'utf8');
+  const saveLine = src.split(/\r?\n/).find((line) => line.includes("key === 'desktopLyricsHighlight'"));
+  assert.ok(saveLine, '应能定位 toggleFx 的保存触发行');
+  assert.match(saveLine, /key === 'taskbarLyrics'/, 'toggleFx 必须为 taskbarLyrics 触发持久化保存');
+});
+
+function loadPersistenceModule() {
+  const REL = 'public/js/modules/02-visual/04-visual-settings-persistence.js';
+  const store = {};
+  const localStorage = {
+    getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+  };
+  const sandbox = {
+    localStorage,
+    LYRIC_LAYOUT_STORE_KEY: 'stellaflix-lyric-layout-v1',
+    CURRENT_FX_AUTOSAVE_STORE_KEY: 'stellaflix-current-fx-autosave-v1',
+    CURRENT_FX_AUTOSAVE_SCHEMA: 'current-fx-autosave-v2',
+    VISUAL_PRESET_SCHEMA: 'skull-preset-v2',
+    MAX_VISUAL_PRESET_INDEX: 9,
+    fxDefaults: new Proxy({}, { get: (t, k) => (k === 'performanceQuality' ? 'eco' : 0) }),
+    normalizeCustomBackgroundMedia: () => null,
+    normalizeCustomBackgroundImage: () => '',
+    normalizeForegroundFpsMode: () => 'vsync',
+    normalizeLyricFontKey: () => 'sans',
+    normalizeShelfCameraMode: () => 'dynamic',
+    normalizeShelfPresence: () => 'auto',
+    shelfDefaultAngleForCameraMode: () => -11,
+    normalizeDesktopLyricsFps: () => 0,
+    normalizeWallpaperFps: () => 60,
+    normalizeCoverResolution: () => 1,
+    window: { addEventListener() {}, desktopWindow: {} },
+    document: { addEventListener() {} },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    console, Object, Promise, Math, Number, String, Array, JSON, isFinite, parseInt, parseFloat, Date, Set, Map,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', REL), 'utf8'), sandbox);
+  return { sandbox, store };
+}
+
+test('P3-1/P3-3 持久化往返：读默认 false、写 true 后再读回 true', () => {
+  const { sandbox, store } = loadPersistenceModule();
+
+  // 旧档缺键：读取回落默认 false。
+  store['stellaflix-current-fx-autosave-v1'] = JSON.stringify({ preset: 0, visualPresetSchema: 'skull-preset-v2' });
+  assert.equal(sandbox.readSavedLyricLayout().taskbarLyrics, false);
+
+  // 写入：fx.taskbarLyrics=true 必须落到同一份布局存档。
+  sandbox.fx = new Proxy({ taskbarLyrics: true }, { get: (t, k) => (k in t ? t[k] : 0) });
+  sandbox.presetMeta = [{}];
+  sandbox.startupVisualPreviewActive = false;
+  sandbox.playing = false;
+  sandbox.currentIdx = -1;
+  sandbox.saveLyricLayout({ user: true, reason: 'taskbarLyrics' });
+  const saved = JSON.parse(store['stellaflix-current-fx-autosave-v1']);
+  assert.equal(saved.taskbarLyrics, true);
+
+  // 再读回：持久化闭环成立。
+  assert.equal(sandbox.readSavedLyricLayout().taskbarLyrics, true);
+});
+
+function loadTaskbarSettingsScript(userAgent, initialFx) {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const blocks = html.split(/<script>/i).slice(1).map((chunk) => chunk.split(/<\/script>/i)[0]);
+  const code = blocks.find((block) => block.includes('syncTaskbarLyricSetting'));
+  assert.ok(code, 'index.html 缺少任务栏歌词同步脚本块');
+  const el = fakeTbElement('div');
+  el.className = '';
+  const domReady = [];
+  const calls = [];
+  const sandbox = {
+    document: {
+      readyState: 'loading',
+      getElementById: (id) => (id === 't-taskbarLyrics' ? el : null),
+      addEventListener: (event, cb) => { if (event === 'DOMContentLoaded') domReady.push(cb); },
+    },
+    navigator: { userAgent },
+    console, Object, Promise, Math, Number, String, Array, JSON, isFinite,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.window.fx = initialFx;
+  sandbox.window.desktopWindow = {
+    updateDesktopLyrics: (payload) => { calls.push(payload); },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox);
+  domReady.forEach((cb) => cb());
+  return { el, calls, sync: sandbox.window.syncTaskbarLyricSetting };
+}
+
+test('P3-3 启动恢复：持久化为 true 时向主进程推一次 taskbarLyrics:true', () => {
+  const restored = loadTaskbarSettingsScript('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', { taskbarLyrics: true });
+  assert.ok(restored.el.classList.contains('on'), '开关 UI 必须回填开启态');
+  assert.equal(restored.calls.length, 1, '只推一次，不重复建窗');
+  assert.equal(restored.calls[0].taskbarLyrics, true);
+});
+
+test('P3-3 启动恢复：默认关闭 / 非 Windows 都不推标志', () => {
+  const off = loadTaskbarSettingsScript('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', { taskbarLyrics: false });
+  assert.equal(off.el.classList.contains('on'), false);
+  assert.equal(off.calls.length, 0, '默认关闭不得触发建窗');
+
+  const mac = loadTaskbarSettingsScript('Mozilla/5.0 (Macintosh; Intel Mac OS X)', { taskbarLyrics: true });
+  assert.equal(mac.calls.length, 0, '非 Windows 不支持，不得推标志');
+  assert.equal(mac.el.style.pointerEvents, 'none', '非 Windows 必须灰显禁用');
 });

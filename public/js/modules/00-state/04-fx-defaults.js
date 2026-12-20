@@ -81,6 +81,8 @@ var fxDefaults = {
   desktopLyricsCinema: false,
   desktopLyricsHighlight: false,
   desktopLyricsFps: 0,
+  // B4：Windows 任务栏歌词（吸附窗）。默认关闭，独立于桌面浮窗开关。
+  taskbarLyrics: false,
   wallpaperMode: false,
   coverWallpaper: false,
   coverWallpaperSurface: 'desktop',

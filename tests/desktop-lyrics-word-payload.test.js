@@ -29,7 +29,7 @@ const PAGE_REL = 'public/desktop-lyrics.html';
 
 function buildProducerSandbox(overrides) {
   overrides = overrides || {};
-  const calls = { lyrics: [] };
+  const calls = { lyrics: [], intervals: [] };
   const lyricsLines = overrides.lyricsLines || [];
   const sandbox = {
     fx: Object.assign({
@@ -55,9 +55,6 @@ function buildProducerSandbox(overrides) {
     lyricsHasNativeKaraoke: false,
     clampRange: (v, min, max) => Math.max(min, Math.min(max, Number(v) || 0)),
     isDevelopmentLockedFx: () => false,
-    getDesktopWindowApi: () => ({
-      updateDesktopLyrics: (payload) => { calls.lyrics.push(payload); return Promise.resolve({ ok: true }); },
-    }),
     normalizeDesktopLyricsFps: (v) => Number(v) || 0,
     normalizeHexColor: (value, fallback) => fallback || '#d6f8ff',
     lyricFontStackForKey: () => 'Inter,"Noto Sans SC"',
@@ -79,7 +76,7 @@ function buildProducerSandbox(overrides) {
     },
     window: { matchMedia: () => ({ matches: false }), addEventListener() {}, desktopWindow: {} },
     performance: { now: () => 10000 },
-    setInterval: () => 0,
+    setInterval: (cb) => { if (typeof cb === 'function') calls.intervals.push(cb); return 0; },
     clearInterval: () => {},
     setTimeout: () => 0,
     clearTimeout: () => {},
@@ -87,6 +84,11 @@ function buildProducerSandbox(overrides) {
   };
   vm.createContext(sandbox);
   vm.runInContext(read(PRODUCER_REL), sandbox);
+  // 模块内部自行声明了 getDesktopWindowApi（上下文全局函数会覆盖注入的同名属性），
+  // 运行后重新指向测试桥，push 路径才会真正把 payload 交给 updateDesktopLyrics。
+  sandbox.getDesktopWindowApi = () => ({
+    updateDesktopLyrics: (payload) => { calls.lyrics.push(payload); return Promise.resolve({ ok: true }); },
+  });
   return { sandbox, calls };
 }
 
@@ -640,4 +642,26 @@ test('⑥b 端到端：producer 时间轴进度 → preload → 页面词区间 
   assert.equal(spans[0].style.color, 'rgb(255,204,0)', 'a 应为完成态');
   assert.ok(String(spans[1].style.background).includes('rgb(255,204,0)'), '辅助平面词应为部分填充');
   assert.equal(spans[2].style.color, 'rgb(17,17,17)', 'b 应为未到达态');
+});
+
+// —— ⑦ B4 返修：数据推送门控纳入任务栏歌词 ——
+
+test('⑦a 仅任务栏歌词开启（桌面浮窗关）时，保活 interval 仍持续推送当前句', () => {
+  const { calls } = buildProducerSandbox({
+    fx: { desktopLyrics: false, taskbarLyrics: true, desktopLyricsFps: 60 },
+  });
+  assert.ok(calls.intervals.length >= 1, '应捕获桌面浮窗保活 interval');
+  calls.lyrics.length = 0;
+  calls.intervals.forEach((cb) => cb());
+  assert.ok(calls.lyrics.length >= 1, 'taskbarLyrics 单独开启必须触发 updateDesktopLyrics 推送');
+  assert.equal(calls.lyrics[0].enabled, false, 'payload.enabled 仍只反映桌面浮窗，不冒充已开启');
+});
+
+test('⑦b 两个开关都关时保活 interval 不推送（不回归）', () => {
+  const { calls } = buildProducerSandbox({
+    fx: { desktopLyrics: false, taskbarLyrics: false, desktopLyricsFps: 60 },
+  });
+  calls.lyrics.length = 0;
+  calls.intervals.forEach((cb) => cb());
+  assert.equal(calls.lyrics.length, 0, '无桌面歌词面时必须保持静默');
 });

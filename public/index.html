@@ -1137,7 +1137,7 @@
             <div class="fx-toggle" id="t-desktopLyricsHighlight" onclick="toggleFx('desktopLyricsHighlight')"
               title="桌面歌词按播放进度高亮"><span>桌面歌词高亮跟随</span><span class="dot"></span></div>
             <div class="fx-toggle" id="t-taskbarLyrics" onclick="toggleFx('taskbarLyrics');window.syncTaskbarLyricSetting&&window.syncTaskbarLyricSetting();"
-              title="Windows 任务栏单行歌词，默认关闭；需同时开启桌面歌词才有歌词数据"><span>任务栏歌词</span><span
+              title="Windows 任务栏单行歌词，默认关闭；仅 Windows 可用，可独立于桌面浮窗开启"><span>任务栏歌词</span><span
                 class="dot"></span></div>
             <div class="fx-toggle" id="t-wallpaperMode" onclick="toggleFx('wallpaperMode')"
               title="把当前完整 Stellaflix 放到 Windows 桌面；右上控制器可显示、隐藏桌面图标，Esc 退出">
@@ -2445,8 +2445,12 @@
    function init() {
      var el = document.getElementById(TOGGLE_ID);
      if (!el) return;
-     if (!isWindows()) markUnsupported();
-     else if (window.fx && window.fx.taskbarLyrics === true) el.classList.add('on');
+     if (!isWindows()) { markUnsupported(); return; }
+     if (window.fx && window.fx.taskbarLyrics === true) {
+       el.classList.add('on');
+       // 启动恢复：持久化为开时主动把开关标志推给主进程，重建吸附窗（只推一次）。
+       window.syncTaskbarLyricSetting();
+     }
    }
    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
    else init();

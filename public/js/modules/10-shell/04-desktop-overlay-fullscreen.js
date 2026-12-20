@@ -1579,14 +1579,15 @@ function applyWallpaperModeState(force) {
   });
 }
 function syncDesktopOverlayState() {
-  if (fx.desktopLyrics) pushDesktopLyricsState(false);
+  // 任务栏歌词复用同一条推送通道：只要任一桌面歌词面开启，就要持续收到当前句/进度。
+  if (fx.desktopLyrics || fx.taskbarLyrics) pushDesktopLyricsState(false);
 }
 // Keep-alive only when a desktop surface is actually on. The main loop already
 // pushes desktop-lyrics state while visible; this interval is a low-rate safety
 // net for hidden/occluded main window + desktop lyrics / wallpaper health.
 setInterval(function () {
   if (!fx) return;
-  var needLyrics = !!fx.desktopLyrics;
+  var needLyrics = !!(fx.desktopLyrics || fx.taskbarLyrics);
   var needWallpaper = !!fx.wallpaperMode;
   if (!needLyrics && !needWallpaper) return;
   // Wallpaper health is a foreground concern; skip it while the app is hidden
