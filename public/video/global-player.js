@@ -12,9 +12,9 @@
  *   - 边看边删语义（eof/关闭/换源/退出）落在 torrentPlayback 与 player-bar，
  *     本层 close() 只是转发，保证幂等（重复调安全）。
  *
- * 加载方式：由 public/video/torrent-playback.js 在装配完成后按需注入一次
- * （见该文件尾部 ensureGlobalPlayerScript）。这样 C3 不必去改并发 WIP 中的
- * index.html SFV_SCRIPTS；脚本 404/未就绪时各调用方按「未加载」降级，不抛错。
+ * 加载方式：由 index.html SFV_SCRIPTS 静态注册（排在 torrent-playback.js 之后），
+ * 不再运行时注入。脚本未就绪时各调用方（编排器/detail-source/online-nav）按
+ * 「未加载」降级，不抛错；待脚本加载完成后同一入口自动恢复可用。
  *
  * 单文件 ≤ 200 行；无网络、无 DOM 依赖（mount/start 安全空转）。
  */
@@ -67,7 +67,7 @@
 
   /**
    * magnet: 直连起播：合成最小候选后走既有闭环。
-   * 等价「用户已在多源面板选中该磁力链接」，不再依赖 SFV.huilianPage.handoff；
+   * 等价「用户已在多源面板选中该磁力链接」，不再经任何页面 handoff；
    * ftp/thunder/ws 不在此列（编排器按「不支持」处理，绝不喂给 BT 内核）。
    * @param {string} magnet 磁力地址
    * @param {Object} [opts] { name?, title?, view?, infoHash?, sizeBytes?, onExit? }

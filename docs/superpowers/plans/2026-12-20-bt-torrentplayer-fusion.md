@@ -97,6 +97,16 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 - 死链检查：nav/router/index.html 一致性；全仓 grep `huilianPage`/`huilianQueue` 残留为零（文档历史除外）。
 - 用户路径收口为：首页 → 详情 → 多源面板 → 播（边看边删）。
 
+#### C4 执行记录（2026-12-20）
+
+- 删除 `public/video/huilian-page.js`、`public/video/huilian-queue.js`；`index.html` SFV_SCRIPTS 同步移除两项，并静态注册 `video/global-player.js`（紧邻 `torrent-playback.js` 之后）；`torrent-playback.js` 尾部运行时注入逻辑删除。
+- 设置入口迁至首页右上工具排 `#sfv-stream-settings-btn`（齿轮，title/aria-label「流式设置」）→ `SFV.streamKernelSettings.open()`；原页内「流式设置」按钮随页删除。
+- `nav.js` 去 discover（余 world/home），`online-nav.js` 去 discover case；`player.css` 清除页面专属样式（wrap/input/btn/browse/error/tasks/files），保留全局播放层与播控条仍在用的规则。
+- 测试收尾：删纯汇联页用例 5 个（huilian-page-contract / huilian-page-queue / huilian-queue / huilian-css-contract / huilian-stream-link）；`tests/helpers/huilian-harness.js` 改为「全局层 + bar」最小装载（loadPlayer/makeStage/makeEl/fire）；迁移 huilian-player-bar(-stream)、stream-kernel-b3(-torrserver)、torznab-discovery、drpy-special-protocol、changcheng-batch9、b5/c3 相关断言；qbt 两测本即直接调用，保留。mpv overlay/生命周期/Job Object 用例（desktop 侧）与本批无关，保留。
+- grep 判据：`huilianPage`/`huilianQueue` 在 public/desktop/server.js/tests 为零（排除 `_archive/`、docs 与 bundles 生成物）；nav/router/index/online-nav 无 discover 条目。
+- 全量回归 406/408；剩余 2 失败均为并发会话未提交 WIP（bundle-modules / platform-login-removal 现场 135 vs 钉桩 134），非本批引入、未代改。
+- 遗留：eof 自动删后播放层未自动收起（C3 登记，C4/C6 评估）；真机项（设置入口可达性、边看边删时序、入口布局）待真机。
+
 ### C5 删除「世界」页全套（七期 C3）
 
 - 删 `page-world.js`、`world-*.js`、`lighthouse/**` 及专属测试；删/收口 `world-api.js`、`world-room-api.js`；`server.js` 删独占端点 `/api/rooms`、`/api/map-tile/{z}/{y}/{x}`、`/api/world/*` REMOVED 收口；index.html 清理脚本与 CSS 注册。

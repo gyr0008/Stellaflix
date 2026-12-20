@@ -3,59 +3,13 @@
  * T4 特殊协议（parse:0 磁力/FTP）起播分流测试。
  * 运行：node --test tests/drpy-special-protocol.test.js
  * 规则：drpyS libs_drpy/drpyCustom.js:44 SPECIAL_URL = /^(ftp|magnet|thunder|ws):/
- * 编排器不得把这类地址喂给播放器，只能转交 BT 队列（汇联页）。
+ * 编排器不得把这类地址喂给播放器；magnet 只能直连全局 BT 播放层
+ * （八期 C4 删页后不再经任何页面 handoff）。
  */
 const test = require('node:test');
 const assert = require('node:assert');
-const { loadPage } = require('./helpers/huilian-harness');
-
-function flush() {
-  return new Promise((resolve) => setImmediate(resolve));
-}
-
-// mount 会装 2s 轮询，测试里必须换掉假定时器，否则 node --test 进程不退出
-function noPolling(loaded) {
-  loaded.sandbox.setInterval = () => 7;
-  loaded.sandbox.clearInterval = () => {};
-  return loaded;
-}
 
 const MAGNET = 'magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567';
-
-test('handoff：未挂载时记账，页面挂载即自动入队', async () => {
-  const calls = [];
-  const loaded = loadPage({
-    bridge: { download: { addTorrent: (p) => { calls.push(p); return Promise.resolve({ ok: true, data: {} }); } } },
-  });
-  const page = loaded.sandbox.StellaflixVideo.huilianPage;
-  assert.equal(typeof page.handoff, 'function', '路由注册与命名空间都要带 handoff');
-  assert.equal(page.handoff(MAGNET), true);
-  await flush();
-  assert.equal(calls.length, 0, '页面还没挂载，只记账');
-
-  noPolling(loaded);
-  page.mount(loaded.host);
-  await flush();
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, MAGNET);
-});
-
-test('handoff：页面已挂载则直接入队；非桌面（无桥）返回 false', async () => {
-  const calls = [];
-  const loaded = loadPage({
-    bridge: { download: { addTorrent: (p) => { calls.push(p); return Promise.resolve({ ok: true, data: {} }); } } },
-  });
-  const page = loaded.sandbox.StellaflixVideo.huilianPage;
-  noPolling(loaded);
-  page.mount(loaded.host);
-  assert.equal(page.handoff(MAGNET), true);
-  await flush();
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, MAGNET);
-
-  const noBridge = loadPage({ bridge: null });
-  assert.equal(noBridge.sandbox.StellaflixVideo.huilianPage.handoff(MAGNET), false);
-});
 
 // ---------- 编排器分流 ----------
 const vm = require('node:vm');
@@ -83,7 +37,7 @@ function loadOrchestrator(opts) {
       confirmPlaybackSwitch: () => {},
       failPlaybackSwitch: (r) => switched.push(r),
     },
-    // C3：磁力链不再依赖 SFV.huilianPage.handoff（删页后无此模块），改直连全局播放层。
+    // C3/C4：磁力链直连全局播放层，不经任何页面 handoff。
     globalPlayer: (opts || {}).globalPlayer,
   };
   vm.createContext(sandbox);
@@ -99,12 +53,13 @@ function loadOrchestrator(opts) {
 
 const VIEW = { key: 'k', title: '片子', source: { id: 'drpy:示例', name: '示例' }, vodId: '1' };
 
-test('编排器：磁力集不进播放器，直连全局播放层起播（不依赖 huilianPage）', () => {
+test('编排器：磁力集不进播放器，直连全局播放层起播（不经页面 handoff）', () => {
   const started = [];
   const { P, toasts, opened, switched, SFV } = loadOrchestrator({
     globalPlayer: { startMagnet: (m, o) => { started.push([m, o]); return true; } },
   });
-  assert.strictEqual(SFV.huilianPage, undefined, '编排器不得再依赖汇联页 handoff');
+  assert.ok(SFV.globalPlayer && typeof SFV.globalPlayer.startMagnet === 'function',
+    '编排器应直连全局播放层（无页面 handoff）');
   P.play(VIEW, { index: 0, name: '第1集', url: MAGNET }, { episodes: [] });
   assert.deepEqual(started.map((x) => x[0]), [MAGNET], '应把磁力直交全局播放层');
   assert.equal(opened.length, 0, '绝不得把磁力喂给播放器');

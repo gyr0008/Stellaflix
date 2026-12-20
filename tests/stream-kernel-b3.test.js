@@ -591,12 +591,13 @@ test('B3-ipc：错误归一透传本模块固定码（不被收敛成 INTERNAL�
 });
 
 // ===========================================================================
-//  五、渲染层：汇联页路由/回落、设置弹窗、播控条诊断与不做种
+//  五、渲染层：设置弹窗（入口已迁首页工具排）、播控条诊断与不做种
 // ===========================================================================
 
-const { loadPage, fire } = require('./helpers/huilian-harness');
+const { loadPlayer, makeStage, fire } = require('./helpers/huilian-harness');
 
 const flush = () => new Promise((r) => setImmediate(r));
+const RECT = { x: 0, y: 0, width: 640, height: 360 };
 
 function memStorage() {
   const m = new Map();
@@ -608,13 +609,17 @@ function memStorage() {
   };
 }
 
+/**
+ * C4：只装载设置弹层 + 全局播控三件套，不再挂载任何页面。
+ * 设置入口已由首页工具排齿轮承担，这里直接调用 SFV.streamKernelSettings.open()。
+ */
 function uiSetup(opts) {
   const o = opts || {};
   const calls = {
-    route: [], streamAdd: [], qbtAdd: [], streamRemove: [],
-    getConfig: [], setConfig: [], status: [], fallback: [],
+    streamRemove: [], fallback: [], qbtAdd: [],
+    getConfig: [], setConfig: [], status: [],
   };
-  const loaded = loadPage({
+  const t = loadPlayer({
     bridge: {
       download: {
         list: () => Promise.resolve({ ok: true, data: [] }),
@@ -633,22 +638,18 @@ function uiSetup(opts) {
       },
     },
   });
-  loaded.sandbox.localStorage = memStorage();
-  loaded.sandbox.Date = { now: () => 10000 };
+  t.sandbox.localStorage = memStorage();
+  t.sandbox.Date = { now: () => 10000 };
   const timers = [];
-  loaded.sandbox.setInterval = (fn, delay) => { timers.push({ fn, delay, id: timers.length + 1 }); return timers.length; };
-  loaded.sandbox.clearInterval = () => {};
-  loaded.page.mount(loaded.host);
-  loaded.stage = loaded.doc.querySelector('.huilian-stage');
-  loaded.stage._rect = { x: 0, y: 0, width: 640, height: 360 };
+  t.sandbox.setInterval = (fn, delay) => { timers.push({ fn, delay, id: timers.length + 1 }); return timers.length; };
+  t.sandbox.clearInterval = () => {};
+  t.stage = makeStage(t.body, RECT);
 
-  loaded.bridge.stream = {
-    route: (m) => { calls.route.push(m); return Promise.resolve(o.routeRes !== undefined ? o.routeRes : { ok: true, data: { mode: 'on', decision: 'kernel', reason: 'OK' } }); },
-    addMagnet: (m) => { calls.streamAdd.push(m); return Promise.resolve(o.streamRes !== undefined ? o.streamRes : { ok: true, data: {} }); },
+  t.bridge.stream = {
+    route: () => Promise.resolve(o.routeRes !== undefined ? o.routeRes : { ok: true, data: { mode: 'on', decision: 'kernel', reason: 'OK' } }),
+    addMagnet: () => Promise.resolve(o.streamRes !== undefined ? o.streamRes : { ok: true, data: {} }),
     list: () => Promise.resolve({ ok: true, data: [] }),
-    getUrl: (btih, idx) => Promise.resolve({
-      ok: true, data: { btih, taskId: 'task-1', fileIndex: idx, url: 'http://127.0.0.1:9/torrents/task-1/stream/' + idx },
-    }),
+    getUrl: () => Promise.resolve({ ok: true, data: { taskId: 'task-1', url: 'http://127.0.0.1:9/torrents/task-1/stream/0' } }),
     remove: (b, d) => { calls.streamRemove.push([b, d]); return Promise.resolve({ ok: true, data: {} }); },
     getConfig: () => { calls.getConfig.push(1); return Promise.resolve({
       ok: true, data: { mode: 'off', executable: 'C:\\tools\\TorrServer.exe', dataDir: 'D:\\StellaMedia\\stream-kernel', maxCacheBytes: 10737418240 },
@@ -658,106 +659,83 @@ function uiSetup(opts) {
       ok: true, data: { available: true, running: true, store: { count: 1, totalBytes: 5368709120, maxCacheBytes: 10737418240 } },
     }); },
   };
-  // 设置弹窗源码按 index.html 顺序在页面脚本之后加载
-  vm.runInContext(SETTINGS_SRC, loaded.sandbox, { filename: 'stream-kernel-settings.js' });
-  return Object.assign(loaded, { calls, timers });
+  // 设置弹窗源码按 index.html 顺序在影视脚本之后加载
+  vm.runInContext(SETTINGS_SRC, t.sandbox, { filename: 'stream-kernel-settings.js' });
+  return Object.assign(t, { calls, timers });
 }
 
-function addViaUi(t, magnet) {
-  t.doc.querySelector('#huilian-input').value = magnet;
-  fire(t.doc.querySelector('#huilian-add'), 'click');
-  return flush();
+/** 直接创建一条全局播控条（等价详情页选中一条流式任务后起播）。 */
+function createBar(t, extra) {
+  return t.bar.create(Object.assign({
+    bridge: t.bridge,
+    container: t.stage,
+    file: { name: 's.mkv', size: 1048576, stream_btih: BTIH, stream_index: 0 },
+    hash: BTIH,
+    onClose: () => {},
+    onError: () => {},
+    isStale: () => false,
+  }, extra || {}));
 }
-
-test('B3-ui：提交路由分叉——route=kernel 走流式，route=qbt/桥异常走 qBt', async () => {
-  const a = uiSetup();
-  await addViaUi(a, MAGNET);
-  assert.deepEqual(a.calls.route, [MAGNET]);
-  assert.deepEqual(a.calls.streamAdd, [MAGNET]);
-  assert.equal(a.calls.qbtAdd.length, 0);
-
-  const b = uiSetup({ routeRes: { ok: true, data: { mode: 'off', decision: 'qbt', reason: 'MODE_OFF' } } });
-  await addViaUi(b, MAGNET);
-  assert.equal(b.calls.streamAdd.length, 0, 'qBt 决策不得调流式内核');
-  assert.equal(b.calls.qbtAdd.length, 1);
-  assert.equal(b.calls.qbtAdd[0].url, MAGNET);
-});
-
-test('B3-ui：流式加入失败（可回落码）自动改走 qBt 完整下载', async () => {
-  const t = uiSetup({ streamRes: { ok: false, error: 'STREAM_METADATA_TIMEOUT' } });
-  await addViaUi(t, MAGNET);
-  assert.equal(t.calls.streamAdd.length, 1);
-  assert.equal(t.calls.qbtAdd.length, 1, '应自动回落 qBt');
-  assert.equal(t.calls.qbtAdd[0].url, MAGNET, '回落提交的是同一磁力');
-  // 回落成功后提示条被清空（失败原因已在回落瞬间明示，不残留为最终态）
-  assert.equal(t.doc.querySelector('.huilian-error').textContent, '');
-});
 
 test('B3-ui：设置入口打开弹窗，保存写白名单字段并镜像 localStorage', async () => {
   const t = uiSetup();
-  const btn = t.doc.querySelector('#huilian-stream-settings');
-  assert.ok(btn, '汇联页应有流式设置入口');
-  fire(btn, 'click');
+  t.sandbox.StellaflixVideo.streamKernelSettings.open();
   await flush();
   const modal = t.doc.getElementById('sfv-stream-settings-modal');
   assert.ok(modal, '点击后应挂载设置弹窗');
-    const inputs = modal.querySelectorAll('.sfv-tmdb-settings-input');
-    // 内核选择 / 模式 / 可执行文件 / API 端口 / 缓存上限 / TorrServer 缓存 / 上传开关 / 监听地址
-    assert.equal(inputs.length, 8, '内核/模式/可执行文件/端口/两级缓存/上传/监听');
-    const dirEl = modal.querySelector('[data-role="stream-datadir"]');
-    assert.ok(dirEl, '应有 dataDir 只读展示位');
-    // 主进程真值回填（getConfig 异步）
-    await flush();
-    assert.equal(inputs[0].value, 'torrserver', '缺省内核为 torrserver');
-    assert.equal(inputs[1].value, 'off', 'getConfig 回填 mode');
-    assert.equal(inputs[2].value, 'C:\\tools\\TorrServer.exe');
-    assert.equal(inputs[3].value, '0', '端口缺省 0（随机）');
-    assert.equal(inputs[5].value, '64', 'TorrServer 缓存缺省 64 MiB');
-    assert.equal(inputs[6].checked, false, '默认不允许上传');
-    assert.equal(inputs[7].value, '127.0.0.1', '默认仅回环监听');
-    assert.ok(String(dirEl.textContent).indexOf('D:\\StellaMedia\\stream-kernel') >= 0, 'dataDir 只读展示');
+  const inputs = modal.querySelectorAll('.sfv-tmdb-settings-input');
+  assert.equal(inputs.length, 8, '内核/模式/可执行文件/端口/两级缓存/上传/监听');
+  const dirEl = modal.querySelector('[data-role="stream-datadir"]');
+  assert.ok(dirEl, '应有 dataDir 只读展示位');
+  await flush();
+  assert.equal(inputs[0].value, 'torrserver', '缺省内核为 torrserver');
+  assert.equal(inputs[1].value, 'off', 'getConfig 回填 mode');
+  assert.equal(inputs[2].value, 'C:\\tools\\TorrServer.exe');
+  assert.equal(inputs[3].value, '0', '端口缺省 0（随机）');
+  assert.equal(inputs[5].value, '64', 'TorrServer 缓存缺省 64 MiB');
+  assert.equal(inputs[6].checked, false, '默认不允许上传');
+  assert.equal(inputs[7].value, '127.0.0.1', '默认仅回环监听');
+  assert.ok(String(dirEl.textContent).indexOf('D:\\StellaMedia\\stream-kernel') >= 0, 'dataDir 只读展示');
 
-    inputs[0].value = 'qbt';
-    inputs[1].value = 'gray';
-    inputs[2].value = 'D:\\tools\\TorrServer.exe';
-    inputs[3].value = '45678';
-    inputs[4].value = '2';
-    inputs[5].value = '128';
-    inputs[6].checked = true;
-    inputs[7].value = '0.0.0.0';
-    // 假 DOM 选择器不支持 .a.b 复合形式，取按钮组第一个（保存）
-    const primary = modal.querySelectorAll('.sfv-tmdb-settings-btn')[0];
-    fire(primary, 'click');
-    await flush();
-    await flush();
-    assert.equal(t.calls.setConfig.length, 1);
-    const saved = t.calls.setConfig[0];
-    assert.equal(saved.mode, 'gray');
-    assert.equal(saved.defaultKernel, 'qbt', '面板应提交内核选择');
-    assert.equal(saved.executable, 'D:\\tools\\TorrServer.exe');
-    assert.equal(saved.port, 45678);
-    assert.equal(saved.maxCacheBytes, 2 * 1024 * 1024 * 1024);
-    assert.equal(saved.cacheSizeBytes, 128 * 1024 * 1024);
-    assert.equal(saved.disableUpload, false, '勾选上传 → disableUpload=false');
-    assert.equal(saved.listenIp, '0.0.0.0');
-    assert.equal(t.sandbox.localStorage.getItem('stellaflix-stream-kernel-settings').indexOf('"mode":"gray"') >= 0, true,
-      'localStorage 镜像应写入');
+  inputs[0].value = 'qbt';
+  inputs[1].value = 'gray';
+  inputs[2].value = 'D:\\tools\\TorrServer.exe';
+  inputs[3].value = '45678';
+  inputs[4].value = '2';
+  inputs[5].value = '128';
+  inputs[6].checked = true;
+  inputs[7].value = '0.0.0.0';
+  const primary = modal.querySelectorAll('.sfv-tmdb-settings-btn')[0];
+  fire(primary, 'click');
+  await flush();
+  await flush();
+  assert.equal(t.calls.setConfig.length, 1);
+  const saved = t.calls.setConfig[0];
+  assert.equal(saved.mode, 'gray');
+  assert.equal(saved.defaultKernel, 'qbt', '面板应提交内核选择');
+  assert.equal(saved.executable, 'D:\\tools\\TorrServer.exe');
+  assert.equal(saved.port, 45678);
+  assert.equal(saved.maxCacheBytes, 2 * 1024 * 1024 * 1024);
+  assert.equal(saved.cacheSizeBytes, 128 * 1024 * 1024);
+  assert.equal(saved.disableUpload, false, '勾选上传 → disableUpload=false');
+  assert.equal(saved.listenIp, '0.0.0.0');
+  assert.equal(t.sandbox.localStorage.getItem('stellaflix-stream-kernel-settings').indexOf('"mode":"gray"') >= 0, true,
+    'localStorage 镜像应写入');
 
-    // P1/D1：恢复默认应为 on + torrserver（内核优先），不再是 off 或已退役内核
-    const resetBtn = modal.querySelectorAll('.sfv-tmdb-settings-btn')[1];
-    fire(resetBtn, 'click');
-    await flush();
-    await flush();
-    assert.equal(t.calls.setConfig.length, 2);
-    assert.equal(t.calls.setConfig[1].mode, 'on', '恢复默认应提交 mode=on');
-    assert.equal(t.calls.setConfig[1].defaultKernel, 'torrserver', '恢复默认内核为 torrserver');
-    assert.equal(t.calls.setConfig[1].port, 0);
-    assert.equal(t.calls.setConfig[1].disableUpload, true);
+  const resetBtn = modal.querySelectorAll('.sfv-tmdb-settings-btn')[1];
+  fire(resetBtn, 'click');
+  await flush();
+  await flush();
+  assert.equal(t.calls.setConfig.length, 2);
+  assert.equal(t.calls.setConfig[1].mode, 'on', '恢复默认应提交 mode=on');
+  assert.equal(t.calls.setConfig[1].defaultKernel, 'torrserver', '恢复默认内核为 torrserver');
+  assert.equal(t.calls.setConfig[1].port, 0);
+  assert.equal(t.calls.setConfig[1].disableUpload, true);
 });
 
 test('B6-review：监听地址文案说明 TorrServer HTTP API 语义，非回环给出明确安全提示', async () => {
   const t = uiSetup();
-  fire(t.doc.querySelector('#huilian-stream-settings'), 'click');
+  t.sandbox.StellaflixVideo.streamKernelSettings.open();
   await flush();
   const modal = t.doc.getElementById('sfv-stream-settings-modal');
   assert.ok(modal, '设置弹窗应挂载');
@@ -767,16 +745,13 @@ test('B6-review：监听地址文案说明 TorrServer HTTP API 语义，非回�
   assert.equal(/rqbit/i.test(notes), false, '旧内核不应再出现在面板文案');
   const warn = modal.querySelector('[data-role="stream-listen-warn"]');
   assert.ok(warn, '应有非回环警告位');
-  // 默认回环：不警示
   assert.equal(warn.style.display, 'none', '回环地址不警示');
-  // 非回环：即时明示暴露面（含 accs.db）
   const listen = modal.querySelector('[data-role="stream-listen"]');
   listen.value = '0.0.0.0';
   fire(listen, 'input');
   assert.notEqual(warn.style.display, 'none', '非回环应显示安全提示');
   assert.ok(warn.textContent.indexOf('0.0.0.0') >= 0, '提示应包含所填地址');
   assert.ok(warn.textContent.indexOf('accs.db') >= 0, '提示应点明 TorrServer accs.db 暴露面');
-  // 回到回环：警示收起
   listen.value = '127.0.0.1';
   fire(listen, 'input');
   assert.equal(warn.style.display, 'none', '恢复回环后警示收起');
@@ -787,35 +762,23 @@ test('B6-ui：陈旧 localStorage 内核值归一，内核下拉不空白', asyn
   const openKernelModal = async (seed) => {
     const t = uiSetup();
     if (seed !== undefined) t.sandbox.localStorage.setItem(KEY, JSON.stringify(seed));
-    fire(t.doc.querySelector('#huilian-stream-settings'), 'click');
+    t.sandbox.StellaflixVideo.streamKernelSettings.open();
     await flush();
     const modal = t.doc.getElementById('sfv-stream-settings-modal');
     assert.ok(modal, '设置弹窗应挂载');
     return modal.querySelector('[data-role="stream-kernel"]');
   };
-  // 旧内核 rqbit 已从白名单退役：不得让 select 落到不存在选项而短暂空白
   const stale = await openKernelModal({ mode: 'on', defaultKernel: 'rqbit' });
   assert.strictEqual(stale.value, 'torrserver', '已退役内核应归一到缺省 torrserver');
-  // 未知值同样兜底
   const unknown = await openKernelModal({ defaultKernel: 'weird' });
   assert.strictEqual(unknown.value, 'torrserver');
-  // 合法镜像值保持不变
   const keep = await openKernelModal({ mode: 'gray', defaultKernel: 'qbt' });
   assert.strictEqual(keep.value, 'qbt', '合法内核值不应被误改');
 });
 
-test('B3-ui：stalled 事件弹面板，「转完整下载」回调页面回落动作', async () => {
+test('B3-ui：stalled 事件弹面板，「转完整下载」回调全局层回落动作', async () => {
   const t = uiSetup();
-  const created = t.sandbox.StellaflixVideo.huilianPlayerBar.create({
-    bridge: t.bridge,
-    container: t.stage,
-    file: { name: 's.mkv', size: 1048576, stream_btih: BTIH, stream_index: 0 },
-    hash: BTIH,
-    onClose: () => {},
-    onError: () => {},
-    onFallbackQbt: () => { t.calls.fallback.push(1); },
-    isStale: () => false,
-  });
+  createBar(t, { onFallbackQbt: () => { t.calls.fallback.push(1); } });
   await flush();
   await flush();
   const stalled = t.events.find((e) => e.event === 'stalled' && !e.removed);
@@ -825,26 +788,16 @@ test('B3-ui：stalled 事件弹面板，「转完整下载」回调页面回落�
   const fb = t.doc.querySelector('#huilian-fallback-qbt');
   assert.ok(fb, '停滞面板应提供「转完整下载」按钮');
   fire(fb, 'click');
-  assert.equal(t.calls.fallback.length, 1, '点击应触发页面回落');
-  assert.ok(created, 'bar 实例应可用');
+  assert.equal(t.calls.fallback.length, 1, '点击应触发全局层回落');
 });
 
 test('B3-ui：播毕（end-file）落实边看边删——stream.remove(btih,true)，不弹「已播完」面板', async () => {
   const t = uiSetup();
-  t.sandbox.StellaflixVideo.huilianPlayerBar.create({
-    bridge: t.bridge,
-    container: t.stage,
-    file: { name: 's.mkv', size: 1048576, stream_btih: BTIH, stream_index: 0 },
-    hash: BTIH,
-    onClose: () => {},
-    onError: () => {},
-    isStale: () => false,
-  });
+  createBar(t);
   await flush();
   await flush();
   const ended = t.events.find((e) => e.event === 'end-file' && !e.removed);
   assert.ok(ended, '应订阅 end-file 事件');
-  // C3：eof（正常播毕）→ 删任务+文件（旧口径 remove(btih,false) 留文件与关闭即删矛盾）
   ended.cb({ reason: 'eof' });
   await flush();
   assert.deepEqual(norm(t.calls.streamRemove), [[BTIH, true]], 'eof 应删任务+文件（deleteFiles=true）');
@@ -854,15 +807,7 @@ test('B3-ui：播毕（end-file）落实边看边删——stream.remove(btih,tru
 
 test('B3-ui：异常结束（error/quit）不摘索引——仅弹面板，不调 stream.remove', async () => {
   const t = uiSetup();
-  t.sandbox.StellaflixVideo.huilianPlayerBar.create({
-    bridge: t.bridge,
-    container: t.stage,
-    file: { name: 's.mkv', size: 1048576, stream_btih: BTIH, stream_index: 0 },
-    hash: BTIH,
-    onClose: () => {},
-    onError: () => {},
-    isStale: () => false,
-  });
+  createBar(t);
   await flush();
   await flush();
   const ended = t.events.find((e) => e.event === 'end-file' && !e.removed);
@@ -870,22 +815,14 @@ test('B3-ui：异常结束（error/quit）不摘索引——仅弹面板，不�
   ended.cb({ reason: 'error' });
   await flush();
   assert.equal(t.calls.streamRemove.length, 0, '非正常结束不得移除任务/清锁');
-  assert.ok(t.doc.querySelector('#huilian-done-del'), '仍应给出「已播完」面板供重试');
+  assert.ok(t.doc.querySelector('#huilian-done-del'), '仍应给出「关闭并删除」面板供重试');
 });
 
 test('B3-ui：删除按钮对流式任务走 stream.remove(true)，不误调 qBt download.delete', async () => {
   const t = uiSetup();
   const delCalls = [];
   t.bridge.download.delete = (h, d) => { delCalls.push([h, d]); return Promise.resolve({ ok: true, data: true }); };
-  t.sandbox.StellaflixVideo.huilianPlayerBar.create({
-    bridge: t.bridge,
-    container: t.stage,
-    file: { name: 's.mkv', size: 1048576, stream_btih: BTIH, stream_index: 0 },
-    hash: BTIH,
-    onClose: () => {},
-    onError: () => {},
-    isStale: () => false,
-  });
+  createBar(t);
   await flush();
   await flush();
   const delBtn = t.doc.querySelector('#huilian-close-del');
@@ -896,3 +833,15 @@ test('B3-ui：删除按钮对流式任务走 stream.remove(true)，不误调 qBt
   assert.deepEqual(norm(t.calls.streamRemove), [[BTIH, true]]);
   assert.equal(delCalls.length, 0, '流式任务不得走 qBt 删除通道');
 });
+
+test('C4-ui：首页右上工具排有流式设置齿轮入口，点击调用 streamKernelSettings.open', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  assert.match(html, /id="sfv-stream-settings-btn"/, '顶右工具排应有齿轮按钮');
+  assert.match(html, /SFV\.streamKernelSettings\.open\(\)/, '齿轮应调用既有设置弹层');
+  // global-player 已改为静态注册（排在 torrent-playback 之后），不再运行时注入
+  const scripts = [...html.matchAll(/"(video\/[^"]+\.js)"/g)].map((m) => m[1]);
+  const iTorrent = scripts.indexOf('video/torrent-playback.js');
+  const iGlobal = scripts.indexOf('video/global-player.js');
+  assert.ok(iTorrent >= 0 && iGlobal === iTorrent + 1, 'global-player 应紧邻 torrent-playback 之后静态注册');
+});
+

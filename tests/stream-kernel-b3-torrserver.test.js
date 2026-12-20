@@ -397,7 +397,7 @@ test('B3-route：FALLBACK_ERRORS 纳入 TorrServer 不可用族，排除输入�
   assert.strictEqual(route.isFallbackError('STREAM_CLEANUP_FAILED'), false);
 });
 
-test('B3-route：渲染层回落表（player-bar 内联 + huilian-queue）与 route.FALLBACK_ERRORS 逐项相等', () => {
+test('B3-route：渲染层回落表（player-bar 内联）与 route.FALLBACK_ERRORS 逐项相等', () => {
   const fs2 = require('node:fs');
   const vm2 = require('node:vm');
   function loadTable(file) {
@@ -408,118 +408,11 @@ test('B3-route：渲染层回落表（player-bar 内联 + huilian-queue）与 ro
       sandbox, { filename: file });
     return sandbox.window.StellaflixVideo;
   }
-  // C4 将删 huilian-queue.js；player-bar 内联表是幸存口径，必须同时校验两处与主进程一致。
-  const q = loadTable('huilian-queue.js').huilianQueue;
-  loadTable('huilian-player-bar.js'); // 可加载性（C4 后唯一幸存载体）
+  // C4 删页后，player-bar 内联表是渲染层唯一幸存口径，必须与主进程一致。
+  loadTable('huilian-player-bar.js'); // 可加载性
   const barSrc = fs2.readFileSync(path.join(ROOT, 'public', 'video', 'huilian-player-bar.js'), 'utf8');
   const barTable = (barSrc.match(/var STREAM_FALLBACK_ERRORS = \[([\s\S]*?)\];/) || [])[1] || '';
   const barList = barTable.split(',').map((s) => (s.trim().match(/'([^']+)'/) || [])[1]).filter(Boolean);
-  assert.deepStrictEqual(norm(q.STREAM_FALLBACK_ERRORS), norm(route.FALLBACK_ERRORS),
-    'huilian-queue 回落表必须与主进程逐项相等');
   assert.deepStrictEqual(norm(barList), norm(route.FALLBACK_ERRORS),
-    'player-bar 内联回落表必须与主进程逐项相等（C4 删 queue 后仍有效）');
-  assert.strictEqual(q.isStreamFallbackError('TORRSERVER_SIZE_MISMATCH'), true);
-  assert.strictEqual(q.isStreamFallbackError('TORRSERVER_UNREADABLE'), true);
-  assert.strictEqual(q.isStreamFallbackError('STREAM_CLEANUP_FAILED'), false);
+    'player-bar 内联回落表必须与主进程逐项相等（C4 删页后仍有效）');
 });
-
-// ===========================================================================
-//  三、渲染层：多文件选集 + TorrServer 失败回落
-// ===========================================================================
-
-const { loadPage, fire } = require('./helpers/huilian-harness');
-
-function uiSetup(opts) {
-  const o = opts || {};
-  const calls = { streamAdd: [], qbtAdd: [], getUrl: [], createOverlay: [] };
-  const timers = [];
-  const loaded = loadPage({
-    bridge: {
-      download: {
-        list: () => Promise.resolve({ ok: true, data: [] }),
-        files: () => Promise.resolve({ ok: true, data: [] }),
-        addTorrent: (p) => { calls.qbtAdd.push(p); return Promise.resolve({ ok: true, data: {} }); },
-      },
-      player: {
-        createOverlay: (opt) => { calls.createOverlay.push(opt); return Promise.resolve({ ok: true, data: { playerId: 'mpv-b3' } }); },
-        destroyOverlay: () => Promise.resolve({ ok: true, data: true }),
-        setBounds: () => Promise.resolve({ ok: true, data: true }),
-        getProperty: () => Promise.resolve({ ok: true, data: null }),
-        setProperty: () => Promise.resolve({ ok: true, data: null }),
-        seek: () => Promise.resolve({ ok: true, data: null }),
-        stopAndClean: () => Promise.resolve({ ok: true, data: true }),
-        onEvent: () => () => {},
-      },
-    },
-  });
-  loaded.sandbox.Date = { now: () => 10000 };
-  loaded.sandbox.setInterval = (fn, delay) => { timers.push({ fn, delay, id: timers.length + 1 }); return timers.length; };
-  loaded.sandbox.clearInterval = () => {};
-  loaded.page.mount(loaded.host);
-  loaded.stage = loaded.doc.querySelector('.huilian-stage');
-  loaded.stage._rect = { x: 0, y: 0, width: 640, height: 360 };
-  loaded.bridge.stream = {
-    route: () => Promise.resolve(o.routeRes || { ok: true, data: { mode: 'on', decision: 'kernel', reason: 'OK' } }),
-    addMagnet: (m) => { calls.streamAdd.push(m); return Promise.resolve(o.streamRes || { ok: true, data: {} }); },
-    list: () => Promise.resolve({ ok: true, data: o.streamRows || [] }),
-    getUrl: (btih, idx) => {
-      calls.getUrl.push([btih, idx]);
-      return Promise.resolve({ ok: true, data: { btih, taskId: 'task-1', fileIndex: idx, url: 'http://127.0.0.1:9/stream?link=' + btih + '&index=' + (idx + 1) + '&play=1' } });
-    },
-    remove: () => Promise.resolve({ ok: true, data: {} }),
-    getConfig: () => Promise.resolve({ ok: true, data: { mode: 'on' } }),
-    setConfig: () => Promise.resolve({ ok: true, data: {} }),
-    status: () => Promise.resolve({ ok: true, data: {} }),
-  };
-  return Object.assign(loaded, { calls, timers });
-}
-
-async function tick(t) {
-  await flush();
-  await Promise.all(t.timers.filter((x) => x.delay === 2000).map((x) => x.fn()));
-  await flush();
-}
-
-test('B3-ui：多文件流式任务展开真实文件列表，可按集选区起播', async () => {
-  const t = uiSetup({
-    streamRows: [{
-      btih: BTIH, taskId: 'task-1', name: '剧集A', state: 'streaming', progress: 0.1,
-      sizeBytes: 3145728, selected: [0], seeders: 3, dlRate: 1.5,
-      files: [
-        { index: 1, name: 'ep01.mkv', size: 1048576 },
-        { index: 2, name: 'readme.nfo', size: 4096 },
-      ],
-    }],
-  });
-  await tick(t);
-  const row = t.doc.querySelector('.huilian-task[data-hash="' + BTIH + '"]');
-  assert.ok(row, '任务行应存在');
-  assert.ok(row.textContent.indexOf('种子 3') >= 0, '健康度展示：' + row.textContent);
-  fire(row, 'click');
-  await flush();
-  const f0 = t.doc.querySelector('.huilian-file[data-index="0"]');
-  const f1 = t.doc.querySelector('.huilian-file[data-index="1"]');
-  assert.ok(f0 && f1, '应列出两个真实文件');
-  assert.strictEqual(f0.getAttribute('data-playable'), '1', 'mkv 可选');
-  assert.strictEqual(f1.getAttribute('data-playable'), '0', 'nfo 拦下');
-  fire(f0, 'click');
-  await flush();
-  await flush();
-  assert.deepStrictEqual(norm(t.calls.getUrl), [[BTIH, 0]], '点击第 1 集 → 数组位置 0');
-  assert.strictEqual(t.calls.createOverlay.length, 1, '应起播');
-  assert.strictEqual(t.calls.createOverlay[0].profile, 'stream');
-});
-
-test('B3-ui：TorrServer 启动失败码自动回落 qBt 完整下载', async () => {
-  const t = uiSetup({
-    streamRes: { ok: false, error: 'TORRSERVER_NOT_FOUND' },
-    routeRes: { ok: true, data: { mode: 'on', defaultKernel: 'torrserver', kernel: 'torrserver', decision: 'kernel', reason: 'OK' } },
-  });
-  t.doc.querySelector('#huilian-input').value = MAGNET;
-  fire(t.doc.querySelector('#huilian-add'), 'click');
-  await tick(t);
-  assert.strictEqual(t.calls.streamAdd.length, 1, '先尝试内核');
-  assert.strictEqual(t.calls.qbtAdd.length, 1, 'TORRSERVER_NOT_FOUND 应自动转 qBt');
-  assert.strictEqual(t.calls.qbtAdd[0].url, MAGNET);
-});
-

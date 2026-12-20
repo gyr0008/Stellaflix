@@ -1,23 +1,26 @@
 'use strict';
 /**
- * 汇联页测试 harness：node vm + 假 DOM + 假桥加载 public/video/huilian-page.js。
- * Task 2/3/7/8 契约测复用（轮询、认领、overlay 销毁等均经 loadPage 注入不同桥 stub）。
- * 选择器支持：#id / .class / TAG 及 [attr]、[attr="v"] 谓词（可与前缀组合，如 .a[data-b="c"]）；
- * 沙箱按 index.html 顺序先加载真实 huilian-queue.js + huilian-player-bar.js 再加载 huilian-page.js
- * （页面接线走真实现，非 mock）；
- * 定时器测试：mount 前替换 sandbox.setInterval/clearInterval 捕获回调，手动 tick 保确定性；
- * 播控条测（Task7）还需：元素矩形 getBoundingClientRect（假 _rect）、window 级事件派发
- * （sandbox.addEventListener → fire(sandbox,'resize')）、player.onEvent 订阅登记表 events。
+ * 全局播放层测试 harness：node vm + 假 DOM + 假桥加载影视态全局播放模块。
+ * ----------------------------------------------------------------------------
+ * C4：「汇联」页与队列壳已删除，播控能力收敛为全局层（torrent-playback +
+ * global-player + huilian-player-bar）。本 harness 只装载这些幸存模块，
+ * 按 index.html 顺序：torrent-playback → global-player → huilian-player-bar。
+ *
+ * 选择器支持：#id / .class / TAG 及 [attr]、[attr="v"] 谓词（可与前缀组合，如 .a[data-b="c"]）。
+ * 定时器：sandbox.setInterval/clearInterval 由调用方按需替换为登记式假定时器
+ * （bar 的 500ms 兜底同步 / torrent-playback 的 2000ms 状态轮询）。
  *
  * 用法：
- *   const { loadPage, fire } = require('./helpers/huilian-harness');
- *   const { page, registrations, uiCalls, host, doc } = loadPage({ bridge: null });
+ *   const { loadPlayer, fire, makeEl } = require('./helpers/huilian-harness');
+ *   const t = loadPlayer({ bridge: true });          // 默认 stub 桥
+ *   t.sandbox.StellaflixVideo.torrentPlayback.start({ candidate, host: t.body });
+ *   const bar = t.sandbox.StellaflixVideo.torrentPlayback._test._getBar();
+ *
  * bridge 取值：
  *   null/undefined → 不注入 window.stellaflixVideo（非桌面降级分支）；
  *   true           → 注入默认 stub { player, download, ffmpeg }（桌面分支）；
- *   对象           → 按 { player:{}, download:{}, ffmpeg:{} } 深合并覆盖默认 stub，
- *                    便于后续任务定制 download.list()/player.createOverlay 返回值。
- * 默认 stub 与 desktop/preload-video.js 对齐（player.pause/resume/stop 等真实桥不存在的方法已移除）。
+ *   对象           → 按 { player:{}, download:{}, ffmpeg:{} } 深合并覆盖默认 stub。
+ * 默认 stub 与 desktop/preload-video.js 对齐；onEvent 订阅登记进 events 数组并返回退订函数。
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -52,7 +55,6 @@ function makeEl(tag) {
     textContent: '',
     disabled: false,
     _innerHTML: '',
-    // 假矩形：Task7 bounds 跟随测需 getBoundingClientRect（默认零尺寸，测中改 el._rect）
     _rect: { x: 0, y: 0, width: 0, height: 0 },
   };
   el.classList = makeClassList(el);
@@ -66,7 +68,6 @@ function makeEl(tag) {
   };
   el.setAttribute = function (name, value) {
     this.attributes[name] = String(value);
-    // 真 DOM 语义：class 属性变更同步 classList
     if (name === 'class') {
       this.classList._set.clear();
       String(value).split(/\s+/).filter(Boolean).forEach((c) => this.classList.add(c));
@@ -83,8 +84,6 @@ function makeEl(tag) {
   };
   el.querySelectorAll = function (selector) {
     const out = [];
-    // 真 DOM 作用域：只搜索调用节点 this 的子树（闭包 el 不再作根）；
-    // 仿 matches() 语义：节点自身命中选择器也计入。
     (function walk(node) {
       if (matches(node, selector)) out.push(node);
       node.children.forEach((child) => walk(child));
@@ -104,7 +103,6 @@ function makeEl(tag) {
     get() { return Array.from(this.classList._set).join(' '); },
     set(value) { this.setAttribute('class', String(value)); },
   });
-  // 真 DOM 名称别名：生产代码用 parentNode/parentElement（假 DOM 内部记在 parent）
   Object.defineProperty(el, 'parentNode', { get() { return this.parent; } });
   Object.defineProperty(el, 'parentElement', { get() { return this.parent; } });
   return el;
@@ -112,7 +110,6 @@ function makeEl(tag) {
 
 function matches(node, selector) {
   const sel = String(selector).trim();
-  // 属性谓词 [attr] / [attr="v"] / [attr='v'] / [attr=v]（Task3 DOM 契约：data-hash、data-index、data-playable）
   const attrRe = /\[([\w-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]+)))?\]/g;
   let base = sel;
   let m;
@@ -138,11 +135,7 @@ function fire(el, type, event) {
 function promise(data) { return Promise.resolve({ ok: true, data }); }
 
 /**
- * 默认桥 stub：方法名/返回形状对齐 desktop/preload-video.js 真实暴露面
- * （player.pause/resume/stop 与 download.start/getProgress 真实桥并不存在，故不提供，
- *   避免测试期用出不存在的桥方法；真实面为 command/getProperty/setProperty/seek/
- *   stopAndClean/createOverlay/destroyOverlay/setBounds/onEvent + download.addTorrent/
- *   list/files/delete/progress）。
+ * 默认桥 stub：方法名/返回形状对齐 desktop/preload-video.js 真实暴露面。
  * onEvent 按订阅登记进 events 数组并返回退订函数（真实 preload onEvent 即返回 unsubscribe）。
  */
 function defaultBridge(events) {
@@ -167,7 +160,6 @@ function defaultBridge(events) {
     },
     download: {
       addTorrent: (opts) => promise(Object.assign({ hash: '' }, opts || {})),
-      // 真实桥（ipc-video:115 → download.listTorrents → JSON.parse）resolve 裸数组：{ok:true,data:[...]}
       list: () => promise([]),
       files: () => promise([]),
       progress: () => promise(0),
@@ -188,7 +180,11 @@ function mergeBridge(custom, events) {
   return base;
 }
 
-function loadPage(options) {
+/**
+ * 装载全局播放层。options.modules 可指定子集：
+ *   'torrent' 仅 torrent-playback；'bar' 仅 huilian-player-bar；缺省全部（生产顺序）。
+ */
+function loadPlayer(options) {
   const opts = options || {};
   const sandbox = {
     console, Math, Number, Array, Object, String, Boolean, Promise, Set, Map, JSON, Date,
@@ -197,7 +193,6 @@ function loadPage(options) {
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
 
-  // window 级事件（Task7：resize / scroll 监听）：与元素同一 listeners 约定，便于 fire(sandbox,'resize')
   sandbox.listeners = {};
   sandbox.addEventListener = function (type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); };
   sandbox.removeEventListener = function (type, fn) {
@@ -207,13 +202,13 @@ function loadPage(options) {
   };
 
   const body = makeEl('body');
-  // document 记录事件监听（I4：visibilitychange 页面隐藏拆除可测），并暴露可设的 hidden 标志；
-  // 与 makeEl 同一 listeners 约定，故测试可用 fire(doc,'visibilitychange') 派发。
   const docListeners = {};
   sandbox.document = {
     createElement: (tag) => makeEl(tag),
     getElementById: (id) => (body.attributes.id === id ? body : body.querySelector('#' + id)),
     body,
+    head: body,
+    documentElement: body,
     hidden: false,
     querySelectorAll: (sel) => body.querySelectorAll(sel),
     querySelector: (sel) => (matches(body, sel) ? body : body.querySelector(sel)),
@@ -229,35 +224,53 @@ function loadPage(options) {
   vm.createContext(sandbox);
 
   const uiCalls = [];
-  const registrations = [];
-  const events = [];   // player.onEvent 订阅登记表（{playerId,event,cb,removed}）
+  const events = [];
   sandbox.StellaflixVideo = {
     ui: {
       setTitle: (v) => uiCalls.push(['setTitle', v]),
       setBrowseChrome: (v) => uiCalls.push(['setBrowseChrome', v]),
     },
-    router: {
-      register: (p) => registrations.push(p),
-      go: () => {},
-      currentId: () => 'discover',
-    },
+    detail: { toast: (msg) => uiCalls.push(['toast', msg]) },
   };
 
   if (opts.bridge) sandbox.stellaflixVideo = mergeBridge(opts.bridge === true ? null : opts.bridge, events);
+  else sandbox.stellaflixVideo = {};
 
-  // 浏览器中 index.html 的加载顺序：huilian-queue.js → huilian-player-bar.js → huilian-page.js；
-  // 测试同样先注入真实模块（非 mock），让页面接线走真实现。
-  vm.runInContext(read('public/video/huilian-queue.js'), sandbox, { filename: 'huilian-queue.js' });
-  vm.runInContext(read('public/video/huilian-player-bar.js'), sandbox, { filename: 'huilian-player-bar.js' });
-  vm.runInContext(read('public/video/huilian-page.js'), sandbox, { filename: 'huilian-page.js' });
+  const which = opts.modules || 'all';
+  // 与 index.html SFV_SCRIPTS 同序：huilian-player-bar → torrent-playback → global-player
+  if (which === 'all' || which === 'bar') {
+    vm.runInContext(read('public/video/huilian-player-bar.js'), sandbox, { filename: 'huilian-player-bar.js' });
+  }
+  if (which === 'all' || which === 'torrent') {
+    vm.runInContext(read('public/video/torrent-playback.js'), sandbox, { filename: 'torrent-playback.js' });
+  }
+  if (which === 'all' || which === 'global') {
+    vm.runInContext(read('public/video/global-player.js'), sandbox, { filename: 'global-player.js' });
+  }
 
   const host = makeEl('div');
   body.appendChild(host);
-  const page = registrations[0] || sandbox.StellaflixVideo.huilianPage;
+  const SFV = sandbox.StellaflixVideo;
   return {
-    page, registrations, uiCalls, host, doc: sandbox.document, sandbox, events,
+    sandbox, doc: sandbox.document, body, host, events, uiCalls,
     bridge: sandbox.stellaflixVideo || null,
+    torrentPlayback: SFV.torrentPlayback || null,
+    globalPlayer: SFV.globalPlayer || null,
+    bar: SFV.huilianPlayerBar || null,
+    /** 当前播放层（torrentPlayback 构建）；无则 null。 */
+    layer: () => (SFV.torrentPlayback && SFV.torrentPlayback._test ? SFV.torrentPlayback._test._getLayer() : null),
+    /** 当前播控条实例；无则 null。 */
+    barInstance: () => (SFV.torrentPlayback && SFV.torrentPlayback._test ? SFV.torrentPlayback._test._getBar() : null),
   };
 }
 
-module.exports = { loadPage, fire, makeEl };
+/** 造一个带可视矩形的播放容器（挂到 host 下），供直接驱动 huilianPlayerBar.create。 */
+function makeStage(host, rect) {
+  const el = makeEl('div');
+  el.className = 'huilian-stage';
+  el._rect = Object.assign({ x: 0, y: 0, width: 640, height: 360 }, rect || {});
+  (host || null) && host.appendChild && host.appendChild(el);
+  return el;
+}
+
+module.exports = { loadPlayer, makeStage, fire, makeEl };

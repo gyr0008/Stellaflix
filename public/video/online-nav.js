@@ -163,9 +163,6 @@
 
   function handleNavAction(key) {
     switch (key) {
-      case 'discover':
-        goToNav('discover');
-        break;
       case 'world':
         goToNav('world');
         break;
@@ -249,7 +246,7 @@
       S.overlay.classList.remove('sfv-browse--collections');
       S.overlay.classList.remove('sfv-library-chrome');
       S.overlay.style.top = '0';
-      // T157→重审：page 模式（历史/汇联/世界）下同样通过 body.sfv-browse-active 标记浏览分页态；
+      // T157→重审：page 模式（世界）下同样通过 body.sfv-browse-active 标记浏览分页态；
       // 搜索入口保留在 #top-right 胶囊内，不再隐藏全局胶囊。
       if (doc.body) doc.body.classList.add('sfv-browse-active');
     }

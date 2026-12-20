@@ -1750,50 +1750,9 @@ body.sfv-plex-immersive .sfv-browse-body {
 .sfv-placeholder-title { font-size: 26px; font-weight: 700; letter-spacing: .5px; color: #1c1c22; }
 .sfv-placeholder-sub { font-size: 14px; line-height: 1.7; color: rgba(28,28,34,.6); max-width: 440px; }
 
-/* ===== 汇联页（BT 磁力播放 · Task8 新页样式） =====
- * 适用 DOM：public/video/huilian-page.js + huilian-player-bar.js 实际产出的 class/id
- * （tests/huilian-css-contract.test.js 锁定 渲染DOM ↔ 样式 契约）。
- * 暗色站内风格：半透明玻璃卡浮于星空背景上，文字用 --fc-ink，强调色 --fc-accent-rgb（同站内带写法）。
- * 交互红线：.sfv-browse--page 在 T150 设为 pointer-events:none（3D 页 click-through），
- * 汇联页是真实交互 DOM 页，必须在 :has(.huilian-wrap) 时恢复 auto —— 否则一切按钮点不动。
- * 注意：本区块整体替换旧 v1/v2/v3 汇联样式带；旧带全部报废类名清单见
- * tests/huilian-css-contract.test.js 的 DEAD_OLD_SELECTORS（防止旧规则残留成孤儿）。 */
-#sfv-browse.sfv-browse--page:has(.huilian-wrap) { pointer-events: auto; }
-
-.huilian-wrap {
-  max-width: 920px; margin: 0 auto; padding: 8px 28px 48px; box-sizing: border-box;
-  color: var(--fc-ink, #e8ecef); font-size: 14px;
-}
-.huilian-desk-only {
-  margin-bottom: 16px; padding: 14px 16px; border-radius: 10px; font-size: 13px; line-height: 1.6;
-  color: #ffd97a; background: rgba(255, 205, 90, .08); border: 1px solid rgba(255, 205, 90, .32);
-}
-.huilian-input-row { display: flex; gap: 10px; align-items: stretch; }
-.huilian-input {
-  flex: 1; min-width: 0;
-  padding: 10px 14px; font-size: 13.5px; line-height: 1.4;
-  border: 1px solid rgba(255,255,255,.14); border-radius: 10px;
-  background: rgba(255,255,255,.06); color: var(--fc-ink, #e8ecef);
-  outline: none; transition: border-color .15s, box-shadow .15s;
-}
-.huilian-input::placeholder { color: rgba(232,236,239,.4); }
-.huilian-input:focus { border-color: rgba(var(--fc-accent-rgb, 60,120,220), .55); box-shadow: 0 0 0 3px rgba(var(--fc-accent-rgb, 60,120,220), .16); }
-.huilian-input:disabled { opacity: .45; cursor: not-allowed; }
-.huilian-btn {
-  padding: 0 18px; font-size: 13.5px; font-weight: 600; border: 0; border-radius: 10px;
-  cursor: pointer; color: #08090b; background: rgba(var(--fc-accent-rgb, 60,120,220), .88);
-  white-space: nowrap; transition: background .15s, transform .05s, opacity .15s;
-}
-.huilian-btn:hover { background: rgba(var(--fc-accent-rgb, 60,120,220), 1); }
-.huilian-btn:active { transform: translateY(1px); }
-.huilian-btn:disabled { opacity: .4; cursor: not-allowed; }
-/* .torrent 文件选择 input：仅作数据源，由 #huilian-browse-btn 代理触发 */
-.huilian-browse { display: none; }
-/* 统一错误/提示条（页面 showError 与播控条 report 共用；空时不占位） */
-.huilian-error { margin-top: 12px; font-size: 12.5px; line-height: 1.6; color: #ff8f8f; }
-.huilian-error:empty { display: none; }
-/* 播放区：stage 是被原生 mpv overlay 覆盖的占位容器；控件条由播控条追加在其后（同层，不可叠于 overlay 上） */
-.huilian-play-wrap { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+/* ===== 全局 BT 播控（torrent-playback 播放层 + huilian-player-bar 实际产出的 class/id） =====
+ * C4：原「汇联」页专属样式随页删除；此处只保留全局播放层/播控条仍在使用的规则。
+ * 暗色站内风格：文字用 --fc-ink，强调色 --fc-accent-rgb。 */
 .huilian-stage {
   position: relative; width: 100%; aspect-ratio: 16 / 9;
   background: rgba(0, 0, 0, .82); border: 1px solid rgba(255,255,255,.08); border-radius: 12px;
@@ -1823,29 +1782,6 @@ body.sfv-plex-immersive .sfv-browse-body {
   padding-top: 8px; border-top: 1px dashed rgba(255,255,255,.12);
   font-size: 13px; line-height: 1.6; color: rgba(232,236,239,.8);
 }
-/* 任务列表 */
-.huilian-tasks { margin-top: 18px; display: flex; flex-direction: column; gap: 8px; }
-.huilian-task {
-  padding: 10px 14px; border-radius: 10px; font-size: 13px; line-height: 1.6;
-  background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.07);
-  color: rgba(232,236,239,.85);
-  overflow-wrap: anywhere;
-}
-.huilian-task[data-hash] { cursor: pointer; transition: background .12s, border-color .12s; }
-.huilian-task[data-hash]:hover { background: rgba(255,255,255,.085); border-color: rgba(255,255,255,.13); }
-/* 等待元数据的 pending 行（无 data-hash）：不可点，整行虚化 */
-.huilian-task:not([data-hash]) { opacity: .6; }
-.huilian-files {
-  margin-top: 8px; padding-left: 10px; display: flex; flex-direction: column; gap: 4px;
-  border-left: 2px solid rgba(var(--fc-accent-rgb, 60,120,220), .35);
-}
-.huilian-file {
-  padding: 6px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.5;
-  color: rgba(232,236,239,.6); background: rgba(255,255,255,.03);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.huilian-file[data-playable="1"] { color: var(--fc-ink, #e8ecef); cursor: pointer; }
-.huilian-file[data-playable="1"]:hover { background: rgba(var(--fc-accent-rgb, 60,120,220), .14); }
 
 /* 固定态画布：网格栏统一固定 1216×1158，5 列 × 3 排（共 15 张），超高内容在网格内滚动。
    已彻底移除响应式断点（原 2→6 列 media query）与间距可调。 */

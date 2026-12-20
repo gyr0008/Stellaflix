@@ -4,7 +4,7 @@
  * Stellaflare 影视态 — 主进程协议适配层 (protocol-adapters.js)
  * ----------------------------------------------------------------------------
  * 把各媒体服务器 / 网盘 / WebDAV 的协议归一化成统一的"播放清单"结构，供
- * huilian-page.js 渲染和 mpv-controller 播放。
+ * 详情页多源面板渲染和 mpv-controller 播放。
  *
  * 统一输出结构（对齐 huilian-providers.js 的 manifest 契约）：
  *   {

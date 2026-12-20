@@ -7,7 +7,7 @@
  *   A. SFV.globalPlayer 契约：mount 默认 document.body；start/startMagnet 委托既有
  *      SFV.torrentPlayback；close/currentBtih 语义；
  *   B. startMagnet 合成最小候选（magnet/title）并直连起播，返回受理结果；
- *   C. SPECIAL_PROTO 磁力链不再依赖 SFV.huilianPage.handoff（删页后无此模块），
+ *   C. SPECIAL_PROTO 磁力链直连全局层起播（八期 C4 删页后无任何页面 handoff），
  *      编排器直连全局层且绝不把磁力喂给播放器；
  *   D. 边看边删——bar 的 eof：流式任务 remove(btih,true) 且不弹「已播完」两钮面板；
  *   E. 边界：离开详情页/未触发删除路径时不得删（无 remove 调用）。
@@ -34,8 +34,8 @@ const flush = async (n) => { for (let i = 0; i < (n || 40); i++) await Promise.r
 
 /**
  * 装载渲染层四件套：huilian-player-bar + torrent-playback + global-player +
- * play-orchestrator。bridge 为记录型假桥；sandbox 刻意不提供 huilianPage，
- * 以证明 SPECIAL_PROTO 直连不再依赖汇联页。
+ * play-orchestrator。bridge 为记录型假桥；sandbox 只装幸存全局模块，
+ * 以证明 SPECIAL_PROTO 直连不依赖任何已删页面。
  */
 function load(opts) {
   opts = opts || {};
@@ -189,9 +189,10 @@ test('B2 close 删本轮任务+文件并清空 currentBtih（幂等）', async (
 
 // ---------------------------------------------------------------- C SPECIAL_PROTO 直连
 
-test('C1 磁力链直连全局层起播，不依赖 huilianPage.handoff', async () => {
+test('C1 磁力链直连全局层起播（不经任何页面 handoff）', async () => {
   const ctx = load();
-  assert.strictEqual(ctx.sf.huilianPage, undefined, '沙箱无汇联页（删页后场景）');
+  assert.ok(ctx.sf.globalPlayer && typeof ctx.sf.globalPlayer.startMagnet === 'function',
+    '全局层应已装配（静态注册后同名入口可用）');
   const view = { key: 'k', title: '片子', source: { id: 'drpy:示例', name: '示例' }, vodId: '1' };
   ctx.sf.playOrchestrator.play(view, { index: 0, name: '第1集', url: MAG_A }, { episodes: [] });
   await flush();

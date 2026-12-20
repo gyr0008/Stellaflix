@@ -32,9 +32,9 @@
   function isPlayerGoneError(msg) { return String(msg || '').indexOf('player not found') >= 0; }
 
   /*
-   * C3：回落错误判定内联（不再硬依赖 SFV.huilianQueue——该模块将随「汇联」页在 C4 删除）。
-   * 本表与 desktop/stream-kernel/route.js 的 FALLBACK_ERRORS、huilian-queue.js 的
-   * STREAM_FALLBACK_ERRORS 逐项一致；三处同口径，改动需同步（C4 收敛为唯一模块时再合并）。
+   * C3：回落错误判定内联（不再依赖任何页面队列模块）。
+   * 本表与 desktop/stream-kernel/route.js 的 FALLBACK_ERRORS 逐项一致；
+   * 两处同口径，改动需同步。
    */
   var STREAM_FALLBACK_ERRORS = [
     'STREAM_METADATA_TIMEOUT',
@@ -493,7 +493,7 @@
         report(null, src.text || src.error);
         // B3：可回落的流式失败（停滞/超时/内核不可用等）额外给出「转完整下载」动作，
         // 与既有错误条并存（不改变旧文案，既有契约测不受影响）。
-        // C3：判定内联，不再读 SFV.huilianQueue（该模块 C4 随汇联页删除）。
+        // C3：判定内联，不再读页面队列模块。
         if (isStreamFallbackError(src.error)) {
           showPanel('huilian-degraded-panel', '流式起播失败，可改用完整下载（qBt）', [
             { id: 'huilian-fallback-qbt', label: '转完整下载', on: onFallbackQbt },

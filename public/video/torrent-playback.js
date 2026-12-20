@@ -18,8 +18,7 @@
  *
  * 依赖：window.stellaflixVideo.{stream,download}（desktop/preload-video.js 白名单）、
  *       SFV.huilianPlayerBar（播控条）；回落错误判定已内联在 huilian-player-bar
- *       （与 desktop/stream-kernel/route.js 的 FALLBACK_ERRORS 同口径，不再依赖
- *       huilianQueue——该模块随「汇联」页在 C4 删除）。
+ *       （与 desktop/stream-kernel/route.js 的 FALLBACK_ERRORS 同口径）。
  * 单文件 ≤ 500 行；vm 沙盒可加载（无 document 时仅跑状态机，UI 方法安全空转）。
  */
 (function (global) {
@@ -623,22 +622,4 @@
 
   // close 内引用 api（点击关闭按钮时 api 已定义；此处仅挂接）
   SFV.torrentPlayback = api;
-
-  // ---- C3：按需注入全局播放层 ---------------------------------------------
-  // global-player.js 是本模块的薄入口（委托回 torrentPlayback），必须在本模块
-  // 装配完成后才存在，否则它启动时取不到 SFV.torrentPlayback。这里注入一次即可：
-  // ① 不改并发 WIP 中的 index.html SFV_SCRIPTS；② 调用方（编排器/detail-source/
-  //    online-nav）都在用户交互时才读 SFV.globalPlayer，彼时脚本早已加载。
-  // 脚本缺失/未就绪时各调用方按「未加载」降级，不影响既有链路。
-  (function ensureGlobalPlayerScript() {
-    var d = doc();
-    if (!d || !d.createElement || SFV.globalPlayer) return;
-    if (d.getElementById && d.getElementById('sfv-global-player-script')) return;
-    var s = d.createElement('script');
-    s.id = 'sfv-global-player-script';
-    s.src = 'video/global-player.js';
-    s.async = true;
-    var host = (d.head || d.documentElement || d.body);
-    if (host && host.appendChild) host.appendChild(s);
-  })();
 })(typeof window !== 'undefined' ? window : this);

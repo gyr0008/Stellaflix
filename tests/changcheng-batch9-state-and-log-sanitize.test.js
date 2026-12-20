@@ -1,7 +1,7 @@
 'use strict';
 /*
  * 「长城」Batch 9：SR 三态一致性 / danmaku 源开关接线 / watch-history.clear 清进度 /
- * huilian-queue info-hash 认领 / 日志摘要化 的合约测试。
+ * 观看历史键结构 / 日志摘要化 的合约测试。
  * 运行：node --test tests/changcheng-batch9-state-and-log-sanitize.test.js
  */
 
@@ -464,50 +464,6 @@ test('watch-history.clear：脏塌缩记录（裸 sourceId 前缀）不清进度
   env.store.clear();
   assert.deepEqual(calls, [], '结构上无法证明只覆盖一部番时不得清进度');
   assert.deepEqual(progressKeys(env), ['s1:1048:0', 's1:77:0']);
-});
-
-// ---------------------------------------------------------------- huilian-queue info-hash
-
-function loadQueue() {
-  const sandbox = { window: {}, URL: require('url').URL };
-  sandbox.global = sandbox;
-  vm.createContext(sandbox);
-  vm.runInContext(readRel('public/video/huilian-queue.js'), sandbox, { filename: 'huilian-queue.js' });
-  return sandbox.window.StellaflixVideo.huilianQueue;
-}
-
-const HEX = '0123456789abcdef0123456789abcdef01234567';
-const B32 = 'AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH';
-
-test('matchHash：qBittorrent 规范化 magnet_uri（不同 tracker/大小写）仍按 info-hash 命中', () => {
-  const q = loadQueue();
-  const user = 'magnet:?xt=urn:btih:' + B32 + '&tr=udp%3A%2F%2Ftracker.one';
-  const ts = [{
-    hash: 'h1',
-    magnet_uri: 'magnet:?xt=urn:btih:' + HEX.toUpperCase() + '&dn=%E7%89%87A&tr=udp%3A%2F%2Ftracker.two',
-  }];
-  assert.equal(q.matchHash(ts, user), 'h1');
-});
-
-test('matchHash：base32 用户串 vs hex 条目 hash 相互命中', () => {
-  const q = loadQueue();
-  assert.equal(q.matchHash([{ hash: HEX, name: 'x' }], 'magnet:?xt=urn:btih:' + B32), HEX);
-  assert.equal(q.matchHash([{ hash: B32, name: 'x' }], 'magnet:?xt=urn:btih:' + HEX), B32);
-});
-
-test('matchHash：info-hash 不同不认领；全串精确匹配旧行为保留', () => {
-  const q = loadQueue();
-  const other = 'magnet:?xt=urn:btih:ffffffffffffffffffffffffffffffffffffffff';
-  assert.equal(q.matchHash([{ hash: 'h1', magnet_uri: 'magnet:?xt=urn:btih:' + HEX }], other), null);
-  assert.equal(q.matchHash([{ hash: 'h1', url: 'magnet:?xt=urn:btih:' + B32 }], 'magnet:?xt=urn:btih:' + B32), 'h1');
-});
-
-test('matchHash：无 btih 的 magnet 只走全串相等；命中条目缺 hash 返回 null', () => {
-  const q = loadQueue();
-  assert.equal(q.matchHash([{ hash: 'h1', magnet_uri: 'magnet:?dn=x' }], 'magnet:?dn=x'), 'h1');
-  assert.equal(q.matchHash([{ hash: 'h1', magnet_uri: 'magnet:?dn=x' }], 'magnet:?dn=y'), null);
-  assert.equal(q.matchHash([{ magnet_uri: 'magnet:?xt=urn:btih:' + HEX }], 'magnet:?xt=urn:btih:' + HEX), null);
-  assert.equal(q.matchHash([], ''), null);
 });
 
 // ---------------------------------------------------------------- 日志摘要化静态契约

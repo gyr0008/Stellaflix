@@ -710,13 +710,14 @@ test('B4-fix：service/client 固定码纳入 TORZNAB_KNOWN 白名单', () => {
 //  七、设置面板「种子索引器」区（渲染层展示与保存）
 // ===========================================================================
 
-const { loadPage, fire } = require('./helpers/huilian-harness');
+const { loadPlayer, fire } = require('./helpers/huilian-harness');
 const SETTINGS_SRC = fs.readFileSync(path.join(ROOT, 'public', 'video', 'stream-kernel-settings.js'), 'utf8');
 const flush = () => new Promise((r) => setImmediate(r));
 
 function tzUiSetup() {
   const calls = { getConfig: 0, setConfig: [] };
-  const loaded = loadPage({
+  // C4：设置入口已迁首页工具排，测试直接调用 open()，不再挂载任何页面。
+  const t = loadPlayer({
     bridge: {
       download: { list: () => Promise.resolve({ ok: true, data: [] }), files: () => Promise.resolve({ ok: true, data: [] }) },
       player: {
@@ -726,16 +727,15 @@ function tzUiSetup() {
     },
   });
   const mem = new Map();
-  loaded.sandbox.localStorage = {
+  t.sandbox.localStorage = {
     getItem: (k) => (mem.has(k) ? mem.get(k) : null),
     setItem: (k, v) => mem.set(k, String(v)),
     removeItem: (k) => mem.delete(k),
   };
-  // 页面挂载会装真实定时器，这里改成登记式假定时器，避免测试进程被句柄挂住不退
   const timers = [];
-  loaded.sandbox.setInterval = (fn, d) => { timers.push({ fn, delay: d, id: timers.length + 1 }); return timers.length; };
-  loaded.sandbox.clearInterval = () => {};
-  loaded.bridge.stream = {
+  t.sandbox.setInterval = (fn, d) => { timers.push({ fn, delay: d, id: timers.length + 1 }); return timers.length; };
+  t.sandbox.clearInterval = () => {};
+  t.bridge.stream = {
     getConfig: () => Promise.resolve({
       ok: true,
       data: {
@@ -746,7 +746,7 @@ function tzUiSetup() {
     setConfig: (p) => Promise.resolve({ ok: true, data: { overrides: p, mode: 'on' } }),
     status: () => Promise.resolve({ ok: true, data: {} }),
   };
-  loaded.bridge.torznab = {
+  t.bridge.torznab = {
     getConfig: () => {
       calls.getConfig++;
       return Promise.resolve({
@@ -763,14 +763,13 @@ function tzUiSetup() {
     setConfig: (list) => { calls.setConfig.push(list); return Promise.resolve({ ok: true, data: { version: 1, indexers: list } }); },
     search: () => Promise.resolve({ ok: true, data: { query: '', results: [], errors: [], stats: {} } }),
   };
-  vm.runInContext(SETTINGS_SRC, loaded.sandbox, { filename: 'stream-kernel-settings.js' });
-  loaded.page.mount(loaded.host);
-  return Object.assign(loaded, { calls, mem });
+  vm.runInContext(SETTINGS_SRC, t.sandbox, { filename: 'stream-kernel-settings.js' });
+  t.sandbox.StellaflixVideo.streamKernelSettings.open();
+  return Object.assign(t, { calls, mem });
 }
 
 test('B4-ui：索引器列表渲染 + 启用开关/编辑/删除走整份保存', async () => {
   const t = tzUiSetup();
-  fire(t.doc.querySelector('#huilian-stream-settings'), 'click');
   await flush();
   await flush();
   const modal = t.doc.getElementById('sfv-stream-settings-modal');
@@ -803,7 +802,6 @@ test('B4-ui：索引器列表渲染 + 启用开关/编辑/删除走整份保存'
 
 test('B4-ui：新增索引器保存整份清单；空名称/非法地址被拦截', async () => {
   const t = tzUiSetup();
-  fire(t.doc.querySelector('#huilian-stream-settings'), 'click');
   await flush(); await flush();
   const modal = t.doc.getElementById('sfv-stream-settings-modal');
   fire(modal.querySelector('[data-role="torznab-add"]'), 'click');

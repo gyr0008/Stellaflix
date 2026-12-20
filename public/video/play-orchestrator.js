@@ -154,8 +154,8 @@
     // 直链播放：经 source-adapter 跨域直链走 /api/proxy；进度键锚定 站点:vod:集数
     var doPlay = function (playUrl) {
       // 特殊协议：仅 magnet 直连全局 BT 播放层起播（八期 C3）。
-      // 旧实现经 SFV.huilianPage.handoff 入队去「汇联」页看进度；删页后该依赖已移除，
-      // 改为合成最小候选并直连 SFV.globalPlayer.startMagnet（等价用户已选中该链接）。
+      // 八期 C4 删页后不再经任何页面 handoff，改为合成最小候选并直连
+      // SFV.globalPlayer.startMagnet（等价用户已选中该链接）。
       if (MAGNET_PROTO.test(playUrl)) {
         var gp = SFV.globalPlayer;
         var started = !!(gp && typeof gp.startMagnet === 'function' &&

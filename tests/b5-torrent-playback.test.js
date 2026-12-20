@@ -41,7 +41,7 @@ const flush = async (n) => { for (let i = 0; i < (n || 40); i++) await Promise.r
 // vm 跨 realm：深比较前归一原型（与仓库既有 vm 测试同口径）
 const norm = (v) => JSON.parse(JSON.stringify(v));
 
-/** 装 huilian-queue + huilian-player-bar + torrent-playback（真实接线，非 mock）。 */
+/** 装 huilian-player-bar + torrent-playback（真实接线，非 mock）。 */
 function load(opts) {
   opts = opts || {};
   const body = makeEl('body');
@@ -96,7 +96,6 @@ function load(opts) {
   sandbox.stellaflixVideo = stv;
   sandbox.StellaflixVideo = stv;
 
-  vm.runInContext(read('huilian-queue.js'), sandbox, { filename: 'huilian-queue.js' });
   vm.runInContext(read('huilian-player-bar.js'), sandbox, { filename: 'huilian-player-bar.js' });
   vm.runInContext(read('torrent-playback.js'), sandbox, { filename: 'torrent-playback.js' });
 
