@@ -261,4 +261,12 @@
 - Electron 全链（overlay 时序/连播代次）与真机项（公网 swarm、弱网、≥60GB、±60s seek 应用内、长时连播、v2/hybrid、GUI/SmartScreen/杀软、`/D=`、安装态解析）均待真机，见 §9。
 - CHANGELOG.md 仍停在 v0.1.3，未补 v0.1.4/六期条目（既有缺口，非本批引入）；发版前建议由主人决定是否补登。
 - `_up_/resources/rqbit/rqbit.exe` 本地保留（不入库），仅作本地 seeder/兜底验证用途；运行路径已无 rqbit 引用。
-- **发版前置（P2）**：现有 `dist/Stellaflix-0.1.4-Setup.exe` 系共享脏工作区构建、与 HEAD 不一致，**不得直接发版**；发版须以干净 worktree 重建安装包并留存包内清单（electron-builder 不读 `.gitignore`，重建前须清理 `dist/` 残留 0.1.0–0.1.2、`winunpacked-builtin*` 与未跟踪散落件；旧 `builder-effective-config.yaml` 不作生效配置证据）。详见 §9。
+- **发版前置（P2）**：现有 `dist/Stellaflix-0.1.4-Setup.exe` 系共享脏工作区构建、与 HEAD 不一致，**不得直接发版**；发版须以干净 worktree 重建安装包并留存包内清单（electron-builder 不读 `.gitignore`，重建前须清理 `dist/` 残留 0.1.0–0.1.2、`winunpacked-builtin*` 与未跟踪散落件；旧 `builder-effective-config.yaml` 不作生效配置证据）。详见 §9。**该前置已于 2026-12-20 执行，见 §11。**
+
+## 11. 发布记录（2026-12-20，v0.1.4）
+
+- 构建口径：干净 worktree（`.worktrees/release-014`，HEAD=`3478e8a`）重建，仅投放 `_up_/resources/torrserver` 与 `_up_/media`；产物不含任何未提交 WIP。
+- 产物：`dist/Stellaflix-0.1.4-Setup.exe` = **242,557,123 B**，SHA256 **`1D90583BFBB4C0E1E980CA0F947363DAAEB8A1E58BE1F42A98785FF8933074ED`**；同批 `.blockmap`（254,438 B）、`latest.yml`（349 B）、`Stellaflix-0.1.4-SHA256SUMS.txt`。
+- 包内核对（只读解包 NSIS 内嵌 `app-64.7z`）：TorrServer exe（＝`aaedd084…3d74` / `torrserver-dist.json`）、media 四资产、`licenses/{media,torrserver}` 逐项 MATCH；无 accs.db / 用户数据 / 密钥夹带；NOTICE 含 TorrServer 条目。
+- 发布动作：`origin/main` 推送至 `3478e8a`；tag `v0.1.4` 删除重建到含本记录的提交（原 9 月旧标签从未发过 Release）；GitHub Release 见 `github.com/gyr0008/Stellaflix/releases/tag/v0.1.4`。
+- 备注：GPL-3.0 文本在 HEAD 为 CRLF 版本，与工作区 LF 版本**内容一致、仅行尾差异**。
