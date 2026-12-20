@@ -82,7 +82,8 @@
     var onError = typeof opts.onError === 'function' ? opts.onError : function () {};
     // B5：自然播完回调（可选）——供播放层停掉任务状态轮询；非致命，异常吞掉。
     var onEnded = typeof opts.onEnded === 'function' ? opts.onEnded : function () {};
-    // B3：流式失败/停滞时的「转完整下载」动作（由汇联页注入，复用最近提交的磁力走 qBt）
+    // B3：流式失败/停滞时的「转完整下载」动作（由全局播放层 torrent-playback 注入，
+    // 复用当前候选磁力走 qBt；原汇联页载体已随 C4 删除）
     var onFallbackQbt = typeof opts.onFallbackQbt === 'function' ? opts.onFallbackQbt : function () {};
     var isStale = typeof opts.isStale === 'function' ? opts.isStale : function () { return false; };
     // C3：结束面板的「换源重试」回调（可选，缺省回退为关闭）；删除失败轻提示回调（可选）。
@@ -348,7 +349,8 @@
       var myGen = gen;
       Promise.resolve(promise).then(function (res) {
         if (destroyed || myGen !== gen) return;          // 拆除/换带中的竞态：静默
-        // 真实 ipc-video 对失败控件调用以 {ok:false,error} resolve（非 reject）：错误统一喂 .huilian-error
+        // 真实 ipc-video 对失败控件调用以 {ok:false,error} resolve（非 reject）：错误统一经 report() 上浮
+        // （旧页面级 .huilian-error 类已随 C4 删页移除，勿再引用）
         if (res && res.ok === false) report(res, fallback);
       }).catch(function (err) { if (!destroyed) report(err, fallback); });
     }

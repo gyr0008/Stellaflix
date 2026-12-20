@@ -4,7 +4,7 @@
  * ----------------------------------------------------------------------------
  * C4：「汇联」页与队列壳已删除，播控能力收敛为全局层（torrent-playback +
  * global-player + huilian-player-bar）。本 harness 只装载这些幸存模块，
- * 按 index.html 顺序：torrent-playback → global-player → huilian-player-bar。
+ * 按 index.html SFV_SCRIPTS 实际顺序：huilian-player-bar → torrent-playback → global-player。
  *
  * 选择器支持：#id / .class / TAG 及 [attr]、[attr="v"] 谓词（可与前缀组合，如 .a[data-b="c"]）。
  * 定时器：sandbox.setInterval/clearInterval 由调用方按需替换为登记式假定时器

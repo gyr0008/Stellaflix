@@ -41,11 +41,12 @@ function load(opts) {
   opts = opts || {};
   const body = makeEl('body');
   const customHost = makeEl('div');
+  const docListeners = {};
   const doc = {
     createElement: (tag) => makeEl(tag),
     body,
     documentElement: body,
-    addEventListener: () => {},
+    addEventListener: (type, fn) => { (docListeners[type] = docListeners[type] || []).push(fn); },
     removeEventListener: () => {},
     hidden: false,
   };
@@ -118,6 +119,8 @@ function load(opts) {
   return {
     sf: sandbox.StellaflixVideo, doc, body, customHost, timers, calls, events, opened, failMsgs,
     torrentPlayback: sandbox.StellaflixVideo.torrentPlayback,
+    /** 派发 document 级事件（如 visibilitychange），驱动全局层隐藏红线。 */
+    fireDoc: (type) => { (docListeners[type] || []).slice().forEach((fn) => fn({ type })); },
   };
 }
 
@@ -281,3 +284,52 @@ test('E1 离开详情页（未切源/未关闭/未播毕）不得删任务', asy
   assert.deepStrictEqual(ctx.calls.remove, [], '跨页存活期间不得删任务');
   assert.strictEqual(ctx.sf.torrentPlayback.isOpen(), true, '播放层仍在');
 });
+
+// ---------------------------------------------------------------- F 隐藏红线（原汇联页 I4 语义）
+
+test('F1 窗口隐藏：只拆画面不删任务；恢复显示不自动重挂', async () => {
+  const ctx = load();
+  ctx.sf.globalPlayer.startMagnet(MAG_A, { name: '片名A' });
+  await flush();
+  assert.ok(ctx.body.querySelector('.huilian-bar'), '前置：起播后应挂载播控条');
+  assert.strictEqual(ctx.calls.destroyOverlay.length, 0, '前置：起播只创建 overlay');
+
+  ctx.doc.hidden = true;
+  ctx.fireDoc('visibilitychange');
+  await flush();
+  assert.strictEqual(ctx.calls.destroyOverlay.length, 1, '隐藏应经 bar.destroy() 销毁 overlay');
+  assert.deepStrictEqual(ctx.calls.remove, [], '隐藏红线只拆画面，不得删任务');
+  assert.ok(ctx.sf.torrentPlayback._test._getAddedBtihs().indexOf(HASH_A) >= 0,
+    '隐藏后任务记账仍保留');
+  assert.strictEqual(ctx.sf.torrentPlayback.isOpen(), true, '隐藏不关播放层');
+
+  // 恢复显示：旧口径为「拆画面留任务」，不自动重建 overlay/播控条
+  ctx.doc.hidden = false;
+  ctx.fireDoc('visibilitychange');
+  await flush(10);
+  assert.strictEqual(ctx.calls.overlay.length, 1, '恢复显示不得自动重建 overlay');
+  assert.strictEqual(ctx.body.querySelector('.huilian-bar'), null, '恢复显示不得自动重挂控件条');
+  assert.deepStrictEqual(ctx.calls.remove, [], '恢复显示也不得删任务');
+});
+
+test('F2 隐藏拆画面后重新起播：新一轮仍可再次触发隐藏拆画面', async () => {
+  const ctx = load();
+  ctx.sf.globalPlayer.startMagnet(MAG_A, { name: '片名A' });
+  await flush();
+  ctx.doc.hidden = true;
+  ctx.fireDoc('visibilitychange');
+  await flush();
+  assert.strictEqual(ctx.calls.destroyOverlay.length, 1);
+
+  // 重新起播同一身份：同身份守卫不重下，但 reset() 已复位 hiddenDetached
+  ctx.sf.globalPlayer.close();
+  await flush();
+  ctx.sf.globalPlayer.startMagnet(MAG_A, { name: '片名A' });
+  await flush();
+  assert.ok(ctx.body.querySelector('.huilian-bar'), '重新起播应重挂控件条');
+  ctx.doc.hidden = true;
+  ctx.fireDoc('visibilitychange');
+  await flush();
+  assert.strictEqual(ctx.calls.destroyOverlay.length, 2, '新一轮隐藏应再次拆画面');
+});
+

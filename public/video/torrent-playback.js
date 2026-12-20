@@ -44,6 +44,10 @@
   var activeBtih = '';   // 最近一次入队的 btih（currentBtih()/同身份判断用）
   var activeFinger = ''; // 最近一次入队候选的身份指纹
   var cleanupFailNotified = false; // 每轮最多一次删除失败轻提示
+  // C4：窗口隐藏红线（原汇联页 I4 语义迁入全局层）——隐藏时只拆画面（销毁 overlay），
+  // 保留任务与记账；恢复显示不自动重挂，由用户重新选源/起播。
+  var hiddenDetached = false;
+  var visibilityBound = false;
 
   function doc() { return global.document || null; }
   function bridge() { return global.stellaflixVideo || null; }
@@ -299,6 +303,39 @@
     if (opts && typeof opts.onExit === 'function') {
       try { opts.onExit(); } catch (e) {}
     }
+  }
+
+  /**
+   * C4：窗口隐藏红线（原汇联页 onDocVisibility 语义迁入全局层）。
+   * 注册一次 visibilitychange；document 缺失/无 addEventListener 时静默跳过。
+   */
+  function ensureVisibilityGuard() {
+    if (visibilityBound) return;
+    var d = doc();
+    if (!d || typeof d.addEventListener !== 'function') return;
+    d.addEventListener('visibilitychange', onVisibilityChange);
+    visibilityBound = true;
+  }
+
+  function onVisibilityChange() {
+    var d = doc();
+    if (!d) return;
+    if (d.hidden) { detachForHidden(); return; }
+    // 恢复显示不自动重挂（旧汇联页口径）：画面已拆，任务仍在，等用户重新起播。
+  }
+
+  /**
+   * 隐藏时只拆画面：销 bar（内含 destroyOverlay/定时器/事件退订），
+   * 保留 layer 与 addedBtihs 记账，绝不走 close()/reclaim（任务红线）。
+   */
+  function detachForHidden() {
+    if (hiddenDetached) return;
+    hiddenDetached = true;
+    stopPolling();
+    if (barApi && typeof barApi.destroy === 'function') {
+      try { barApi.destroy(); } catch (e) {}
+    }
+    barApi = null;
   }
 
   /** 起播成功：把任务交给既有播控条（生命周期/停种/删除语义全部复用）。 */
@@ -566,6 +603,7 @@
     tried = {};
     activeBtih = '';
     activeFinger = '';
+    hiddenDetached = false; // 新一轮起播重新具备隐藏拆画面能力
   }
 
   var api = {
@@ -581,6 +619,7 @@
     start: function (opts) {
       var o = opts || {};
       if (!o.candidate) { toast('缺少种子候选'); return false; }
+      ensureVisibilityGuard(); // 文档就绪时补注册（初始化过早的兜底）
       // C3 同身份守卫：当前仍在播放的同一 infoHash/magnet 不删不重下（重复选回当前源）。
       if (activeBtih && activeFinger === candidateFinger(o.candidate) && layer) {
         return true;
@@ -616,10 +655,13 @@
       _getTried: function () { return tried; },
       _getBar: function () { return barApi; },
       _getActiveBtih: function () { return activeBtih; },
-      _getAddedBtihs: function () { return Object.keys(addedBtihs); }
+      _getAddedBtihs: function () { return Object.keys(addedBtihs); },
+      _isHiddenDetached: function () { return hiddenDetached; },
+      _detachForHidden: detachForHidden
     }
   };
 
   // close 内引用 api（点击关闭按钮时 api 已定义；此处仅挂接）
   SFV.torrentPlayback = api;
+  ensureVisibilityGuard(); // 常态在文档就绪时即注册隐藏红线
 })(typeof window !== 'undefined' ? window : this);

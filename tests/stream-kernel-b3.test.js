@@ -834,11 +834,65 @@ test('B3-ui：删除按钮对流式任务走 stream.remove(true)，不误调 qBt
   assert.equal(delCalls.length, 0, '流式任务不得走 qBt 删除通道');
 });
 
-test('C4-ui：首页右上工具排有流式设置齿轮入口，点击调用 streamKernelSettings.open', () => {
+/**
+ * 取 index.html 中指定 id 的 inline onclick 表达式，在给定沙盒内按浏览器口径
+ * （函数体）真实执行。用于 handler 级断言，替代「正则匹配源码字符串」式自证。
+ */
+function runInlineOnclick(id, sandboxProps) {
+  const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  const tagRe = /<button\b[^>]*>/g;
+  let tag = null;
+  let m0;
+  while ((m0 = tagRe.exec(html))) {
+    if (m0[0].indexOf('id="' + id + '"') >= 0) { tag = m0[0]; break; }
+  }
+  assert.ok(tag, 'index.html 应有 #' + id + ' 按钮');
+  const m = /onclick="([\s\S]*?)"/.exec(tag);
+  assert.ok(m, '#' + id + ' 应有 onclick 表达式');
+  const sandbox = Object.assign({}, sandboxProps || {});
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  const handler = vm.runInContext('(function(event){' + m[1] + '\n})', sandbox, { filename: 'inline-onclick:' + id });
+  return { handler, sandbox, value: handler({}) };
+}
+
+test('C4-ui：齿轮 onclick 在 StellaflixVideo 命名空间下调用 streamKernelSettings.open', () => {
   const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   assert.match(html, /id="sfv-stream-settings-btn"/, '顶右工具排应有齿轮按钮');
-  assert.match(html, /SFV\.streamKernelSettings\.open\(\)/, '齿轮应调用既有设置弹层');
-  // global-player 已改为静态注册（排在 torrent-playback 之后），不再运行时注入
+  let opened = 0;
+  const r = runInlineOnclick('sfv-stream-settings-btn', {
+    StellaflixVideo: { streamKernelSettings: { open: () => { opened += 1; } } },
+  });
+  assert.equal(opened, 1, '点击齿轮应调用 StellaflixVideo.streamKernelSettings.open');
+  assert.equal(r.value, false, 'inline handler 应 return false');
+  // 命名空间未加载（脚本未就绪/裁剪环境）时必须安全短路，不抛错、不误触旧 SFV
+  const bare = runInlineOnclick('sfv-stream-settings-btn', {});
+  assert.equal(bare.value, false);
+  const half = runInlineOnclick('sfv-stream-settings-btn', { StellaflixVideo: {} });
+  assert.equal(half.value, false);
+});
+
+test('C4-ui：搜索胶囊主路径优先，回退分支同样走 StellaflixVideo 命名空间', () => {
+  let toggled = 0;
+  const main = runInlineOnclick('sfv-capsule-search-btn', {
+    _sfvTryToggleSearch: () => { toggled += 1; },
+  });
+  assert.equal(toggled, 1, '主路径 _sfvTryToggleSearch 应优先执行');
+  assert.equal(main.value, false);
+
+  let pageToggled = 0;
+  const fallback = runInlineOnclick('sfv-capsule-search-btn', {
+    StellaflixVideo: { online: { toggleSearchPage: () => { pageToggled += 1; } } },
+  });
+  assert.equal(pageToggled, 1, '主路径缺失时应走 StellaflixVideo.online.toggleSearchPage');
+  assert.equal(fallback.value, false);
+  // 两条路径都缺时静默降级
+  const none = runInlineOnclick('sfv-capsule-search-btn', {});
+  assert.equal(none.value, false);
+});
+
+test('C4-ui：global-player 静态注册紧邻 torrent-playback 之后', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
   const scripts = [...html.matchAll(/"(video\/[^"]+\.js)"/g)].map((m) => m[1]);
   const iTorrent = scripts.indexOf('video/torrent-playback.js');
   const iGlobal = scripts.indexOf('video/global-player.js');
