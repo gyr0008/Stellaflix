@@ -175,7 +175,7 @@
       if (!SFV.kazumi || !SFV.kazumi.getChapters) { fail('Kazumi 不可用'); return; }
       SFV.kazumi.getChapters(ref.ruleName, ref.src).then(function (res) {
         if (stale()) return;
-        var plays = (res && res.plays) || [];
+        var plays = orderPlaysByQuality((res && res.plays) || [], { sourceKey: 'kazumi:' + (ref.ruleName || '') });
         var chosen = plays[0];
         var episodes = (chosen && chosen.episodes) || [];
         if (!episodes.length) { fail('该源无可播放剧集'); return; }
@@ -207,6 +207,7 @@
     SFV.sources.detail(v.sourceId, v.vodId).then(function (res) {
       if (stale()) return; // 含 playIntentSeq：新播放意图（续播等）放行后旧切换整段丢弃
       if (!res || !res.ok || !res.plays || !res.plays.length) { fail('该源无播放地址'); return; }
+      res.plays = orderPlaysByQuality(res.plays, { sourceKey: 'cms:' + (v.sourceId || '') });
       var v2 = {
         key: (v.sourceId || '?') + ':' + (v.vodId || ''),
         title: (playbackSession.view && playbackSession.view.title) || v.title || c.label,
@@ -657,11 +658,26 @@
   }
 
   /**
+   * 六期 B7：旧片源（CMS10 / Kazumi 规则）弃用开关。由 fx-sources.js 的面板持久化，
+   * 默认关闭——关闭时 collectSourceUnits 不收集这两类单元，搜索链只走 BT 种子（Torznab），
+   * hasLegacyUnit 语义随之自然保持「纯 BT 场景不误触自带源兜底」。
+   * fx-sources 缺席（非桌面 / vm 单测沙盒）时维持既有行为，避免旧环境静默丢源。
+   */
+  var LEGACY_SOURCES_STORE_KEY = 'stellaflix-sfv-legacy-sources-v1';
+  function legacySourcesEnabled() {
+    if (!SFV.fxSources || typeof SFV.fxSources.isLegacySourcesEnabled !== 'function') return true;
+    try { return !!SFV.fxSources.isLegacySourcesEnabled(); } catch (e) { return true; }
+  }
+
+  /**
    * 枚举参与搜索的源单元（BT 种子检索 + CMS 启用源 + Kazumi 启用规则）。
    * 每个单元带稳定隔离键 sourceKey（torznab / cms:<id> / kazumi:<ruleName>）。
    *
    * 六期 B5：BT 种子为第一源——发现层桥可用时「种子检索」恒参与（不依赖 CMS/Kazumi
    * 是否配置），使用户在未导入任何片源时也能经索引器看片。
+   *
+   * 六期 B7：CMS/Kazumi 单元受 fx-sources 的弃用开关控制，默认关闭（旧片源降级）；
+   * 关闭时只保留 Torznab 单元，hasLegacyUnit 自然为 false，纯 BT 场景不误触兜底。
    *
    * A7：产出后叠加注册表投影——按 registry.list() 的 priority 降序排列，
    * 并跳过 registry.enabled===false 的源。注册表缺席/未加载时原样返回（见 projectUnitsByRegistry）。
@@ -675,13 +691,15 @@
       });
     }
     var cmsList = (SFV.sources && SFV.sources.getEnabledSources) ? SFV.sources.getEnabledSources() : [];
-    cmsList.forEach(function (s) {
-      units.push({ kind: 'cms', key: 'cms:' + s.id, sourceName: s.name, ref: s });
-    });
-    var kzRules = (SFV.kazumi && SFV.kazumi.getEnabledSearchRules) ? SFV.kazumi.getEnabledSearchRules() : [];
-    kzRules.forEach(function (r) {
-      units.push({ kind: 'kazumi', key: 'kazumi:' + r.name, sourceName: r.name, ref: r });
-    });
+    if (legacySourcesEnabled()) {
+      cmsList.forEach(function (s) {
+        units.push({ kind: 'cms', key: 'cms:' + s.id, sourceName: s.name, ref: s });
+      });
+      var kzRules = (SFV.kazumi && SFV.kazumi.getEnabledSearchRules) ? SFV.kazumi.getEnabledSearchRules() : [];
+      kzRules.forEach(function (r) {
+        units.push({ kind: 'kazumi', key: 'kazumi:' + r.name, sourceName: r.name, ref: r });
+      });
+    }
     return projectUnitsByRegistry(units);
   }
 
@@ -922,7 +940,7 @@
       if (!SFV.kazumi || !SFV.kazumi.getChapters) { toast('Kazumi 不可用'); return; }
       SFV.kazumi.getChapters(ref.ruleName, ref.src).then(function (res) {
         if (stale()) return; // 已被更新的选择取代，丢弃
-        var plays = (res && res.plays) || [];
+        var plays = orderPlaysByQuality((res && res.plays) || [], { sourceKey: 'kazumi:' + (ref.ruleName || '') });
         var chosen = plays[0];
         var episodes = (chosen && chosen.episodes) || [];
         if (!episodes.length) { toast('该源无可播放剧集'); return; }
@@ -950,7 +968,8 @@
       SFV.sources.detail(v.sourceId, v.vodId).then(function (res) {
         if (stale()) return; // 已被更新的选择取代，丢弃
         if (!res || !res.ok || !res.plays || !res.plays.length) { toast('该源无播放地址'); return; }
-          var v2 = {
+        res.plays = orderPlaysByQuality(res.plays, { sourceKey: 'cms:' + (v.sourceId || '') });
+        var v2 = {
           key: (v.sourceId || '?') + ':' + (v.vodId || ''),
           title: (view && view.title) || v.title || c.label,
           pic: (view && view.pic) || v.pic || '',
@@ -981,7 +1000,10 @@
     if (D.isKazumiView(view) || (view && view.source && view.vodId != null)) {
       loadPlays(view).then(function (res) {
         if (myIntent !== playIntentSeq) return; // 已被更新的播放意图取代
-        var plays = (res && res.plays) || [];
+        var ownSrcKey = (view.source && view.source.id)
+          ? ((String(view.source.id).indexOf('kazumi:') === 0 ? '' : 'cms:') + view.source.id)
+          : (view.key || '');
+        var plays = orderPlaysByQuality((res && res.plays) || [], { sourceKey: ownSrcKey });
         view._plays = plays;
         if (!plays.length || !plays[0] || !plays[0].episodes || !plays[0].episodes.length) {
           toast('未找到「' + title + '」的可用播放源'); return;
@@ -1120,6 +1142,16 @@
       return 0; // 同分保持原顺序（依赖稳定排序）
     });
     return indexed.map(function (x) { return { play: x.play, fromIndex: x.fromIndex, score: x.score }; });
+  }
+
+  // 按画质重排 plays（返回新数组，同分保持原顺序）。
+  // 2026-11-15：555dy 系详情页常有 10+ 条线路（HD中字/正片/蓝光…），此前默认固定取
+  // plays[0]（站方顺序），用户先看到的往往不是最高画质。此处仅在取得 plays 后重排，
+  // 让 plays[0] 即最优线路，下游起播/面板/热切换顺序完全一致（不改数据源）。
+  // A7：透传 opts（{ sourceKey } / { priority }）给 sortPlaysByQuality。
+  function orderPlaysByQuality(plays, opts) {
+    if (!plays || plays.length <= 1) return plays || [];
+    return sortPlaysByQuality(plays, opts).map(function (x) { return x.play; });
   }
 
   // ---------------------------------------------------------------- 续播候选池
@@ -1466,6 +1498,12 @@
     isSwitchActive: isSwitchActive,
     confirmPlaybackSwitch: confirmPlaybackSwitch,
     failPlaybackSwitch: failPlaybackSwitch,
-    candKeyOf: candKeyOf
+    candKeyOf: candKeyOf,
+    // B7：vm 单测入口（只读探针，不影响运行路径）。
+    _test: {
+      collectSourceUnits: collectSourceUnits,
+      legacySourcesEnabled: legacySourcesEnabled,
+      LEGACY_SOURCES_STORE_KEY: LEGACY_SOURCES_STORE_KEY
+    }
   };
 })(typeof window !== 'undefined' ? window : this);

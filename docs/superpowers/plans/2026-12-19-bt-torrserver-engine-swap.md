@@ -98,6 +98,21 @@
 - 完成标准：全站无死链（路由表与导航一致性检查）；CMS10/规则源 UI 入口核对清单；全量通过。
 - 特殊要求：**依赖 B5 完成**；「世界」页若含非 BT 的独立功能，先列出影响清单再动，删除动作在本次对话内完成并显式确认。
 
+**B7 影响清单（2026-12-20，删除动作未执行，登记为后续批）**
+
+「世界」页（`page-world.js` 注册路由 id=world；`nav.js:19`；`online-nav.js:169-170`）：
+
+- 非纯展示依赖：①「一起看」房间信令 / WebRTC（`world-room.js`、`world-sync.js` → `GET /api/rooms`、`POST /api/room/:code/*`；`server.js:2904-2915` `world-room-api`）；② 地图瓦片代理（`server.js:2920-2967` `/api/map-tile/*` → ArcGIS 上行 + 600 条缓存）；③ 热映塔 CTA `watch_movie` → `SFV.detailSource.smartResumePlay`（播放链，`page-world.js:216-225`）。
+- 资源面：`world-*.js` 17 个文件（`index.html:2217-2233`）+ `world-globe-esm.js` module 桥 + MapTiler vendor；约 20 个测试文件锁定 page-world 接线与 index.html 注册序。
+- 结论：**不可在本批删除**（计划 L4 阻断项成立）。删除会丢失「一起看」入口、地图瓦片链与热映播放 CTA，且须同批决定 server 端 world-room/tile 路由去留并改写约 20 个测试。前置：主人确认「一起看」去留与热映 CTA 归属。
+
+「汇联」页（`huilian-page.js` 注册 id=discover；`nav.js:21`；`online-nav.js:166-167`）：
+
+- 仍被播放链依赖：`play-orchestrator.js:161-169` 的 SPECIAL_PROTO（磁力/FTP）交接 → `SFV.huilianPage.handoff`；`torrent-playback.js:285,301` 复用 `SFV.huilianPlayerBar`；`huilian-player-bar.js:432` 依赖 `SFV.huilianQueue`。
+- 能力缺口：`huilian-queue` 是唯一任务列表视图（含多文件选集），B5 新播放层只有单行状态，无任务管理/选集界面（B5 遗留②已登记）。
+- 测试：`tests/huilian-page-contract.test.js`、`tests/huilian-page-queue.test.js` 等锁定页面契约。
+- 结论：**本批不删**（计划 L3 阻断项成立）。需先完成「播控/队列模块解耦迁移 + 任务视图新家」，并迁移 `play-orchestrator` 的 handoff 交接。
+
 ### B8 全量回归 + 真机验收 + 打包收口
 
 - 目标：Windows 打包纳入 TorrServer exe + GPL 许可 + NOTICE；真机清单（公网 swarm、弱网、大文件、±60s seek、长时连播、安装态解析）；文档收口（本计划进度表、CHANGELOG/NOTICE）。
