@@ -79,8 +79,20 @@ function copyrightLyricAtom(text, dataType) {
 }
 
 function freeformLyricsAtom(text, dataType) {
-  const mean = atom('mean', Buffer.concat([u32(0), Buffer.from('com.apple.iTunes', 'latin1')]));
-  const name = atom('name', Buffer.concat([u32(0), Buffer.from('LYRICS', 'latin1')]));
+  return freeformLyricsAtomVariant(text, dataType, 'com.apple.iTunes', 'LYRICS');
+}
+
+/**
+ * 构造 mean/name 可定制的 freeform 歌词项，用于验证匹配口径。
+ * @param {Buffer} text 歌词字节。
+ * @param {number} dataType iTunes 数据类型。
+ * @param {string} meanText mean 文本（latin1）。
+ * @param {string} nameText name 文本（latin1）。
+ * @returns {Buffer} `----` atom。
+ */
+function freeformLyricsAtomVariant(text, dataType, meanText, nameText) {
+  const mean = atom('mean', Buffer.concat([u32(0), Buffer.from(meanText, 'latin1')]));
+  const name = atom('name', Buffer.concat([u32(0), Buffer.from(nameText, 'latin1')]));
   const data = dataAtom(text, dataType == null ? 1 : dataType);
   return atom('----', Buffer.concat([mean, name, data]));
 }
@@ -149,7 +161,8 @@ function createM4aHarness(entries) {
   vm.runInNewContext(
     readLocalTagParserSource()
       + '\nthis.extractLyrics = extractEmbeddedLyricsText;'
-      + '\nthis.extractM4aLyrics = extractM4aEmbeddedLyricsText;',
+      + '\nthis.extractM4aLyrics = extractM4aEmbeddedLyricsText;'
+      + '\nthis.M4A_MAX_ATOM_HEADERS = M4A_MAX_ATOM_HEADERS;',
     context,
   );
 
@@ -163,6 +176,8 @@ function createM4aHarness(entries) {
 }
 
 const LRC_TEXT = '[00:01.000]第一句歌词\n[00:05.500]第二句歌词';
+// 与实现中的 M4A_MAX_ATOM_HEADERS 保持一致，用于构造超上限畸形项。
+const M4A_SCAN_LIMIT = 4096;
 
 test('标准 ©lyr：UTF-8 LRC 文本原样取出', async () => {
   const { context, file } = createM4aHarness([
@@ -268,4 +283,75 @@ test('底层读取拒绝（IPC 故障）时返回空串且不抛未捕获异常'
   ]);
   assert.equal(await context.extractM4aLyrics(file('io-error.m4a')), '', '内层自行兜底');
   assert.equal(await context.extractLyrics(file('io-error.m4a')), '', '外层 catch 也兜住');
+});
+
+// ===== B6.1：reviewer P3 收口回归 =====
+
+test('freeform mean 匹配口径：尾随 NUL / 首尾空格 / 大小写变体均命中', async () => {
+  const variants = [
+    'com.apple.iTunes\u0000',
+    ' com.apple.iTunes ',
+    'COM.APPLE.ITUNES',
+    'com.apple.itunes\u0000',
+  ];
+  for (const meanText of variants) {
+    const { context, file } = createM4aHarness([
+      { name: 'mean-variant.m4a', bytes: m4aFile(ilst([freeformLyricsAtomVariant(utf8(LRC_TEXT), 1, meanText, 'LYRICS')])) },
+    ]);
+    assert.equal(
+      await context.extractLyrics(file('mean-variant.m4a')),
+      LRC_TEXT,
+      `mean=${JSON.stringify(meanText)} 应命中`,
+    );
+  }
+});
+
+test('freeform mean 不同命名空间仍不命中', async () => {
+  const { context, file } = createM4aHarness([
+    {
+      name: 'other-mean.m4a',
+      bytes: m4aFile(ilst([freeformLyricsAtomVariant(utf8(LRC_TEXT), 1, 'org.example.other', 'LYRICS')])),
+    },
+  ]);
+  assert.equal(await context.extractLyrics(file('other-mean.m4a')), '');
+});
+
+test('©lyr 载荷尾部与句中 NUL 在归一前被剔除', async () => {
+  const tail = Buffer.concat([utf8(LRC_TEXT), Buffer.from([0, 0])]);
+  const { context: ctxTail, file: fileTail } = createM4aHarness([
+    { name: 'nul-tail.m4a', bytes: m4aFile(ilst([copyrightLyricAtom(tail, 1)])) },
+  ]);
+  assert.equal(await ctxTail.extractLyrics(fileTail('nul-tail.m4a')), LRC_TEXT, '尾部 NUL 不得残留');
+
+  const inner = Buffer.concat([
+    utf8('[00:01.000]第一句歌词'), Buffer.from([0]),
+    utf8('\n[00:05.500]第二句歌词'),
+  ]);
+  const { context: ctxInner, file: fileInner } = createM4aHarness([
+    { name: 'nul-inner.m4a', bytes: m4aFile(ilst([copyrightLyricAtom(inner, 1)])) },
+  ]);
+  assert.equal(await ctxInner.extractLyrics(fileInner('nul-inner.m4a')), LRC_TEXT, '句中 NUL 同样剔除');
+});
+
+test('畸形 ---- 填充 atom 超扫描上限时快速返回空串', async () => {
+  const padding = Buffer.concat(Array.from({ length: M4A_SCAN_LIMIT + 16 }, () => atom('free', Buffer.alloc(0))));
+  const started = Date.now();
+  const { context, file } = createM4aHarness([
+    { name: 'flood-freeform.m4a', bytes: m4aFile(ilst([atom('----', padding)])) },
+  ]);
+  assert.equal(context.M4A_MAX_ATOM_HEADERS, M4A_SCAN_LIMIT, '测试常量与实现扫描上限一致');
+  assert.equal(await context.extractLyrics(file('flood-freeform.m4a')), '');
+  assert.ok(Date.now() - started < 2000, 'mean 扫描应在计数上限内结束');
+});
+
+test('畸形 ©lyr 填充 atom 超扫描上限时快速返回空串', async () => {
+  const padding = Buffer.concat(Array.from({ length: M4A_SCAN_LIMIT + 16 }, () => atom('free', Buffer.alloc(0))));
+  // 真实 data atom 被大量填充 atom 挡住，扫描上限必须先于读到 data 生效。
+  const item = atom('\u00a9lyr', Buffer.concat([padding, dataAtom(utf8(LRC_TEXT), 1)]));
+  const started = Date.now();
+  const { context, file } = createM4aHarness([
+    { name: 'flood-copyright.m4a', bytes: m4aFile(ilst([item])) },
+  ]);
+  assert.equal(await context.extractLyrics(file('flood-copyright.m4a')), '');
+  assert.ok(Date.now() - started < 2000, 'data 扫描应在计数上限内结束');
 });

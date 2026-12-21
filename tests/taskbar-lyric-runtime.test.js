@@ -740,3 +740,24 @@ test('B6-a 回归：桌面浮窗单独开启语义不变（含 desktopLyricsFps=
   vsync.setDeepSleep(false);
   assert.equal(vsync.gates.fps(0), 0, 'desktopLyricsFps=0 仍为不限帧');
 });
+
+test('B6-a 帧率：仓库默认 desktopLyricsFps=0 且仅开任务栏歌词为显式不限帧', () => {
+  // fxDefaults.desktopLyricsFps 默认为 0，不得被 `|| 60` 误判成缺省。
+  const h = mainLoopGateHarness({ desktopLyrics: false, taskbarLyrics: true, wallpaperMode: false, desktopLyricsFps: 0 });
+  h.setDeepSleep(false);
+  assert.equal(h.gates.fps(0), 0, 'desktopLyricsFps=0 是显式不限帧，与桌面浮窗口径一致');
+});
+
+test('B6-a 组合：wallpaperMode 与任务栏歌词并存不回退既有语义', () => {
+  const combined = mainLoopGateHarness({ desktopLyrics: false, taskbarLyrics: true, wallpaperMode: true });
+  combined.setDeepSleep(true);
+  assert.equal(combined.gates.delay(), 250);
+  combined.gates.tick(0, 0.25);
+  assert.equal(combined.getSynced(), 1);
+  combined.setDeepSleep(false);
+  assert.equal(combined.gates.fps(0), 60, '无 fps 配置时沿用属性缺省 60');
+
+  const wallpaperOnly = mainLoopGateHarness({ desktopLyrics: false, taskbarLyrics: false, wallpaperMode: true });
+  wallpaperOnly.setDeepSleep(true);
+  assert.equal(wallpaperOnly.gates.delay(), 250, '仅壁纸模式的保活语义不变');
+});

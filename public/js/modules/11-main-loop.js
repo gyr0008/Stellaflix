@@ -330,7 +330,7 @@ function targetMainHomeAudioFps(now) {
 }
 function targetMainDesktopOverlayFps(now) {
   if (isDeepBackgroundMode()) return 1;
-  // 任务栏歌词没有独立帧率设置，沿用既有桌面歌词帧率表达式（未配置时回落 60）。
+  // 任务栏歌词没有独立帧率设置，沿用既有桌面歌词帧率表达式（属性缺省回落 60；显式 0 为不限帧）。
   if (fx && (fx.desktopLyrics || fx.taskbarLyrics || fx.wallpaperMode)) {
     if (fx.desktopLyricsFps === 0 || mainLoopInteractionActive(now)) return 0;
     return Math.max(24, Math.min(120, Number(fx.desktopLyricsFps) || 60));

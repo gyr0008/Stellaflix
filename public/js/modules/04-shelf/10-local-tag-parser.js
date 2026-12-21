@@ -2005,7 +2005,9 @@ function readM4aMetadataSession(file, opts) {
  */
 async function readM4aItemDataAtom(file, item) {
   var pos = item.offset + item.headerSize;
-  while (pos + 8 <= item.end) {
+  // 计数上限防止畸形项用海量零散子 atom 拖慢解析；正常文件远达不到该数量。
+  var count = 0;
+  while (pos + 8 <= item.end && count++ < M4A_MAX_ATOM_HEADERS) {
     var child = await readM4aAtomHeader(file, pos, item.end);
     if (!child) return null;
     if (child.type === 'data') {
@@ -2053,7 +2055,9 @@ function m4aMetadataKey(type) {
  */
 async function readM4aFreeformName(file, item) {
   var pos = item.offset + item.headerSize;
-  while (pos + 8 <= item.end) {
+  // 与 readM4aItemDataAtom 同口径限制扫描次数，避免畸形 freeform 项耗时失控。
+  var count = 0;
+  while (pos + 8 <= item.end && count++ < M4A_MAX_ATOM_HEADERS) {
     var child = await readM4aAtomHeader(file, pos, item.end);
     if (!child) return '';
     if (child.type === 'name') {
@@ -2163,7 +2167,9 @@ async function extractM4aEmbeddedCoverSource(file, opts) {
  */
 async function readM4aFreeformMean(file, item) {
   var pos = item.offset + item.headerSize;
-  while (pos + 8 <= item.end) {
+  // 与 name/data 扫描同口径加计数上限，防止畸形 freeform 项拖慢解析。
+  var count = 0;
+  while (pos + 8 <= item.end && count++ < M4A_MAX_ATOM_HEADERS) {
     var child = await readM4aAtomHeader(file, pos, item.end);
     if (!child) return '';
     if (child.type === 'mean') {
@@ -2185,7 +2191,10 @@ async function readM4aFreeformMean(file, item) {
  * @returns {Promise<boolean>} 是否命中 freeform 歌词项。
  */
 async function m4aFreeformIsLyricsItem(file, item) {
-  if ((await readM4aFreeformMean(file, item)) !== 'com.apple.iTunes') return false;
+  // mean 侧与 name 侧同口径：先去尾随 NUL、再 trim、再统一大写，兼容 iTunes 写入的
+  // `com.apple.iTunes\0`、尾随空格与大小写差异，避免漏判。
+  var mean = String(await readM4aFreeformMean(file, item)).replace(/\u0000+$/, '').trim().toUpperCase();
+  if (mean !== 'COM.APPLE.ITUNES') return false;
   return String(await readM4aFreeformName(file, item)).trim().toUpperCase() === 'LYRICS';
 }
 /**
@@ -2197,14 +2206,16 @@ async function m4aFreeformIsLyricsItem(file, item) {
  */
 function decodeM4aLyricText(bytes, dataType) {
   // 0xFF/0xFE 不会是合法 UTF-8 首字节，所以这里的 BOM 嗅探不会误伤正常 UTF-8 文本。
+  var value;
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-    return normalizeEmbeddedLyricText(decodeBytesWithEncoding(bytes.subarray(2), 'utf-16le'));
+    value = decodeBytesWithEncoding(bytes.subarray(2), 'utf-16le');
+  } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    value = decodeBytesWithEncoding(bytes.subarray(2), 'utf-16be');
+  } else {
+    value = dataType === 2 ? decodeBytesWithEncoding(bytes, 'utf-16be') : utf8FromBytes(bytes, 0, bytes.length);
   }
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    return normalizeEmbeddedLyricText(decodeBytesWithEncoding(bytes.subarray(2), 'utf-16be'));
-  }
-  var value = dataType === 2 ? decodeBytesWithEncoding(bytes, 'utf-16be') : utf8FromBytes(bytes, 0, bytes.length);
-  return normalizeEmbeddedLyricText(value);
+  // UTF-16 奇数字节 / 截断 payload 会解出尾随 NUL，归一前全文剔除，避免末行残留。
+  return normalizeEmbeddedLyricText(String(value || '').replace(/\u0000/g, ''));
 }
 /**
  * 读取 M4A ilst 项里 data atom 的歌词文本。
