@@ -1,0 +1,85 @@
+# 九期 · 遗留清理 + BT 种子实测计划（长城式）
+
+- 日期：2026-12-21
+- 状态：**待执行（G0 起逐批派发）**
+- 上游：八期 `2026-12-20-bt-torrentplayer-fusion.md`（C0–C5.5 已完成，未发布）＋六期 `2026-12-19-bt-torrserver-engine-swap.md`
+- 主人指令：先处理遗留任务；设计 batch；**上网与 GitHub 搜索 BT 种子进行实测**，发现问题与缺失功能并更新测试；按长城提示词逐批调度（每批一次双子 reviewer）。
+- 合规边界：仅使用**公共领域 / CC / 官方开源**内容做 swarm 测试；不做盗版资源导航与索引。
+
+## 0. 输入：遗留清单（八期 §4.3 十条 + 六期遗留）
+
+代码/行为类：① C2 预热暂缓；② qBt 无任务管理入口；⑤ `preload-video.js` 死白名单 `qbtList/qbtFiles/qbtProgress`；⑥ `makeAddParams` 已退役确认；⑦ eof 后播放层未自动收起；⑧ 尾部 `.TS` 判定误伤；⑨ 并发钉桩失败（他批收口）；⑩ 体积收益需重打包兑现。资产类：③ geojson 约 2.56MB；④ `_archive` 约 216KB。六期遗留：accs.db BasicAuth 明文落 dataDir；deleteFiles/drop/wipe 真机语义；公网 swarm/弱网/≥60GB/长时连播/GUI/SmartScreen/杀软/安装态。
+
+## 1. 调研结论：合法测试种子样本（已核实可达）
+
+| 样本 | 规模 | 来源 | 许可/性质 | 用途 |
+|---|---|---|---|---|
+| `alice.torrent` / `leaves.torrent` | 小（163KB / 362KB 内容） | GitHub `webtorrent/webtorrent-fixtures`（[仓库](https://github.com/webtorrent/webtorrent-fixtures)，MIT，内容 PD/CC） | 公共领域文本 | 快速起播/删除/错误路径基线 |
+| `folder.torrent` / `numbers.torrent` / `lots-of-numbers.torrent` | 极小、多文件/子目录 | 同上 | PD | **多文件选集、子目录、fileIndex** |
+| `bunny.torrent`（Big Buck Bunny） | 434MB | 同上（Blender Foundation）；内容可从 [download.blender.org](https://download.blender.org/peach/bigbuckbunny_movies/) 取 | CC-BY | 中等文件流式/seek/首尾预热 |
+| `sintel.torrent`（Sintel） | 5.5GB | 同上（Blender Foundation） | CC-BY | 大文件顺序下载/长时连播（可选） |
+| Ubuntu Server ISO | 3.8GB | 官方 [cdimage.ubuntu.com](https://cdimage.ubuntu.com/ubuntu-server/noble/daily-live/current/) | Canonical 官方 | 单大文件 + 官方 `.torrent`（若可得）/自建 magnet |
+| 本地生成样本 | 可控 | ffmpeg testsrc（沿用五期 R2-2 骨架） | 自制 | 确定性基线（时长/码率已知） |
+
+**结论**：fixtures 仓库覆盖「文本/多文件/子目录/中等/超大」全谱，且自带 `.torrent`（含 magnet），可在隔离 QA 中做**本地 seeder**（内容文件即种子数据）；公网 swarm 用 bunny/sintel/Ubuntu，出口受限则如实记 BLOCKED。搜索副产物：GitHub 上多为 README 示例 magnet（peerflix/DPlayer/torrent-cli 等），不作样本来源。
+
+## 2. 目标
+
+1. 把 §0 遗留逐条**闭环或明确登记**（代码类进 G3，资产类进 G5，产品类请主人裁决）。
+2. 用真实种子在隔离环境跑**端到端长城实测**：详情→候选面板→起播→seek→选集→eof 删除→磁盘归零；qBt 自动回落；退出清盘。发现缺陷与缺失功能，**转化为新测试**（红线：测试只增不减）。
+3. 不扩大重构范围；不改 product 版本号；重打包仅在 G5 评估后另行批准。
+
+## 3. 批次（G0–G5，每批独立对话、批末一次双子 reviewer）
+
+### G0 测试基建与基线（只读/脚本批，不改产品代码）
+
+- 下载 fixtures 仓库 `.torrent` 与内容到 `_scratch/bt-fixtures/`（gitignored），用 `desktop/stream-kernel/btih.js` 或 `parse-torrent` 语义核对 infohash/magnet/文件列表，产出 `tests/fixtures/bt-seed-manifest.json`（含来源 URL、大小、infohash、许可）。
+- 盘点本机可用作 seeder 的客户端（qBittorrent/aria2/transmission/bitcoind? 不；`where qbittorrent*`/`aria2c`），选定本地 swarm 方案（优先复用 R2-2 骨架：tracker + seeder + 隔离 userData）。
+- 搭建隔离 QA：复制真实 library.db/配置到 `_scratch/g-series/qa-userdata`（不写主人 profile）；预置 stream-kernel 设置 `{mode:'on',defaultKernel:'torrserver'}`。
+- 基线冒烟：隔离实例打开→影视首页→详情→Torznab 面板（可用本地 fixtures 生成的伪索引器或直接 magnet 注入）→起播本地 swarm→seek→eof 删除→磁盘归零；产出 `docs/superpowers/plans/2026-12-21-bt-live-baseline.md`（步骤/耗时/证据路径）。
+- 完成标准：manifest 与基线文档落盘；脚本放 `_scratch/g-series/`（临时，结束时按需清理）；提交仅文档/测试 fixture JSON。
+
+### G1 本地 swarm 端到端实测与问题修复
+
+- 按基线跑三类样本：小文件（alice/leaves）、多文件（numbers/lots-of-numbers）、中等视频（bunny 或 ffmpeg 生成 300s）；覆盖：起播时延、±60s seek、选集切换、eof 自动删、边看边删磁盘归零、换源删除、关闭删除、退出即删。
+- 记录问题清单（缺陷/缺失功能，按严重度），**在本批内修复阻塞级问题**并补测试；非阻塞项登记移交。
+- 完成标准：问题清单+修复提交+新增/更新用例；隔离 QA 证据（截图/日志/时序 json）留档 `_scratch/g-series/evidence/`；全量回归（区分并发失败）。
+
+### G2 公网 swarm 与压力场景实测
+
+- 视出口放行情况跑 bunny/sintel/Ubuntu：起播、健康度（做种/速率）、Range seek、弱网（限速/丢包，可用 Clumsy/netem 类工具，Windows 用 Clumsy）、大文件（sintel 5.5GB 只做首片/seek，不全量下载）。
+- 出口被阻断（UDP/DHT）→ 如实记录 BLOCKED 与证据，转「本地 swarm 模拟弱网/慢源」。
+- 发现缺陷→修复+测试；缺失功能登记。
+
+### G3 遗留代码清理批
+
+- 逐条处理 §0 代码类：⑦ eof 后自动收起 bar/overlay（保留删除语义）；⑤ 死白名单（移除或加注释并保证 preload 契约测试通过）；⑧ 尾部 `.TS` 判定（改进或明确登记）；⑥ makeAddParams 退役口径确认；⑨ 推动/登记并发钉桩（若仍未收口则列出归属）；④/③ 登记待裁决（不动）。
+- qBt UI（②）与预热（①）为**主人裁决项**：本批只落文档，不实现（除非主人已拍板）。
+- 完成标准：每条有「已改/已登记」结论；相关用例；全量回归。
+
+### G4 重打包评估与体积核对（视主人批准）
+
+- 干净 worktree（HEAD=待发布提交）重建 `dist/Stellaflix-<ver>-Setup.exe`，与 v0.1.4 对比体积，核对包内不再含世界 vendor/模型、licenses/extraResources 完整、SHA256 记录。
+- 若不批准重打包，则只出「体积收益预测 + 重打包步骤清单」。
+
+### G5 回归收口与文档定稿
+
+- 全量回归；CHANGELOG v0.1.5 从草稿转正式（若发布）或保持草稿；计划 §进度/真机/遗留回填；真机清单更新（含公网 swarm 结论）；提交。
+
+## 4. 红线
+
+沿用仓库与八期红线：显式路径提交、禁 `-A/-u/.`、stash/reset/push；保留并发 WIP（当前共享工作树大量他会话改动，一律 hunk 隔离）；每批一次双子 reviewer；测试只增不减；注释/文案中文；IPC `{ok,data}/{ok,error}`；远端不可信文本 textContent；探针/QA 一律跑在副本目录，不写主人真实 profile。
+
+## 5. 风险
+
+- 公网 P2P 出口可能被沙箱阻断（六期已 BLOCKED），G2 需备本地替代。
+- 大文件（5.5GB）与长时连播耗时/占盘；用首片/限时策略，避免全量下载。
+- seeder 客户端可能缺失；G0 需先确认，否则改用应用自身 TorrServer 互种（两个隔离实例）或 ffmpeg 样本+公共 tracker。
+- 并发会话持续改共享文件（index-loader/package.json/desktop/ipc-video.js 等）；每批先 `git status` 枚举再隔离提交。
+
+## 6. 待主人裁决（执行前或对应批次前）
+
+1. qBt 无任务管理入口：接受现状 / 补最小入口（列表·进度·删除·打开）。
+2. 预热（C2）：启用（需设计未观看任务生命周期）/ 继续暂缓登记。
+3. geojson 约 2.56MB、`_archive` 约 216KB：保留 / 从打包中排除。
+4. 是否批准 G4 重打包（版本号是否升 0.1.5、是否发布）。
