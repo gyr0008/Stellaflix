@@ -284,8 +284,10 @@
      */
     function deleteStreamTask() {
       var btih = file && file.stream_btih;
-      if (!btih || !bridge || !bridge.stream || typeof bridge.stream.remove !== 'function') return;
-      Promise.resolve(bridge.stream.remove(btih, true)).then(function (res) {
+      if (!btih || !bridge || !bridge.stream || typeof bridge.stream.remove !== 'function') return Promise.resolve();
+      // 返回 Promise：调用方（eof 自动删）需在删除落地后接管播放层拆除，
+      // 保证「任务删除」与「bar/overlay 收起」时序确定（见 handleEnded）。
+      return Promise.resolve(bridge.stream.remove(btih, true)).then(function (res) {
         if (res && res.ok) return;
         logCleanupFailure(btih);
         if (onCleanupFailed) { try { onCleanupFailed(); } catch (e) {} }
@@ -304,8 +306,15 @@
       ended = true;
       try { onEnded({ reason: completed ? 'eof' : (reason || '') }); } catch (e) {}
       // C3：流式任务播毕即自动删，不再弹「删/留」两钮面板（否则「已自动删却又问是否删」自相矛盾）。
+      // G1：删除落地后一并收起 bar/overlay——否则任务与磁盘已清空，画面与 mpv 进程仍残留
+      // （八期 §12「eof 后播放层未自动收起」；G1 实测复现，见 bt-live-g1-findings §2）。
+      // 复用既有 onClose（torrentPlayback 传入的是 api.close()）拆掉整个播放层并统一销账，
+      // 与「关闭并删除」路径同序：先销毁画面，再关层回收。
       if (completed && file && file.stream_btih) {
-        deleteStreamTask();
+        Promise.resolve(deleteStreamTask()).then(function () {
+          try { api.destroy(); } catch (e) {}
+          if (typeof onClose === 'function') { try { onClose(); } catch (e) {} }
+        });
         return;
       }
       // C3：非正常结束/非 BT 一律只给「换源重试 / 关闭并删除」，不再提供「保留文件」。

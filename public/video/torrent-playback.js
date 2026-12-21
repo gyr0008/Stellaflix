@@ -794,6 +794,9 @@
       reset();                           // 先销毁 overlay/画面，再删文件（Windows 占用）
       notifyExit(currentOpts);
       reclaimBtihs(function () { return true; }); // 关闭即删：回收本轮全部已入队任务
+      // G1：close 是「已受理」语义，必须回 true；否则 globalPlayer.close() 把
+      // undefined 当 falsy，调用方/实测脚本会误判 NOOP（G0 run7 复现口径）。
+      return true;
     },
     currentBtih: function () { return activeBtih; },
     isOpen: function () { return !!layer; },

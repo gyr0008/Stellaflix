@@ -83,3 +83,10 @@
 2. 预热（C2）：启用（需设计未观看任务生命周期）/ 继续暂缓登记。
 3. geojson 约 2.56MB、`_archive` 约 216KB：保留 / 从打包中排除。
 4. 是否批准 G4 重打包（版本号是否升 0.1.5、是否发布）。
+
+## 7. 执行进度
+
+- **G0（已完成）**：样本清单 `tests/fixtures/bt-seed-manifest.json`；隔离 QA；基线 PASS（起播 6.85s / ±60s seek / eof 删 4.05s / 磁盘归零）。见 `2026-12-21-bt-live-baseline.md`。
+- **G1（已完成，2026-12-22）**：本地 swarm 端到端实测五类场景全部 PASS（详情→候选面板→起播 / eof 删+播放层收起 / 多文件 fileIndex 选集 / BT→BT 换源删 / 退出即删）；修复 2 个实测缺陷（eof 后 bar/overlay 残留 P1、close 返回值契约 P2），新增 `tests/g1-lifecycle-regression.test.js`、`tests/g1-torznab-stub-contract.test.js`；登记 qBt 打包组合缺陷、多文件无 GUI 选集入口。详见 `2026-12-21-bt-live-g1-findings.md`。
+  - 测试 seeder 决策：常驻 aria2c（每种子一进程并行做种；tracker 每 infohash ≥2 peer 门控）。
+- G2/G3/G4/G5：未开始。
