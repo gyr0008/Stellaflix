@@ -137,6 +137,30 @@
 
 ---
 
+## Batch B6：遗留收口（任务栏保活门控 + M4A 内嵌歌词）
+
+**目标**：闭合两项已登记缺口，不改播放主行为。
+
+**B6-a 任务栏歌词保活门控**：`public/js/modules/11-main-loop.js` 现有三处 `(fx.desktopLyrics || fx.wallpaperMode)` 判定（约 :186 节拍、:253 同步、:329 帧率）需纳入 `fx.taskbarLyrics`，使只开任务栏歌词时后台/深睡前仍能收到当前句更新。注意该文件含他人 WIP，必须逐 hunk 精确暂存。
+
+**B6-b M4A/AAC 内嵌歌词提取**：`extractEmbeddedLyricsText()`（`public/js/modules/04-shelf/10-local-tag-parser.js:3810`）新增 `.m4a/.mp4/.aac?`（AAC 无容器，仅 m4a/mp4）分支：最小 MP4 box 遍历，读取 `moov/udta/meta/ilst/©lyr` 文本，并兼容 iTunes freeform `----:com.apple.iTunes:LYRICS`（mean/name/data）；解码复用既有本地文本嗅探/编码处理；坏文件安全回退空串不抛未捕获异常。不得引入第三方依赖。
+
+**Files**
+
+- `public/js/modules/11-main-loop.js`
+- `public/js/modules/04-shelf/10-local-tag-parser.js`
+- `tests/m4a-embedded-lyric.test.js`（新增）
+- `tests/taskbar-lyric-runtime.test.js`（补门控相关断言，如可在 vm 中加载 main-loop）
+
+**完成标准**
+
+- 三处门控在 `desktopLyrics=false, taskbarLyrics=true` 时分别返回/执行与原 desktopLyrics 相同的节拍、同步与帧率语义；有对应断言。
+- M4A 测试覆盖：标准 `©lyr`、freeform LYRICS、无歌词 m4a、截断/畸形 box、非 UTF-8 编码字节；均以内存构造，不依赖真实文件。
+- 全量 `node tests/run-all.js`：预期仍只有他方 WIP 计数守卫 2 例失败，其余全绿。
+- 不新增模块文件（计数保持 134）；新提交（勿 amend），中文信息，例如「歌词：B6 遗留收口（任务栏保活门控、M4A 内嵌歌词）」。
+
+---
+
 ## 执行进度
 
 - **B1 已完成**：提交 `340d625`（旁挂多格式解析）+ `36fe3b9`（返修）。双子 reviewer 结论：无 P1，P2×1（剥标记篡改 LRC/TXT 正文）已闭环；全量实测 412/412。
@@ -145,8 +169,9 @@
 - **B2 已完成**：提交 `ebcbd19`（功能）+ `efb0d5f`（返修）。双子 reviewer 结论：P1×2、P2×2，均已闭环。返修要点：计数钉桩改为「提交自身一致」的 134（工作树 135 来自并发会话未提交的 `03-beat/07-style-probe.js`，由该批落地时自行 +1）；界面模式改为「flags 为唯一真相源 + 显式保存才应用」，不再覆盖用户手动开关；缓存写入记录产出层级、读取按顺序命中；裸数组旧键迁移与死代码清理。全量口径：除上述他方 WIP 造成的 2 个守卫失败外全绿。
 - **B3 已完成**：提交 `7eb83d0`（功能）+ `0811938`（返修）。双子 reviewer 结论：无 P1，P2×2 已闭环——①逐字高亮改为按时间轴区间（宽度仅作兜底）；②码点口径在生产者侧统一折算为 UTF-16 码元（preload 只做防御夹取），未动上游 `10-local-tag-parser.js`/`14-stage-lyrics-rendering.js`（舞台码点口径改造另行登记）。全量除他方 WIP 计数守卫 2 例外全绿。
 - **B4 已完成**：提交 `84f5ca0`（功能）+ `e81026d`（返修）。期间并发会话 `66b4643` 曾误删任务栏开关 UI，已由 `a7cf1f4` 恢复；本批返修基于恢复后的 HEAD 施工。双子 reviewer 结论：无 P1，P2×2、P3 若干，已闭环关开竞态（closed 身份守卫）、wordsDegraded 空白、竖排死码（注入 width/height + 白名单）、clampBounds 公式；并补齐 `fx.taskbarLyrics` 默认值/持久化/启动恢复与推送门控 `desktopLyrics || taskbarLyrics`。全量除他方 WIP 计数守卫 2 例外全绿。
-- 未闭合遗留（登记）：`public/js/modules/**/11-main-loop.js` 三处后台保活门控未纳入 `taskbarLyrics`（允许清单外，深睡场景由 320ms interval 兜住）；舞台 `lyricKaraokeWordRanges` 码点口径改造；B1 遗留 P3 中「序列化桥转义」「内联绝对/相对启发式」等。
 - **B5 已完成（调度侧收口）**：全量回归实测 367/374；7 例失败全部归因他方并发 WIP——`bundle-modules`/`platform-login-removal`（计数钉桩 134 vs 工作树 135，style-probe 未提交）＋`c3-global-player`/`huilian-*`×3/`video-bundle-scripts`（加载 `public/video/*` 在制文件语法错误/产物过期）。本计划文件本身涉及的用例全绿。已更新 CHANGELOG「未发布（歌词能力补齐）」条目并提交收口。
+- **B6 已完成**：提交 `d7722f2`（任务栏保活门控三处 + M4A/MP4 内嵌歌词 ©lyr/freeform LYRICS，最小 box 遍历）+ `3745c76`（reviewer P3：mean/name 归一、去 NUL、扫描计数上限、注释）+ 后续 name 侧去 NUL 微修。双子 reviewer 两轮均无 P1/P2；M4A 测试 20/20。全量仍仅他方 WIP 计数守卫 2 例失败。
+- 仍未闭合（登记）：舞台 `lyricKaraokeWordRanges` 码点口径改造（上游，未动）；B1 遗留「序列化桥不转义 `[`/`]`」「内联时间绝对/相对启发式」；M4A 元数据三次解析各自建 session 的 IO 增量（大曲库启动水合）；真机验证清单 5 项未执行。
 
 ## 真机验证清单（B5 登记，未执行）
 
@@ -159,6 +184,6 @@
 ## 已知设计取舍 / 遗留登记
 
 - SPL 是第三方应用私有规范，本计划不引入；统一用「旁挂逐字/LRC + 在线逐字/LRC」分级。
-- M4A/AAC 内嵌歌词提取不在本计划范围（B1 登记）。
+- M4A/MP4 内嵌歌词已由 B6 支持（©lyr 与 iTunes freeform LYRICS）；AAC 裸流无容器不支持；内嵌音频中的 SRT/ASS/TTML 文本仍不获得时间轴（B1 只解决旁挂链），如需扩展另立批次。
 - KRC/QRC 解密依赖平台专有格式，仅用于本地文件自有数据，不做联网抓取。
 - Android 状态栏歌词（Lyricon/Flyme/SuperLyric）不适用于桌面端，B4 只做 Windows 任务栏 + 托盘标题。

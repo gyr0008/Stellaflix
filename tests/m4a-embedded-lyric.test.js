@@ -293,6 +293,7 @@ test('freeform mean 匹配口径：尾随 NUL / 首尾空格 / 大小写变体�
     ' com.apple.iTunes ',
     'COM.APPLE.ITUNES',
     'com.apple.itunes\u0000',
+    'com.apple.iTunes\u0000 ',
   ];
   for (const meanText of variants) {
     const { context, file } = createM4aHarness([
@@ -302,6 +303,20 @@ test('freeform mean 匹配口径：尾随 NUL / 首尾空格 / 大小写变体�
       await context.extractLyrics(file('mean-variant.m4a')),
       LRC_TEXT,
       `mean=${JSON.stringify(meanText)} 应命中`,
+    );
+  }
+});
+
+test('freeform name 匹配口径：尾随 NUL / 首尾空格 / 大小写变体均命中', async () => {
+  const variants = ['LYRICS\u0000', ' LYRICS ', 'lyrics'];
+  for (const nameText of variants) {
+    const { context, file } = createM4aHarness([
+      { name: 'name-variant.m4a', bytes: m4aFile(ilst([freeformLyricsAtomVariant(utf8(LRC_TEXT), 1, 'com.apple.iTunes', nameText)])) },
+    ]);
+    assert.equal(
+      await context.extractLyrics(file('name-variant.m4a')),
+      LRC_TEXT,
+      `name=${JSON.stringify(nameText)} 应命中`,
     );
   }
 });

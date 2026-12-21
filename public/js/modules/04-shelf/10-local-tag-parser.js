@@ -2191,11 +2191,11 @@ async function readM4aFreeformMean(file, item) {
  * @returns {Promise<boolean>} 是否命中 freeform 歌词项。
  */
 async function m4aFreeformIsLyricsItem(file, item) {
-  // mean 侧与 name 侧同口径：先去尾随 NUL、再 trim、再统一大写，兼容 iTunes 写入的
-  // `com.apple.iTunes\0`、尾随空格与大小写差异，避免漏判。
-  var mean = String(await readM4aFreeformMean(file, item)).replace(/\u0000+$/, '').trim().toUpperCase();
+  // mean 侧与 name 侧同口径：先清除 NUL（含 NUL 后仍带空格的写法）、再 trim、再统一大写，
+  // 兼容 iTunes 写入的 `com.apple.iTunes\0`、尾随空格与大小写差异，避免漏判。
+  var mean = String(await readM4aFreeformMean(file, item)).replace(/\u0000/g, '').trim().toUpperCase();
   if (mean !== 'COM.APPLE.ITUNES') return false;
-  return String(await readM4aFreeformName(file, item)).trim().toUpperCase() === 'LYRICS';
+  return String(await readM4aFreeformName(file, item)).replace(/\u0000/g, '').trim().toUpperCase() === 'LYRICS';
 }
 /**
  * 解码 M4A data atom 的歌词字节：优先按 BOM 判定 UTF-16 字节序，否则按 data atom 类型指示器。
