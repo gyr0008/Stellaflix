@@ -89,4 +89,5 @@
 - **G0（已完成）**：样本清单 `tests/fixtures/bt-seed-manifest.json`；隔离 QA；基线 PASS（起播 6.85s / ±60s seek / eof 删 4.05s / 磁盘归零）。见 `2026-12-21-bt-live-baseline.md`。
 - **G1（已完成，2026-12-22）**：本地 swarm 端到端实测五类场景全部 PASS（详情→候选面板→起播 / eof 删+播放层收起 / 多文件 fileIndex 选集 / BT→BT 换源删 / 退出即删）；修复 2 个实测缺陷（eof 后 bar/overlay 残留 P1、close 返回值契约 P2），新增 `tests/g1-lifecycle-regression.test.js`、`tests/g1-torznab-stub-contract.test.js`；登记 qBt 打包组合缺陷、多文件无 GUI 选集入口。详见 `2026-12-21-bt-live-g1-findings.md`。
   - 测试 seeder 决策：常驻 aria2c（每种子一进程并行做种；tracker 每 infohash ≥2 peer 门控）。
-- G2/G3/G4/G5：未开始。
+- **G2（已完成，2026-12-22）**：公网 swarm/弱网/大文件实测。出口探测证实 UDP/TCP 出网放行（六期「UDP/DHT BLOCKED」不复现）；内核直连 Ubuntu 4.08GB（3.0s 元数据、3.2s 首片、81.6MB 远端 Range 1.7s）与 Sintel 5.49GB（3.0s 元数据、11.3s 首片、54.9MB 远端 Range 8.5s）均 PASS；bunny fixture 已是死 swarm（样本问题）。弱网以引擎侧 `DownloadRateLimit=256`KB/s（≈2Mbps）等效模拟：起播→seek 80% 恢复 34.5s、无卡死，内存峰值 80MB；本地 6 分钟 720p 长文件：起播 16.0s、seek 80% 恢复 0.42s、内存峰值 114MB、磁盘归零。未发现阻塞缺陷，本批零产品代码改动；登记死种等待过长（体验）、qBt 缺失导致自动转完整下载失败（已知缺口扩大禁止）、真机真弱网（Clumsy）三项移交 G5。详见 `2026-12-21-bt-live-g2-findings.md`。
+- G3/G4/G5：未开始。
