@@ -2,13 +2,16 @@
   "schemaVersion": 1,
   "purpose": "九期 G0 BT 种子实测样本清单（仅元数据与哈希；内容本体留在 _scratch/bt-fixtures，不入库）",
   "sourceRepo": "https://github.com/webtorrent/webtorrent-fixtures",
+  "sourceCommit": "bab825076af799eeb37a729de06f2e58bd02557a",
+  "sourceUrlPrefix": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/",
   "sourceLicense": "MIT",
-  "generatedAt": "2026-12-21",
+  "generatedAt": "2026-12-22",
   "seeds": [
     {
       "name": "alice",
       "fileName": "alice.torrent",
-      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/alice.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/alice.torrent",
+      "torrentSha256": "bab2ca82298b49f059d55c127d1d6a1993a80a7041b9f2ae0707ce8c00ccc1a8",
       "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
       "contentLicense": "PD（Alice's Adventures in Wonderland，公共领域）",
       "sizeBytes": 163783,
@@ -24,20 +27,26 @@
       "contentFiles": [
         "alice.txt"
       ],
-      "usableNote": "本地内容与种子分片不匹配（同名不同版本），不可直接起种",
+      "normalizedFiles": [
+        "normalized/alice.txt"
+      ],
+      "usableNote": "本地为 CRLF 版，LF 归一后可起种（原始字节与种子分片不一致）",
       "verify": {
         "btihRoundTrip": true,
         "infoHashHexLen": true,
         "pieceLength": 16384,
         "fileCount": 1,
         "pieceChecked": 1,
-        "piecesMatchLocalContent": false
+        "piecesMatchLocalContent": false,
+        "piecesMatchLfNormalized": true,
+        "lfPieceChecked": 10
       }
     },
     {
       "name": "bunny",
       "fileName": "bunny.torrent",
-      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/bunny.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/bunny.torrent",
+      "torrentSha256": "9b95d13f3880fb132cbe26590f9d2320e7dba5ea7329600a01438b295e932c9e",
       "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
       "contentLicense": "CC-BY 3.0（Big Buck Bunny，Blender Foundation）",
       "sizeBytes": 434839491,
@@ -60,13 +69,15 @@
         "pieceLength": 524288,
         "fileCount": 1,
         "pieceChecked": 0,
-        "piecesMatchLocalContent": null
+        "piecesMatchLocalContent": null,
+        "piecesMatchLfNormalized": null
       }
     },
     {
       "name": "corrupt",
       "fileName": "corrupt.torrent",
-      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/corrupt.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/corrupt.torrent",
+      "torrentSha256": "5cb80843ed49a5edcd0af72cbd4103e1db8451fe39fcbfcedeba10f154e6ba84",
       "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
       "contentLicense": "PD（损坏样本，用于错误路径）",
       "sizeBytes": 362017,
@@ -89,13 +100,15 @@
         "pieceLength": 16384,
         "fileCount": 1,
         "pieceChecked": 0,
-        "piecesMatchLocalContent": null
+        "piecesMatchLocalContent": null,
+        "piecesMatchLfNormalized": null
       }
     },
     {
       "name": "folder",
       "fileName": "folder.torrent",
-      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/folder.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/folder.torrent",
+      "torrentSha256": "0e74e2914c2651ba4be2573f6fa92e428e91d05095ba1e752b72bc5fe4cde038",
       "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
       "contentLicense": "PD（测试生成文本）",
       "sizeBytes": 15,
@@ -111,20 +124,26 @@
       "contentFiles": [
         "folder/file.txt"
       ],
-      "usableNote": "本地内容与种子分片不匹配（同名不同版本），不可直接起种",
+      "normalizedFiles": [
+        "normalized/folder/file.txt"
+      ],
+      "usableNote": "本地为 CRLF 版，LF 归一后可起种（原始字节与种子分片不一致）",
       "verify": {
         "btihRoundTrip": true,
         "infoHashHexLen": true,
         "pieceLength": 16384,
         "fileCount": 1,
         "pieceChecked": 1,
-        "piecesMatchLocalContent": false
+        "piecesMatchLocalContent": false,
+        "piecesMatchLfNormalized": true,
+        "lfPieceChecked": 1
       }
     },
     {
       "name": "leaves-metadata",
       "fileName": "leaves-metadata.torrent",
-      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/leaves-metadata.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/leaves-metadata.torrent",
+      "torrentSha256": "9e6a1cd6b88b1b92ad5a4a81824218e7155ceffff9ab6ef2aa1315ea7ca0c0a7",
       "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
       "contentLicense": "PD（Leaves of Grass 元数据变体）",
       "sizeBytes": 362017,
@@ -147,13 +166,15 @@
         "pieceLength": 16384,
         "fileCount": 1,
         "pieceChecked": 23,
-        "piecesMatchLocalContent": true
+        "piecesMatchLocalContent": true,
+        "piecesMatchLfNormalized": null
       }
     },
     {
       "name": "leaves",
       "fileName": "leaves.torrent",
-      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/leaves.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/leaves.torrent",
+      "torrentSha256": "332478c4ab25f7da975e0465352ed92fbeaf4d724e97c5179161ddab06d9d7c7",
       "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
       "contentLicense": "PD（Leaves of Grass，公共领域）",
       "sizeBytes": 362017,
@@ -176,13 +197,15 @@
         "pieceLength": 16384,
         "fileCount": 1,
         "pieceChecked": 23,
-        "piecesMatchLocalContent": true
+        "piecesMatchLocalContent": true,
+        "piecesMatchLfNormalized": null
       }
     },
     {
       "name": "lots-of-numbers",
       "fileName": "lots-of-numbers.torrent",
-      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/lots-of-numbers.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/lots-of-numbers.torrent",
+      "torrentSha256": "9ca91c024641619fccaabbee9ce64fda267496309798f87b98e1ab1a5603377b",
       "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
       "contentLicense": "PD（测试生成文本）",
       "sizeBytes": 12,
@@ -230,13 +253,15 @@
         "pieceLength": 16384,
         "fileCount": 6,
         "pieceChecked": 1,
-        "piecesMatchLocalContent": true
+        "piecesMatchLocalContent": true,
+        "piecesMatchLfNormalized": null
       }
     },
     {
       "name": "numbers",
       "fileName": "numbers.torrent",
-      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/numbers.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/numbers.torrent",
+      "torrentSha256": "d59860c8f408a19b23c0cb6aba807feffae767a3370ab685b865ae24ba9c5ea3",
       "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
       "contentLicense": "PD（测试生成文本）",
       "sizeBytes": 6,
@@ -269,13 +294,15 @@
         "pieceLength": 16384,
         "fileCount": 3,
         "pieceChecked": 1,
-        "piecesMatchLocalContent": true
+        "piecesMatchLocalContent": true,
+        "piecesMatchLfNormalized": null
       }
     },
     {
       "name": "sintel",
       "fileName": "sintel.torrent",
-      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/sintel.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/bab825076af799eeb37a729de06f2e58bd02557a/fixtures/sintel.torrent",
+      "torrentSha256": "c61c2b9f264def4b706fa66cb07f6d70f2c0985b1ecb5879406cbe96e1909acf",
       "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
       "contentLicense": "CC-BY 3.0（Sintel，Blender Foundation）",
       "sizeBytes": 5490455272,
@@ -298,7 +325,8 @@
         "pieceLength": 4194304,
         "fileCount": 1,
         "pieceChecked": 0,
-        "piecesMatchLocalContent": null
+        "piecesMatchLocalContent": null,
+        "piecesMatchLfNormalized": null
       }
     }
   ]
