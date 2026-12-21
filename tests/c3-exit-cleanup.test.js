@@ -4,7 +4,8 @@
  * 八期 C3：退出清理（main.js before-quit → ipc-video.shutdownStreamRuntime）契约测。
  * ----------------------------------------------------------------------------
  * 覆盖（计划 §0.8 / C0 §9「退出即删」）：
- *   - 已装配运行时：先停内核，再对索引条目 ∪ 磁盘任务目录逐个 remove(deleteFiles=true)；
+ *   - 已装配运行时：停内核后经引擎删除通道与 store.remove(deleteFiles=true) 双通道清理；
+ *     （G3 起引擎 client.remove 提前到停内核之前，见 tests/g3-leftover-cleanup.test.js）
  *   - 未装配运行时：静默跳过（内核此时必未启动）；
  *   - 容错：内核 stop 抛错、store 缺失、单个 remove 失败都不阻断其余清理；
  *   - 静态：main.js before-quit 确实调用 shutdownStreamRuntime。

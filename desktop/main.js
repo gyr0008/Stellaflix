@@ -12,7 +12,11 @@ const secondInstanceNotice = require('./second-instance-notice');
 const videoConfig = require('./video-config');
 const mpvController = require('./mpv-controller');
 const downloadManager = require('./download-manager');
-const { initIpc: initVideoIpc, shutdownStreamRuntime: shutdownVideoStreamRuntime } = require('./ipc-video');
+const {
+  initIpc: initVideoIpc,
+  shutdownStreamRuntime: shutdownVideoStreamRuntime,
+  shutdownForUpdaterInstall: shutdownVideoForUpdaterInstall,
+} = require('./ipc-video');
 const {
   WallpaperEngineLibrary,
   registerWallpaperEngineScheme,
@@ -5338,6 +5342,8 @@ let updaterFeedIndex = 0;
 let updaterState = 'idle';
 let updaterBusy = false;
 let updaterInstallPending = false;
+// G3：更新安装早退清理只受理一次，避免 preventDefault 后二次 before-quit 形成循环。
+let updaterInstallCleanupStarted = false;
 let updaterDownloadAttempted = false;
 let updaterLastProgressAt = 0;
 let updaterLastPercent = 0;
@@ -7330,15 +7336,40 @@ if (!_lock) {
     if (process.platform !== 'darwin') app.quit();
   });
 
+  /**
+   * G3：更新待装（quitAndInstall）早退路径的有界清理。
+   * ------------------------------------------------------------------
+   * electron-updater 的 NSIS 安装包在 quitAndInstall 内已 spawn（异步入队），
+   * 此处只需有界收尾，不走 15s 全量桌面 dispose，避免拖住安装器；
+   * 但必须接入同一 stream-kernel 退出清理——否则「更新待装」早退会绕过
+   * remove(deleteFiles=true)，UseDisk=true 的落盘分片随进程退出残留。
+   * 单次受理（updaterInstallCleanupStarted）：preventDefault 后二次 before-quit 直接放行，防循环。
+   */
+  function handleUpdaterInstallQuit(event) {
+    if (updaterInstallCleanupStarted) return;
+    updaterInstallCleanupStarted = true;
+    event.preventDefault();
+    const cleanup = (async () => {
+      // 与全量退出同序：先收 mpv（Windows 文件占用口径），再停内核删流式残留。
+      try { await shutdownVideoForUpdaterInstall(); } catch (e) {
+        console.warn('[Shutdown][Updater] stream-kernel cleanup failed:', e && e.message || e);
+      }
+      try { await downloadManager.shutdown(); } catch (e) {
+        console.warn('[Shutdown][Updater] qbt shutdown failed:', e && e.message || e);
+      }
+    })();
+    // 有界预算：内核 stop 自带超时，这里再兜一层，绝不无限期拖住安装。
+    const budget = new Promise((resolve) => { setTimeout(resolve, 10000); });
+    Promise.race([cleanup, budget])
+      .catch(() => {})
+      .finally(() => { try { app.quit(); } catch (_) {} });
+  }
+
   app.on('before-quit', (event) => {
     appQuitting = true;
-    // electron-updater quitAndInstall must not be blocked by the long desktop
-    // dispose path or the NSIS installer never launches.
-    if (updaterInstallPending) {
-      try { mpvController.shutdown(); } catch (_) {}
-      try { downloadManager.shutdown(); } catch (_) {}
-      return;
-    }
+    // electron-updater quitAndInstall：安装包已 spawn，这里只做有界收尾（不走 15s 全量 dispose）。
+    // G3：接入同一 stream-kernel 退出清理，避免「更新待装」早退绕过 remove(deleteFiles=true)。
+    if (updaterInstallPending) { handleUpdaterInstallQuit(event); return; }
     if (appQuitCleanupComplete) return;
     event.preventDefault();
     if (appQuitCleanupPromise) return;

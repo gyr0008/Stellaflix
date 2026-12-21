@@ -24,6 +24,7 @@
  */
 
 const path = require('path');
+const fs = require('fs');
 const { ipcMain } = require('electron');
 const mpvCtrl = require('./mpv-controller');
 const download = require('./download-manager');
@@ -522,30 +523,133 @@ function getStreamRuntime(cfg) {
   return _streamRt;
 }
 
+/** G3：内核 dataDir（与 createRuntimeKernel 同口径），用于解析引擎 TorrentsSavePath。 */
+function streamKernelDataDir(cfg) {
+  const c = cfg || {};
+  const ml = c.mediaLibrary || {};
+  const sk = c.streamKernel || {};
+  if (sk.dataDir) return sk.dataDir;
+  // vm 裁剪依赖测试沙盒无 process/path，回退空串（仅影响默认路径拼接，不影响清理判定）
+  if (typeof path.join !== 'function') return '';
+  const cwd = (typeof process !== 'undefined' && typeof process.cwd === 'function') ? process.cwd() : '';
+  return path.join(ml.rootDir || path.join(cwd, 'StellaMedia'), 'stream-kernel');
+}
+
+/** G3：path 能力守卫（vm 沙盒注入空模块时降级为字符串拼接，绝不抛错）。 */
+function streamPathJoin() {
+  if (typeof path.join === 'function') return path.join.apply(path, arguments);
+  const parts = Array.prototype.filter.call(arguments, (x) => x !== undefined && x !== null && x !== '');
+  return parts.join('/');
+}
+function streamPathResolve(base, p) {
+  if (p === undefined || p === null) {
+    if (typeof path.resolve === 'function') return path.resolve(base);
+    return String(base);
+  }
+  if (typeof path.resolve === 'function') return path.resolve(base, p);
+  if (/^([a-zA-Z]:[\\/]|\/)/.test(String(p))) return String(p);
+  return streamPathJoin(base, p);
+}
+function streamPathIsAbsolute(p) {
+  if (typeof path.isAbsolute === 'function') return path.isAbsolute(p);
+  return /^([a-zA-Z]:[\\/]|\/)/.test(String(p));
+}
+
 /**
- * C3 退出清理（main.js before-quit 调用）：停 TorrServer sidecar + 残留任务 remove(deleteFiles=true)。
+ * G3：直接删 <dir>/<btih>（40hex 子目录，带 containment 守卫）。
+ * 仅作退出清理的目录兜底；失败返回 false，绝不抛错拖垮退出。
+ * 说明：vm 裁剪依赖测试里 require('fs') 可能是空对象，故做能力守卫。
+ */
+function removeHexTaskDir(dir, btih) {
+  const n = streamBtih.normalizeBtih(btih);
+  if (!n || !dir) return false;
+  const fsx = (typeof fs === 'object' && fs) || null;
+  if (!fsx || typeof fsx.rmSync !== 'function') return false;
+  const root = streamPathResolve(String(dir));
+  const target = streamPathResolve(root, n);
+  const sep = root.indexOf('\\') >= 0 ? '\\' : '/';
+  if (target.indexOf(root + sep) !== 0) return false; // 只允许删根下同名子目录，杜绝路径穿越
+  try { fsx.rmSync(target, { recursive: true, force: true }); return true; }
+  catch (_) { return false; }
+}
+
+/** G3：读引擎当前 TorrentsSavePath（相对路径按内核 dataDir 解析）；失败返回 null。 */
+async function readKernelTorrentsSavePath(rt, client) {
+  if (!client || typeof client.settingsGet !== 'function') return null;
+  try {
+    const r = await client.settingsGet();
+    const p = r && r.ok && r.data && typeof r.data.TorrentsSavePath === 'string'
+      ? r.data.TorrentsSavePath.trim() : '';
+    if (!p) return null;
+    return streamPathIsAbsolute(p) ? p : streamPathResolve(streamKernelDataDir(rt.cfg), p);
+  } catch (_) { return null; }
+}
+
+/**
+ * C3/G3 退出清理（main.js before-quit 调用）：停 TorrServer sidecar + 残留任务 remove(deleteFiles=true)。
  * ----------------------------------------------------------------------------
- * 口径（主人 2026-12-20 拍板「退出即删」）：
+ * 口径（主人 2026-12-20 拍板「退出即删」；G3 修复 UseDisk=true 落盘残留，见 G1 findings §3-④）：
  *   - 仅处理本会话已装配的运行时；未装配（无播放/无流设置读取）静默跳过——内核此时必未启动；
- *   - 先停内核再清索引/文件，避免边删边被内核占用目录；
- *   - 待删 btih = 索引条目 ∪ 磁盘任务目录（覆盖 forget(deleteFiles=false) 的残留账本与孤儿）；
- *     逐个 store.remove(btih,{deleteFiles:true})，单个失败不阻断其余；
+ *   - **停内核之前**先经引擎删除通道 client.remove(btih,{deleteFiles:true})（复用 stream.delete
+ *     语义）：UseDisk=true 时引擎把分片落在 <TorrentsSavePath>/<btih>，与 store 目录
+ *     （<cacheDir>/stream/<btih>）不是同一处，仅靠 store.remove 删不到该处（G1 quit-cleanup 实测残留）；
+ *   - 待删 btih = 索引条目 ∪ store 磁盘目录 ∪ 引擎 list 可见任务（覆盖 forget 残留账本与孤儿）；
+ *   - 引擎 remove 失败的条目**保留 store 记账**（下次 close/start 可重试），不谎报已清；
+ *   - 停内核后仍清 store 索引与本地目录；引擎落盘目录再按 TorrentsSavePath 兜底清扫
+ *     （内核不可用时直接删目录；内核在运行且 remove 成功时引擎已删，此处幂等无害）；
  *   - qBt「完整下载」任务在另一条链路（download.*），不受影响；
  *   - 不做「启动对账回收」：不为了清理去拉起内核。
- * @returns {Promise<{ok:boolean, skipped?:boolean, stopped?:boolean, stopFailed?:boolean, error?:string, removed:string[]}>}
+ * @returns {Promise<{ok:boolean, skipped?:boolean, stopped?:boolean, stopFailed?:boolean, error?:string, removed:string[], retained:string[]}>}
  */
 async function shutdownStreamRuntime() {
   const rt = _streamRt;
-  if (!rt || !rt.store) return { ok: true, skipped: true, removed: [] };
+  if (!rt || !rt.store) return { ok: true, skipped: true, removed: [], retained: [] };
+  // 候选 btih：store 索引 ∪ store 磁盘目录（后者含未进索引的孤儿）
   let known = [];
   try { known = (rt.store.list() || []).map((e) => e && e.btih); } catch (_) { known = []; }
   let disk = [];
   try { disk = typeof rt.store.diskBtihs === 'function' ? (rt.store.diskBtihs() || []) : []; } catch (_) { disk = []; }
-  const seen = new Set(known);
-  for (const b of disk) {
-    if (b && !seen.has(b)) { known.push(b); seen.add(b); }
+  const seen = new Set();
+  const candidates = [];
+  const push = (b) => {
+    const n = streamBtih.normalizeBtih(b);
+    if (n && !seen.has(n)) { seen.add(n); candidates.push(n); }
+  };
+  known.forEach(push);
+  disk.forEach(push);
+
+  // 停内核前：探测引擎状态（不主动拉起），并枚举引擎 list 中的任务补充候选
+  let kernelRunning = false;
+  let client = null;
+  let canUseEngine = false;
+  let engineSavePath = null;
+  try {
+    if (rt.kernel && rt.kernel.state && rt.kernel.state.running) {
+      kernelRunning = true;
+      client = rt.kernel.client || null;
+      if (client && typeof client.list === 'function') {
+        const lr = await client.list();
+        if (lr && lr.ok && Array.isArray(lr.data)) {
+          for (const t of lr.data) push(t && (t.infoHash || t.hash));
+        }
+      }
+      engineSavePath = await readKernelTorrentsSavePath(rt, client);
+      canUseEngine = !!client && typeof client.remove === 'function';
+    }
+  } catch (_) { /* 引擎诊断失败不阻断清理 */ }
+
+  // ① 停内核前经引擎删除通道逐个 remove(deleteFiles=true)；失败保留记账
+  const retained = [];
+  if (canUseEngine) {
+    for (const btih of candidates) {
+      try {
+        const rr = await client.remove(btih, { deleteFiles: true });
+        if (!rr || !rr.ok) retained.push(btih);
+      } catch (_) { retained.push(btih); }
+    }
   }
-  // 先停内核（未启动/已停止时 stop 幂等返回）；停失败必须如实上报，不得静默声称成功。
+
+  // ② 停内核（未启动/已停止时 stop 幂等返回）；停失败必须如实上报，不得静默声称成功。
   let stopFailed = false;
   let stopError = '';
   try {
@@ -555,12 +659,50 @@ async function shutdownStreamRuntime() {
     stopError = (e && e.message) || String(e);
     _log('stream-kernel shutdown:', stopError);
   }
+
+  // ③ 停内核后清 store 索引与本地目录；引擎 remove 失败的条目保留（不谎报已清）
   const removed = [];
-  for (const btih of known) {
-    if (!btih) continue;
+  for (const btih of candidates) {
+    if (retained.indexOf(btih) !== -1) continue;
     try { rt.store.remove(btih, { deleteFiles: true }); removed.push(btih); } catch (_) { /* 单个失败容错 */ }
   }
-  return { ok: !stopFailed, stopped: !stopFailed, stopFailed, error: stopError || undefined, removed };
+
+  // ④ 引擎落盘目录兜底：store 流目录 + 引擎 TorrentsSavePath（读不到时回退引擎默认 downloads）。
+  //    内核不可用/未运行 → 全部候选都扫；内核在运行 → 只扫引擎已确认删除的，避免边写边删。
+  const sweep = canUseEngine
+    ? candidates.filter((b) => retained.indexOf(b) === -1)
+    : candidates.slice();
+  const dirs = [];
+  try { if (typeof rt.store.streamRoot === 'function') dirs.push(rt.store.streamRoot()); } catch (_) {}
+  const fallbackDir = streamKernelDataDir(rt.cfg);
+  dirs.push(engineSavePath || (fallbackDir ? streamPathJoin(fallbackDir, 'downloads') : ''));
+  for (const btih of sweep) {
+    for (const dir of dirs) removeHexTaskDir(dir, btih);
+  }
+
+  return {
+    ok: !stopFailed,
+    stopped: !stopFailed,
+    stopFailed,
+    error: stopError || undefined,
+    removed,
+    retained,
+  };
+}
+
+/**
+ * G3：更新安装（quitAndInstall）早退路径的有界清理入口。
+ * 与 before-quit 全量清理共用 shutdownStreamRuntime；额外先收 mpv
+ * （Windows 文件占用口径），不跑桌面态 dispose，避免拖住 NSIS 安装。
+ * @returns {Promise<{ok:boolean, skipped?:boolean, stopped?:boolean, stopFailed?:boolean, error?:string, removed:string[], retained:string[]}>}
+ */
+async function shutdownForUpdaterInstall() {
+  try {
+    if (mpvCtrl && typeof mpvCtrl.shutdown === 'function') await mpvCtrl.shutdown();
+  } catch (e) {
+    _log('updater-exit mpv shutdown:', (e && e.message) || String(e));
+  }
+  return shutdownStreamRuntime();
 }
 
 /**
@@ -1332,6 +1474,8 @@ module.exports = {
   initIpc,
   // C3：退出清理（停 stream-kernel + 残留任务 remove(deleteFiles=true)）
   shutdownStreamRuntime,
+  // G3：更新安装早退路径的有界清理入口（共用 shutdownStreamRuntime）
+  shutdownForUpdaterInstall,
   MPV_COMMAND_ALLOWLIST,
   MPV_PROPERTY_ALLOWLIST,
   // B2/B3 stream-kernel 桥接（通道/错误码/超时供 preload 与单测对齐）
