@@ -183,7 +183,9 @@ function mainLoopDeepBackgroundSleeping() {
 }
 function mainLoopBackgroundDelayMs() {
   if (!mainLoopDeepBackgroundSleeping()) return 0;
-  if (fx && (fx.desktopLyrics || fx.wallpaperMode)) return 250;
+  // 桌面浮窗 / 任务栏歌词 / 壁纸任一开启都要保持深睡节拍；任务栏与桌面浮窗共用
+  // syncDesktopOverlayState 推送通道（见 10-shell/04-desktop-overlay-fullscreen.js）。
+  if (fx && (fx.desktopLyrics || fx.taskbarLyrics || fx.wallpaperMode)) return 250;
   if (typeof isBackgroundReleaseMode === 'function' && isBackgroundReleaseMode()) return 1500;
   return 1000;
 }
@@ -250,7 +252,9 @@ function wakeMainLoopFromBackground() {
 }
 function tickDeepBackgroundFrame(now, dt) {
   sampleRenderPerf(now, dt);
-  if (fx && (fx.desktopLyrics || fx.wallpaperMode) && typeof syncDesktopOverlayState === 'function') {
+  // 任务栏歌词与桌面浮窗同吃这条深睡同步；syncDesktopOverlayState 内部按
+  // desktopLyrics || taskbarLyrics 决定是否真正推送。
+  if (fx && (fx.desktopLyrics || fx.taskbarLyrics || fx.wallpaperMode) && typeof syncDesktopOverlayState === 'function') {
     syncDesktopOverlayState();
   }
 }
@@ -326,7 +330,8 @@ function targetMainHomeAudioFps(now) {
 }
 function targetMainDesktopOverlayFps(now) {
   if (isDeepBackgroundMode()) return 1;
-  if (fx && (fx.desktopLyrics || fx.wallpaperMode)) {
+  // 任务栏歌词没有独立帧率设置，沿用既有桌面歌词帧率表达式（未配置时回落 60）。
+  if (fx && (fx.desktopLyrics || fx.taskbarLyrics || fx.wallpaperMode)) {
     if (fx.desktopLyricsFps === 0 || mainLoopInteractionActive(now)) return 0;
     return Math.max(24, Math.min(120, Number(fx.desktopLyricsFps) || 60));
   }

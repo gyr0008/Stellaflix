@@ -630,3 +630,113 @@ test('P3-3 启动恢复：默认关闭 / 非 Windows 都不推标志', () => {
   assert.equal(mac.calls.length, 0, '非 Windows 不支持，不得推标志');
   assert.equal(mac.el.style.pointerEvents, 'none', '非 Windows 必须灰显禁用');
 });
+
+// ===== B6-a：主循环三处后台保活门控纳入 taskbarLyrics =====
+// 11-main-loop.js 依赖大量渲染全局，这里只在 vm 中加载源码并取出三个判定函数，
+// 用最小桩替代 frame gate / rAF / document / window，不触碰真实渲染。
+
+/**
+ * 在隔离上下文中加载主循环并暴露三处门控函数。
+ * @returns {object} 已上下文化的沙盒对象。
+ */
+function loadMainLoopGates() {
+  const listeners = {};
+  const sandbox = {
+    Array, ArrayBuffer, Error, JSON, Math, Number, Object, Promise, String, Uint8Array,
+    TextDecoder,
+    performance: { now: () => 0 },
+    requestAnimationFrame: () => 0,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    console: { log: () => {}, warn: () => {} },
+    document: {
+      addEventListener: (type, cb) => { listeners[type] = cb; },
+      body: { classList: { contains: () => false } },
+      hidden: true,
+    },
+    window: { addEventListener: () => {}, devicePixelRatio: 1 },
+    createFrameGate: () => ({}),
+    maybeTrimRuntimeCaches: () => {},
+  };
+  vm.createContext(sandbox);
+  const source = fs.readFileSync(
+    path.join(__dirname, '..', 'public', 'js', 'modules', '11-main-loop.js'),
+    'utf8',
+  );
+  vm.runInContext(
+    source
+    + '\n;this.__gates = { delay: mainLoopBackgroundDelayMs, tick: tickDeepBackgroundFrame, fps: targetMainDesktopOverlayFps };',
+    sandbox,
+    { filename: '11-main-loop.js' },
+  );
+  return sandbox;
+}
+
+/**
+ * 构造带深睡开关与计数同步桩的门控环境。
+ * @param {object} fx 效果开关快照。
+ * @returns {object} 沙盒、同步计数与设置深睡态的助手。
+ */
+function mainLoopGateHarness(fx) {
+  const sandbox = loadMainLoopGates();
+  let synced = 0;
+  sandbox.fx = fx;
+  sandbox.syncDesktopOverlayState = () => { synced += 1; };
+  sandbox.isLiveBackgroundKeepMode = () => false;
+  function setDeepSleep(deep) {
+    sandbox.isDeepBackgroundMode = () => !!deep;
+  }
+  setDeepSleep(false);
+  return {
+    sandbox,
+    gates: sandbox.__gates,
+    getSynced: () => synced,
+    setDeepSleep,
+  };
+}
+
+test('B6-a 节拍：仅开任务栏歌词获得与桌面浮窗一致的 250ms 深睡延迟', () => {
+  const h = mainLoopGateHarness({ desktopLyrics: false, taskbarLyrics: true, wallpaperMode: false });
+  h.setDeepSleep(true);
+  assert.equal(h.gates.delay(), 250);
+  h.setDeepSleep(false);
+  assert.equal(h.gates.delay(), 0);
+});
+
+test('B6-a 同步：仅开任务栏歌词时深睡帧仍调用 syncDesktopOverlayState', () => {
+  const h = mainLoopGateHarness({ desktopLyrics: false, taskbarLyrics: true, wallpaperMode: false });
+  h.gates.tick(0, 0.25);
+  assert.equal(h.getSynced(), 1, '任务栏歌词复用同一条推送通道，必须同步');
+});
+
+test('B6-a 帧率：仅开任务栏歌词沿用既有表达式（未配置 60，配置则跟随）', () => {
+  const fallback = mainLoopGateHarness({ desktopLyrics: false, taskbarLyrics: true, wallpaperMode: false });
+  assert.equal(fallback.gates.fps(0), 60, '无独立任务栏帧率设置，沿用既有默认值');
+
+  const configured = mainLoopGateHarness({ desktopLyrics: false, taskbarLyrics: true, wallpaperMode: false, desktopLyricsFps: 30 });
+  assert.equal(configured.gates.fps(0), 30, '任务栏没有独立 fps，跟随既有表达式取值');
+});
+
+test('B6-a 全关：任务栏与桌面浮窗都关时不占用保活供给', () => {
+  const h = mainLoopGateHarness({ desktopLyrics: false, taskbarLyrics: false, wallpaperMode: false });
+  h.setDeepSleep(true);
+  assert.equal(h.gates.delay(), 1000, '全关走普通深睡延迟');
+  h.gates.tick(0, 0.25);
+  assert.equal(h.getSynced(), 0, '全关不得触发歌词推送同步');
+  h.setDeepSleep(false);
+  assert.equal(h.gates.fps(0), 6, '全关回落到普通叠加层帧率');
+});
+
+test('B6-a 回归：桌面浮窗单独开启语义不变（含 desktopLyricsFps=0 的 vsync）', () => {
+  const h = mainLoopGateHarness({ desktopLyrics: true, taskbarLyrics: false, wallpaperMode: false, desktopLyricsFps: 45 });
+  h.setDeepSleep(true);
+  assert.equal(h.gates.delay(), 250);
+  h.gates.tick(0, 0.25);
+  assert.equal(h.getSynced(), 1);
+  h.setDeepSleep(false);
+  assert.equal(h.gates.fps(0), 45);
+
+  const vsync = mainLoopGateHarness({ desktopLyrics: true, taskbarLyrics: false, wallpaperMode: false, desktopLyricsFps: 0 });
+  vsync.setDeepSleep(false);
+  assert.equal(vsync.gates.fps(0), 0, 'desktopLyricsFps=0 仍为不限帧');
+});

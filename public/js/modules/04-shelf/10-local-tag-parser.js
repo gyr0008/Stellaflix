@@ -458,7 +458,8 @@ async function readLocalLyricText(file) {
 // 目标：SRT / ASS / SSA / WebVTT / TTML / 增强型 LRC（含逐字与 [offset:]）统一成
 //   与在线层一致的行模型（start/t/text，逐字字段可选），并可序列化回标准 LRC 文本，
 //   让仍只认 [mm:ss.xx] 的下游（06-lyrics 等）无需改造即可显示时间轴。
-// 边界：只做旁路新增，不重构既有解析器；M4A/AAC 内嵌提取不在本批范围。
+// 边界：只做旁路新增，不重构既有解析器；B6 起内嵌歌词已支持 M4A/MP4（©lyr 与 freeform LYRICS），
+//   但 .aac 裸流无容器，仍不在支持范围。
 // 说明：行对象同时给 start 与 t（同值），既满足旁挂行模型的 start/text 口径，
 //   也与在线层 parseLyricText/parseYrcText 的 t/text 形状兼容，便于后续批次复用。
 // ============================================================================
@@ -2154,6 +2155,116 @@ async function extractM4aEmbeddedCoverSource(file, opts) {
   await parseM4aIlst(file, session.ilst, result);
   return result.cover || null;
 }
+/**
+ * 读取 M4A freeform `----` 项的 mean 子 atom（如 com.apple.iTunes）。
+ * @param {File|object} file 本地 M4A 文件记录。
+ * @param {object} item freeform ilst 项 atom。
+ * @returns {Promise<string>} mean 文本；不存在或越界时返回空字符串。
+ */
+async function readM4aFreeformMean(file, item) {
+  var pos = item.offset + item.headerSize;
+  while (pos + 8 <= item.end) {
+    var child = await readM4aAtomHeader(file, pos, item.end);
+    if (!child) return '';
+    if (child.type === 'mean') {
+      // 与 name atom 一样，mean 的 payload 前 4 字节是 version/flags，之后是命名空间文本。
+      var meanStart = child.offset + child.headerSize + 4;
+      var meanLength = child.end - meanStart;
+      if (meanLength <= 0 || meanLength > 64) return '';
+      var meanBytes = await readLocalFileBytes(file, meanStart, child.end);
+      return meanBytes.length === meanLength ? asciiFromBytes(meanBytes, 0, meanBytes.length) : '';
+    }
+    pos = child.end;
+  }
+  return '';
+}
+/**
+ * 判断 M4A freeform `----` 项是否是 iTunes LYRICS（mean=com.apple.iTunes、name=LYRICS）。
+ * @param {File|object} file 本地 M4A 文件记录。
+ * @param {object} item freeform ilst 项 atom。
+ * @returns {Promise<boolean>} 是否命中 freeform 歌词项。
+ */
+async function m4aFreeformIsLyricsItem(file, item) {
+  if ((await readM4aFreeformMean(file, item)) !== 'com.apple.iTunes') return false;
+  return String(await readM4aFreeformName(file, item)).trim().toUpperCase() === 'LYRICS';
+}
+/**
+ * 解码 M4A data atom 的歌词字节：优先按 BOM 判定 UTF-16 字节序，否则按 data atom 类型指示器。
+ * 与展示标签不同，歌词必须保留换行，只复用 BOM/CRLF 归一，不走元数据值压缩空白那套。
+ * @param {Uint8Array} bytes 歌词 payload。
+ * @param {number} dataType iTunes data 类型（2 = UTF-16BE）。
+ * @returns {string} 归一化歌词文本。
+ */
+function decodeM4aLyricText(bytes, dataType) {
+  // 0xFF/0xFE 不会是合法 UTF-8 首字节，所以这里的 BOM 嗅探不会误伤正常 UTF-8 文本。
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return normalizeEmbeddedLyricText(decodeBytesWithEncoding(bytes.subarray(2), 'utf-16le'));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return normalizeEmbeddedLyricText(decodeBytesWithEncoding(bytes.subarray(2), 'utf-16be'));
+  }
+  var value = dataType === 2 ? decodeBytesWithEncoding(bytes, 'utf-16be') : utf8FromBytes(bytes, 0, bytes.length);
+  return normalizeEmbeddedLyricText(value);
+}
+/**
+ * 读取 M4A ilst 项里 data atom 的歌词文本。
+ * @param {File|object} file 本地 M4A 文件记录。
+ * @param {object} item ilst 项 atom。
+ * @returns {Promise<string>} 歌词文本；无 data atom 或越界时返回空字符串。
+ */
+async function readM4aItemLyricText(file, item) {
+  var data = await readM4aItemDataAtom(file, item);
+  if (!data) return '';
+  var length = data.dataEnd - data.dataStart;
+  if (length <= 0 || length > M4A_MAX_TEXT_BYTES) return '';
+  var bytes = await readLocalFileBytes(file, data.dataStart, data.dataEnd);
+  if (bytes.length !== length) return '';
+  return decodeM4aLyricText(bytes, data.dataType || 1);
+}
+/**
+ * 在已定位的 ilst 中找歌词：标准 ©lyr 优先，其次兼容 iTunes freeform ----:com.apple.iTunes:LYRICS。
+ * 遍历只读 atom 头与命中项的 data payload，坏 box 由 readM4aAtomHeader 的边界校验兜住。
+ * @param {File|object} file 本地 M4A 文件记录。
+ * @param {object} ilst ilst atom 描述。
+ * @returns {Promise<string>} 歌词文本；未找到时返回空字符串。
+ */
+async function extractM4aIlstLyricsText(file, ilst) {
+  var fallback = '';
+  var pos = ilst.offset + ilst.headerSize;
+  var count = 0;
+  while (pos + 8 <= ilst.end && count++ < M4A_MAX_ATOM_HEADERS) {
+    var item = await readM4aAtomHeader(file, pos, ilst.end);
+    if (!item) break;
+    if (item.type === '\u00a9lyr') {
+      var standard = await readM4aItemLyricText(file, item);
+      if (standard) return standard;
+    } else if (item.type === '----' && !fallback) {
+      if (await m4aFreeformIsLyricsItem(file, item)) {
+        var freeform = await readM4aItemLyricText(file, item);
+        if (freeform) fallback = freeform;
+      }
+    }
+    pos = item.end;
+  }
+  return fallback;
+}
+/**
+ * 解析 M4A/MP4 内嵌歌词：moov/udta/meta/ilst 下的 ©lyr 或 freeform LYRICS。
+ * .aac 是裸 ADTS 流、没有容器，解析不了，调用方应按扩展名排除。
+ * @param {File|object} file 本地 M4A/MP4 文件记录。
+ * @param {{light?:boolean}=} opts 是否限制后台轻量扫描范围。
+ * @returns {Promise<string>} 歌词文本；没有内嵌歌词或文件损坏时返回空字符串。
+ */
+async function extractM4aEmbeddedLyricsText(file, opts) {
+  // 自行兜底：坏 box / 短读 / IPC 拒绝都不得把异常抛给调用方（外层 extractEmbeddedLyricsText 另有一层 catch）。
+  try {
+    var session = await readM4aMetadataSession(file, opts);
+    if (!session.ilst) return '';
+    return await extractM4aIlstLyricsText(file, session.ilst);
+  } catch (e) {
+    return '';
+  }
+}
 var EMPTY_LOCAL_BYTES = new Uint8Array(0);
 var ID3_MAX_TAG_BYTES = 48 * 1024 * 1024;
 var ID3_MAX_PICTURE_BYTES = 64 * 1024 * 1024;
@@ -3812,6 +3923,8 @@ async function extractEmbeddedLyricsText(file, opts) {
   var name = String(file.name || '').toLowerCase();
   try {
     if (/\.mp3$/.test(name)) return await extractMp3EmbeddedLyricsText(file);
+    // .m4a/.mp4 走 MP4 box 容器；.aac 是裸 ADTS 流没有容器，不支持（调用方按扩展名排除）。
+    if (/\.(m4a|mp4)$/.test(name)) return await extractM4aEmbeddedLyricsText(file, opts);
     if (/\.flac$/.test(name)) return await extractFlacEmbeddedLyricsText(file, opts);
     if (/\.(ogg|oga|opus)$/.test(name)) return await extractOggEmbeddedLyricsText(file, opts);
     if (/\.wav$/.test(name)) return await extractWavEmbeddedLyricsText(file, opts);
