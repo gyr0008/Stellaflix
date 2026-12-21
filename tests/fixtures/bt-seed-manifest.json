@@ -1,0 +1,305 @@
+{
+  "schemaVersion": 1,
+  "purpose": "九期 G0 BT 种子实测样本清单（仅元数据与哈希；内容本体留在 _scratch/bt-fixtures，不入库）",
+  "sourceRepo": "https://github.com/webtorrent/webtorrent-fixtures",
+  "sourceLicense": "MIT",
+  "generatedAt": "2026-12-21",
+  "seeds": [
+    {
+      "name": "alice",
+      "fileName": "alice.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/alice.torrent",
+      "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
+      "contentLicense": "PD（Alice's Adventures in Wonderland，公共领域）",
+      "sizeBytes": 163783,
+      "infoHash": "722fe65b2aa26d14f35b4ad627d20236e481d924",
+      "magnet": "magnet:?xt=urn:btih:722fe65b2aa26d14f35b4ad627d20236e481d924&dn=alice",
+      "files": [
+        {
+          "path": "alice.txt",
+          "sizeBytes": 163783
+        }
+      ],
+      "contentLocal": true,
+      "contentFiles": [
+        "alice.txt"
+      ],
+      "usableNote": "本地内容与种子分片不匹配（同名不同版本），不可直接起种",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 16384,
+        "fileCount": 1,
+        "pieceChecked": 1,
+        "piecesMatchLocalContent": false
+      }
+    },
+    {
+      "name": "bunny",
+      "fileName": "bunny.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/bunny.torrent",
+      "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
+      "contentLicense": "CC-BY 3.0（Big Buck Bunny，Blender Foundation）",
+      "sizeBytes": 434839491,
+      "infoHash": "af8f10f30bf9aefecf3686922bfa0d5bd290a395",
+      "magnet": "magnet:?xt=urn:btih:af8f10f30bf9aefecf3686922bfa0d5bd290a395&dn=bunny",
+      "files": [
+        {
+          "path": "bbb_sunflower_1080p_30fps_stereo_abl.mp4",
+          "sizeBytes": 434839491
+        }
+      ],
+      "contentLocal": false,
+      "contentFiles": [
+        "bbb_sunflower_1080p_30fps_stereo_abl.mp4"
+      ],
+      "usableNote": "内容未随仓库分发（大文件仅登记 .torrent 与哈希）",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 524288,
+        "fileCount": 1,
+        "pieceChecked": 0,
+        "piecesMatchLocalContent": null
+      }
+    },
+    {
+      "name": "corrupt",
+      "fileName": "corrupt.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/corrupt.torrent",
+      "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
+      "contentLicense": "PD（损坏样本，用于错误路径）",
+      "sizeBytes": 362017,
+      "infoHash": "a8c5ba22839b4a22c99cc8197dcfcbf558ef1e09",
+      "magnet": "magnet:?xt=urn:btih:a8c5ba22839b4a22c99cc8197dcfcbf558ef1e09&dn=corrupt",
+      "files": [
+        {
+          "path": "corrupt",
+          "sizeBytes": 362017
+        }
+      ],
+      "contentLocal": false,
+      "contentFiles": [
+        "corrupt"
+      ],
+      "usableNote": "内容未随仓库分发（大文件仅登记 .torrent 与哈希）",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 16384,
+        "fileCount": 1,
+        "pieceChecked": 0,
+        "piecesMatchLocalContent": null
+      }
+    },
+    {
+      "name": "folder",
+      "fileName": "folder.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/folder.torrent",
+      "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
+      "contentLicense": "PD（测试生成文本）",
+      "sizeBytes": 15,
+      "infoHash": "b88da2caac6648e6c7d7687e3f89085f7e230e6b",
+      "magnet": "magnet:?xt=urn:btih:b88da2caac6648e6c7d7687e3f89085f7e230e6b&dn=folder",
+      "files": [
+        {
+          "path": "folder/file.txt",
+          "sizeBytes": 15
+        }
+      ],
+      "contentLocal": true,
+      "contentFiles": [
+        "folder/file.txt"
+      ],
+      "usableNote": "本地内容与种子分片不匹配（同名不同版本），不可直接起种",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 16384,
+        "fileCount": 1,
+        "pieceChecked": 1,
+        "piecesMatchLocalContent": false
+      }
+    },
+    {
+      "name": "leaves-metadata",
+      "fileName": "leaves-metadata.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/leaves-metadata.torrent",
+      "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
+      "contentLicense": "PD（Leaves of Grass 元数据变体）",
+      "sizeBytes": 362017,
+      "infoHash": "d2474e86c95b19b8bcfdb92bc12c9d44667cfa36",
+      "magnet": "magnet:?xt=urn:btih:d2474e86c95b19b8bcfdb92bc12c9d44667cfa36&dn=leaves-metadata",
+      "files": [
+        {
+          "path": "Leaves of Grass by Walt Whitman.epub",
+          "sizeBytes": 362017
+        }
+      ],
+      "contentLocal": true,
+      "contentFiles": [
+        "Leaves of Grass by Walt Whitman.epub"
+      ],
+      "usableNote": "本地内容与种子分片一致，可直接起种",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 16384,
+        "fileCount": 1,
+        "pieceChecked": 23,
+        "piecesMatchLocalContent": true
+      }
+    },
+    {
+      "name": "leaves",
+      "fileName": "leaves.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/leaves.torrent",
+      "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
+      "contentLicense": "PD（Leaves of Grass，公共领域）",
+      "sizeBytes": 362017,
+      "infoHash": "d2474e86c95b19b8bcfdb92bc12c9d44667cfa36",
+      "magnet": "magnet:?xt=urn:btih:d2474e86c95b19b8bcfdb92bc12c9d44667cfa36&dn=leaves",
+      "files": [
+        {
+          "path": "Leaves of Grass by Walt Whitman.epub",
+          "sizeBytes": 362017
+        }
+      ],
+      "contentLocal": true,
+      "contentFiles": [
+        "Leaves of Grass by Walt Whitman.epub"
+      ],
+      "usableNote": "本地内容与种子分片一致，可直接起种",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 16384,
+        "fileCount": 1,
+        "pieceChecked": 23,
+        "piecesMatchLocalContent": true
+      }
+    },
+    {
+      "name": "lots-of-numbers",
+      "fileName": "lots-of-numbers.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/lots-of-numbers.torrent",
+      "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
+      "contentLicense": "PD（测试生成文本）",
+      "sizeBytes": 12,
+      "infoHash": "114ead6243792ba56297edbb9a78dfba84d4fc00",
+      "magnet": "magnet:?xt=urn:btih:114ead6243792ba56297edbb9a78dfba84d4fc00&dn=lots-of-numbers",
+      "files": [
+        {
+          "path": "lots-of-numbers/big numbers/10.txt",
+          "sizeBytes": 2
+        },
+        {
+          "path": "lots-of-numbers/big numbers/11.txt",
+          "sizeBytes": 2
+        },
+        {
+          "path": "lots-of-numbers/big numbers/12.txt",
+          "sizeBytes": 2
+        },
+        {
+          "path": "lots-of-numbers/small numbers/1.txt",
+          "sizeBytes": 1
+        },
+        {
+          "path": "lots-of-numbers/small numbers/2.txt",
+          "sizeBytes": 2
+        },
+        {
+          "path": "lots-of-numbers/small numbers/3.txt",
+          "sizeBytes": 3
+        }
+      ],
+      "contentLocal": true,
+      "contentFiles": [
+        "lots-of-numbers/big numbers/10.txt",
+        "lots-of-numbers/big numbers/11.txt",
+        "lots-of-numbers/big numbers/12.txt",
+        "lots-of-numbers/small numbers/1.txt",
+        "lots-of-numbers/small numbers/2.txt",
+        "lots-of-numbers/small numbers/3.txt"
+      ],
+      "usableNote": "本地内容与种子分片一致，可直接起种",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 16384,
+        "fileCount": 6,
+        "pieceChecked": 1,
+        "piecesMatchLocalContent": true
+      }
+    },
+    {
+      "name": "numbers",
+      "fileName": "numbers.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/numbers.torrent",
+      "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
+      "contentLicense": "PD（测试生成文本）",
+      "sizeBytes": 6,
+      "infoHash": "89d97c2261a21b040cf11caa661a3ba7233bb7e6",
+      "magnet": "magnet:?xt=urn:btih:89d97c2261a21b040cf11caa661a3ba7233bb7e6&dn=numbers",
+      "files": [
+        {
+          "path": "numbers/1.txt",
+          "sizeBytes": 1
+        },
+        {
+          "path": "numbers/2.txt",
+          "sizeBytes": 2
+        },
+        {
+          "path": "numbers/3.txt",
+          "sizeBytes": 3
+        }
+      ],
+      "contentLocal": true,
+      "contentFiles": [
+        "numbers/1.txt",
+        "numbers/2.txt",
+        "numbers/3.txt"
+      ],
+      "usableNote": "本地内容与种子分片一致，可直接起种",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 16384,
+        "fileCount": 3,
+        "pieceChecked": 1,
+        "piecesMatchLocalContent": true
+      }
+    },
+    {
+      "name": "sintel",
+      "fileName": "sintel.torrent",
+      "sourceUrl": "https://raw.githubusercontent.com/webtorrent/webtorrent-fixtures/master/fixtures/sintel.torrent",
+      "license": "MIT（仓库 webtorrent/webtorrent-fixtures LICENSE）",
+      "contentLicense": "CC-BY 3.0（Sintel，Blender Foundation）",
+      "sizeBytes": 5490455272,
+      "infoHash": "c334138ef5bfc2d568ea7324e0e2a3a7ec229bdd",
+      "magnet": "magnet:?xt=urn:btih:c334138ef5bfc2d568ea7324e0e2a3a7ec229bdd&dn=sintel",
+      "files": [
+        {
+          "path": "Sintel.2010.4K.DMRip.x264.DD.DTS.SRT-MaLLIeHbKa.mkv",
+          "sizeBytes": 5490455272
+        }
+      ],
+      "contentLocal": false,
+      "contentFiles": [
+        "Sintel.2010.4K.DMRip.x264.DD.DTS.SRT-MaLLIeHbKa.mkv"
+      ],
+      "usableNote": "内容未随仓库分发（大文件仅登记 .torrent 与哈希）",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 4194304,
+        "fileCount": 1,
+        "pieceChecked": 0,
+        "piecesMatchLocalContent": null
+      }
+    }
+  ]
+}
