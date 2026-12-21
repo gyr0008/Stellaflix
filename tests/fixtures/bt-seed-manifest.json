@@ -328,6 +328,43 @@
         "piecesMatchLocalContent": null,
         "piecesMatchLfNormalized": null
       }
+    },
+    {
+      "name": "ubuntu-24.04.5-live-server",
+      "fileName": "ubuntu-24.04.5-live-server-amd64.iso.torrent",
+      "sourceUrl": "https://releases.ubuntu.com/24.04.5/ubuntu-24.04.5-live-server-amd64.iso.torrent",
+      "sourceKind": "official-distribution",
+      "sourceNote": "Canonical 官方 point-release .torrent；cdimage.ubuntu.com daily-live 目录亦探测（该目录无 .torrent 条目）",
+      "torrentSha256": "81d2234a304fbed595c78df9ec243ae7695263f591f3dabedcb808e5cd7615c8",
+      "license": "Canonical 官方分发（Ubuntu Server 官方 BitTorrent 下载）",
+      "contentLicense": "Canonical 官方分发（Ubuntu Server 24.04.5 live-server ISO）",
+      "sizeBytes": 4080486400,
+      "infoHash": "a3b4136a174e30b121a6bb6ab75b577ea7eda5f3",
+      "magnet": "magnet:?xt=urn:btih:a3b4136a174e30b121a6bb6ab75b577ea7eda5f3&tr=https%3A%2F%2Ftorrent.ubuntu.com%2Fannounce&tr=https%3A%2F%2Fipv6.torrent.ubuntu.com%2Fannounce",
+      "declaredTrackers": [
+        "https://torrent.ubuntu.com/announce",
+        "https://ipv6.torrent.ubuntu.com/announce"
+      ],
+      "files": [
+        {
+          "path": "ubuntu-24.04.5-live-server-amd64.iso",
+          "sizeBytes": 4080486400
+        }
+      ],
+      "contentLocal": false,
+      "contentFiles": [
+        "ubuntu-24.04.5-live-server-amd64.iso"
+      ],
+      "usableNote": "内容未随仓库分发（仅登记 .torrent 与哈希；公网实测经官方 tracker 取流）",
+      "verify": {
+        "btihRoundTrip": true,
+        "infoHashHexLen": true,
+        "pieceLength": 262144,
+        "fileCount": 1,
+        "pieceChecked": 0,
+        "piecesMatchLocalContent": null,
+        "piecesMatchLfNormalized": null
+      }
     }
   ]
 }
