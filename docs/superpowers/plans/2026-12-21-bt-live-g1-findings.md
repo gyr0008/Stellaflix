@@ -64,6 +64,8 @@ C1 分级/推荐在真 GUI 面板可见：CAM/无做种条目标「枪版/抢先
 - 新增 `tests/g1-lifecycle-regression.test.js`（5 例）：close 返回 true/委托缺席 false；eof 自动删+拆 overlay/层；非 eof 不删不拆；删除失败仍收起。
 - 新增 `tests/g1-torznab-stub-contract.test.js`（4 例）：桩形态 XML 受限解析、归一字段齐备、C1 理由/推荐标记、XML 元字符转义往返。
 - 既有相关用例回归通过：`huilian-player-bar*.test.js`、`c3-global-player.test.js`、`b5-torrent-playback.test.js` 共 61 例。
+- 全量 `npm test`：**375/377 通过**；唯一 2 个失败为**并发会话 WIP** 所致——`public/js/index-loader.js` 新增 `js/modules/03-beat/07-style-probe.js`（模块数 134→135），`tests/bundle-modules.test.js` / `tests/platform-login-removal.test.js` 仍钉 134，与本批改动无关（归属该模块的测试维护者）。
+- 提交：`fcf26bd`（本地 main，未 push）。
 
 ## 5. 真机项登记（本批无法自动化）
 
