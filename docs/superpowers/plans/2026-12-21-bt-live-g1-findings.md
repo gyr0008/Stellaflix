@@ -23,7 +23,7 @@
 | eof-video | 300s 视频起播→seek 至片尾→eof 自动删 | **PASS** 59.2s（评审返修后重跑；verdict 已纳入 `overlayGone`）；`deletedBy=eof`，overlay 3ms 内收起，层拆除，磁盘归零 | `g1-eof-video.json` |
 | multifile-numbers | 自制两段 mp4 多文件种子起播→fileIndex 0/1 取流→关闭删 | **PASS** 54.1s；store `files.length=2`，两个 index 取流 URL 互异，删除后磁盘归零 | `g1-multifile-numbers.json` |
 | switch-bt-bt | leaves 起播→再搜 alice 换源起播 | **PASS** 75.3s；旧 btih 任务被回收，仅留新任务，关闭后归零 | `g1-switch-bt-bt.json` |
-| quit-cleanup | 视频起播→`app.quit()`（真实 before-quit→will-quit 链） | **PARTIAL_OR_BLOCKED** 59.5s（评审返修后重跑：verdict 收紧 + `UseDisk=true` 非恒真磁盘断言）；内核已停/`kernel.tasks` 空/store 空/`stream-index entries={}`，但 `<TorrentsSavePath>/<hash>` 磁盘分片残留（`diskZero=false`，见问题④） | `g1-quit-cleanup.json` |
+| quit-cleanup | 视频起播→`app.quit()`（真实 before-quit→will-quit 链） | **PARTIAL_OR_BLOCKED** 59.3s（评审返修后重跑：verdict 收紧 + `UseDisk=true` 非恒真磁盘断言）；内核已停/`kernel.tasks=[]`/store 空/`stream-index entries={}`，但 `<TorrentsSavePath>/<hash>` 磁盘分片残留（`diskZero=false`，见问题④） | `g1-quit-cleanup.json` |
 
 C1 分级/推荐在真 GUI 面板可见：CAM/无做种条目标「枪版/抢先版 · 无做种 · 疑似假 4K」，BluRay 可做种条目带「推荐」徽标（见 `g1-*.log` 的 `picker_rows` 快照）。
 
@@ -50,7 +50,7 @@ C1 分级/推荐在真 GUI 面板可见：CAM/无做种条目标「枪版/抢先
 - 现象：quit-cleanup 强制 `UseDisk=true` + `TorrentsSavePath=downloads` 后，起播期 `downloads/<btih>/` 出现分片；`app.quit()` 走完整 before-quit→will-quit 链后，内核已停、`kernel.tasks` 空、store 空、`stream-index entries={}`，但 `downloads/<btih>/{4,47}`（各 64KiB）仍在。
 - 定性：**本仓缺陷（配置相关）**。`shutdownStreamRuntime` 先 `kernel.stop()` 再 `store.remove(deleteFiles=true)`，而 store 缓存目录（`StellaMedia/cache/stream/<btih>`）与引擎 `TorrentsSavePath`（`StellaMedia/stream-kernel/downloads/<btih>`）不是同一处；引擎侧删除通道 `client.remove(rem, UseDisk=true)` 未在退出路径调用。默认 `UseDisk=false`（内存滚动窗口）不触发，用户开启落盘后「退出即删」不彻底。
 - 处置建议：退出清理时先经 `client.remove(btih,{deleteFiles:true})`（内核仍在运行）再 `kernel.stop()`；或把 store 缓存目录与内核 dataDir/`TorrentsSavePath` 对齐。按批次红线本批只落地证据链，不改产品代码。
-- 证据：`g1-quit-cleanup.json` 的 `postQuit`（`useDisk=true`、`diskZero=false`、`residualTaskCount=0`、`checks.*`、`verdictReasons.*`）。
+- 证据：`g1-quit-cleanup.json` 的 `postQuit`（`useDisk=true`、`kernelTasks=[]`（停核后口径，残留由 store/磁盘账本推导）、`diskZero=false`、`residualTaskCount=0`、`checks.*`、`verdictReasons.*`）。
 
 ### qBt 打包声明缺失 + 默认启用 —— P1/P2，登记移交 G5（本批不修）
 
@@ -106,4 +106,4 @@ node --test tests/g1-torznab-stub-contract.test.js
 - P3 契约测试驱动真 stub：真桩在 .gitignore 的 `_scratch/`，直接 require 不可复现，故测试内联同构生成器并加注（二选一，选内联）。
 - P3 close 文档同步：`global-player.js` 注释与 `torrentPlayback.close()` 返回语义对齐（idle 也回 true＝已受理）。
 - P3 删除失败处置：`reclaimBtihs` 改为收到成功回执才销账，失败保留 `addedBtihs` 记账（下次 close/start 重试）；在途去重避免并发重发；补 `{ok:false}`/reject 两用例，b5 F7 同步改口径。
-- 重跑证据：`_scratch/g-series/evidence/g1-eof-rerun.log`、`g1-quit-final.log`、`g1-eof-video.json`、`g1-quit-cleanup.json`；单测 45 例（b5+c3+g1 两文件）与相关 113 例全绿。
+- 重跑证据：`_scratch/g-series/evidence/g1-eof-rerun.log`、`g1-quit-final2.log`、`g1-eof-video.json`、`g1-quit-cleanup.json`；单测 45 例（b5+c3+g1 两文件）与相关 113 例全绿。
