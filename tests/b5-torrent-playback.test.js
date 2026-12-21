@@ -548,9 +548,10 @@ test('F7 删除失败可见：固定码轻提示一次，不抛错', async () =>
   await flush();
   assert.ok(toasts.some((t) => /任务删除失败/.test(t)), '删除失败必须给用户一次轻提示');
   assert.deepStrictEqual(norm(ctx.calls.remove), [[HASH_A, true]], '仍按 deleteFiles=true 尝试');
-  api.close(); // 幂等：不得二次发起
+  // G1 评审 P3：删除失败保留记账，下一次 close 必须能重试（不再「只提示一次后漏任务」）。
+  api.close();
   await flush();
-  assert.strictEqual(ctx.calls.remove.length, 1, '无运行时重复 close 不得二次删除');
+  assert.strictEqual(ctx.calls.remove.length, 2, '删除失败后再次 close 必须重试');
 });
 
 // ---------------------------------------------------------------- G 纯函数

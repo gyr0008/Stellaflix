@@ -51,6 +51,9 @@
   // 换源重试回收本轮已被取代的条目，迟到的 add 响应单独补删；逐个
   // remove(deleteFiles=true)，绝不批量误删；qBt 完整下载任务不在此列。
   var addedBtihs = Object.create(null);
+  // G1 评审 P3：删除在途标记（btih+代次）。重复 close/回收不得并发重发同一删除，
+  // 但失败回执到达后必须解除，否则会堵住后续重试。
+  var removingBtihs = Object.create(null);
   var activeBtih = '';   // 最近一次入队的 btih（currentBtih()/同身份判断用）
   var activeFinger = ''; // 最近一次入队候选的身份指纹
   var cleanupFailNotified = false; // 每轮最多一次删除失败轻提示
@@ -703,9 +706,18 @@
       var k = keys[i];
       if (!Object.prototype.hasOwnProperty.call(addedBtihs, k)) continue;
       if (!predicate(k, addedBtihs[k])) continue;
-      delete addedBtihs[k];
-      if (activeBtih === k) { activeBtih = ''; activeFinger = ''; }
-      removeActiveTask(k);
+      // G1 评审 P3：删除是异步的，先销账会让「删除失败」永久丢账——UI 已收起、
+      // 任务残留且只提示一次。改为收到成功回执才销账；失败保留记账，
+      // 下次 close/start 会再次尝试回收（重试入口），不再静默漏任务。
+      var rmKey = k + '\n' + addedBtihs[k];
+      if (Object.prototype.hasOwnProperty.call(removingBtihs, rmKey)) continue; // 在途不重发
+      removingBtihs[rmKey] = true;
+      removeActiveTask(k).then(function (ok) {
+        delete removingBtihs[rmKey];
+        if (!ok) return;
+        if (Object.prototype.hasOwnProperty.call(addedBtihs, k)) delete addedBtihs[k];
+        if (activeBtih === k) { activeBtih = ''; activeFinger = ''; }
+      });
     }
   }
 
@@ -734,14 +746,18 @@
   function removeActiveTask(btih) {
     var b = bridge();
     var k = String(btih || '');
-    if (!k || !b || !b.stream || typeof b.stream.remove !== 'function') return;
-    Promise.resolve(b.stream.remove(k, true)).then(function (res) {
-      if (res && res.ok) return;
+    if (!k || !b || !b.stream || typeof b.stream.remove !== 'function') return Promise.resolve(false);
+    // G1 评审 P3：返回删除回执（true=已删/任务不存在亦视为成功由调用方区分），
+    // 供 reclaimBtihs 决定「成功才销账，失败保留记账」；绝不静默吞掉失败。
+    return Promise.resolve(b.stream.remove(k, true)).then(function (res) {
+      if (res && res.ok) return true;
       logCleanupFailure(k);
       notifyCleanupFailure();
+      return false;
     }).catch(function () {
       logCleanupFailure(k);
       notifyCleanupFailure();
+      return false;
     });
   }
 

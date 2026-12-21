@@ -179,3 +179,111 @@ test('G1-eof：删除失败也要收起播放层（不留悬空画面）', async
     ctx.sf.stream.remove = origRemove;
   }
 });
+
+test('G1-close：删除失败（{ok:false}）保留记账并提供重试入口', async () => {
+  const ctx = load();
+  let fail = true;
+  const origRemove = ctx.sf.stream.remove;
+  ctx.sf.stream.remove = (btih, del) => {
+    ctx.calls.remove.push([btih, del]);
+    return Promise.resolve(fail ? { ok: false, error: 'STREAM_CLEANUP_FAILED' } : { ok: true, data: {} });
+  };
+  try {
+    ctx.sf.globalPlayer.startMagnet(MAG_A, { name: '片名A' });
+    await flush();
+    assert.ok(ctx.sf.torrentPlayback._test._getAddedBtihs().indexOf(HASH_A) >= 0, '前置：A 已入账');
+
+    assert.strictEqual(ctx.sf.globalPlayer.close(), true, 'close 仍为已受理语义');
+    await flush();
+    assert.deepStrictEqual(norm(ctx.calls.remove), [[HASH_A, true]], '首次 close 应尝试删除');
+    assert.ok(ctx.sf.torrentPlayback._test._getAddedBtihs().indexOf(HASH_A) >= 0,
+      '删除失败不得销账（否则 UI 收起、任务残留且只提示一次）');
+    assert.strictEqual(ctx.sf.torrentPlayback.isOpen(), false, 'UI 层仍按已受理关闭');
+
+    ctx.sf.globalPlayer.close(); // 重试入口：保留的记账应再次发起删除
+    await flush();
+    assert.strictEqual(ctx.calls.remove.length, 2, '失败保留的记账应提供重试');
+
+    fail = false;
+    ctx.sf.globalPlayer.close();
+    await flush();
+    assert.deepStrictEqual(ctx.sf.torrentPlayback._test._getAddedBtihs(), [], '重试成功后销账');
+  } finally {
+    ctx.sf.stream.remove = origRemove;
+  }
+});
+
+test('G1-close：删除 reject 同样保留记账并可重试', async () => {
+  const ctx = load();
+  let fail = true;
+  const origRemove = ctx.sf.stream.remove;
+  ctx.sf.stream.remove = (btih, del) => {
+    ctx.calls.remove.push([btih, del]);
+    return fail ? Promise.reject(new Error('STREAM_CLEANUP_FAILED')) : Promise.resolve({ ok: true, data: {} });
+  };
+  try {
+    ctx.sf.globalPlayer.startMagnet(MAG_A, { name: '片名A' });
+    await flush();
+    ctx.sf.globalPlayer.close();
+    await flush();
+    assert.deepStrictEqual(norm(ctx.calls.remove), [[HASH_A, true]], 'reject 路径亦须发起删除');
+    assert.ok(ctx.sf.torrentPlayback._test._getAddedBtihs().indexOf(HASH_A) >= 0, 'reject 不得销账');
+
+    fail = false;
+    ctx.sf.globalPlayer.close();
+    await flush();
+    assert.deepStrictEqual(ctx.sf.torrentPlayback._test._getAddedBtihs(), [], '重试成功后销账');
+  } finally {
+    ctx.sf.stream.remove = origRemove;
+  }
+});
+
+test('G1-eof：删除在途期间起新候选，旧代次回调不得拆新播放层', async () => {
+  const ctx = load();
+  const HASH_B = 'b'.repeat(40);
+  const MAG_B = 'magnet:?xt=urn:btih:' + HASH_B;
+  let resolveRemoveA = null;
+  const origRemove = ctx.sf.stream.remove;
+  const origAdd = ctx.sf.stream.addMagnet;
+  ctx.sf.stream.remove = (btih, del) => {
+    ctx.calls.remove.push([btih, del]);
+    if (btih === HASH_A) return new Promise((r) => { resolveRemoveA = r; });
+    return origRemove(btih, del);
+  };
+  ctx.sf.stream.addMagnet = (m) => Promise.resolve({
+    ok: true,
+    data: {
+      btih: m === MAG_B ? HASH_B : HASH_A,
+      taskId: 't',
+      name: m === MAG_B ? '片名B' : '片名A',
+      fileIndex: 0,
+    },
+  });
+  try {
+    ctx.sf.globalPlayer.startMagnet(MAG_A, { name: '片名A' });
+    await flush();
+    assert.ok(ctx.body.querySelector('.huilian-bar'), '前置：A 已挂控件条');
+
+    ctx.fireEvent('end-file', { reason: 'eof' });
+    await flush(5);
+    assert.ok(resolveRemoveA, '前置：A 的删除应仍在途');
+
+    // 删除未落地时用户起了新候选 B；旧 eof 回调若没有代次守卫，
+    // 会在下方 resolve 后调用 onClose() → 拆掉 B 的播放层。
+    ctx.sf.globalPlayer.startMagnet(MAG_B, { name: '片名B' });
+    await flush();
+    assert.strictEqual(ctx.sf.torrentPlayback.currentBtih(), HASH_B, '新候选应已受理');
+
+    resolveRemoveA({ ok: true, data: {} });
+    await flush();
+
+    assert.deepStrictEqual(norm(ctx.calls.remove), [[HASH_A, true]], '只应删旧任务');
+    assert.strictEqual(ctx.sf.torrentPlayback.currentBtih(), HASH_B, '旧回调不得把新层关掉');
+    assert.strictEqual(ctx.sf.torrentPlayback.isOpen(), true, '新播放层应保留');
+    assert.ok(ctx.body.querySelector('.huilian-bar'), '新层控件条应在');
+    assert.strictEqual(ctx.body.querySelectorAll('.sfv-torrent-layer').length, 1, '只应有一个播放层');
+  } finally {
+    ctx.sf.stream.remove = origRemove;
+    ctx.sf.stream.addMagnet = origAdd;
+  }
+});

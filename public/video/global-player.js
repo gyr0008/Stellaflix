@@ -10,7 +10,8 @@
  *     失败换源/播控条生命周期），只补两件事：① 跨页存活的稳定入口；
  *     ② SPECIAL_PROTO 磁力链「合成最小候选并直连起播」。
  *   - 边看边删语义（eof/关闭/换源/退出）落在 torrentPlayback 与 player-bar，
- *     本层 close() 只是转发，保证幂等（重复调安全）。
+ *     本层 close() 只是转发，保证幂等（重复调安全）；返回语义与委托层对齐：
+ *     委托层存在即「已受理」（含空转）回 true，委托层缺席回 false。
  *
  * 加载方式：由 index.html SFV_SCRIPTS 静态注册（排在 torrent-playback.js 之后），
  * 不再运行时注入。脚本未就绪时各调用方（编排器/detail-source/online-nav）按
@@ -95,7 +96,9 @@
 
   /**
    * 关闭全局播放层（含边看边删：委托层对本轮 btih remove(deleteFiles=true)）。
-   * 幂等：无运行时/已关闭时静默返回 false。
+   * 返回语义与 torrentPlayback.close() 对齐：委托层存在即「已受理」回 true——
+   * 即便当前无运行时/无任务（空转）也属已受理；仅委托层未加载时回 false。
+   * 幂等：重复调安全。
    */
   function close() {
     var a = api();

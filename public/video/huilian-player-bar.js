@@ -311,7 +311,11 @@
       // 复用既有 onClose（torrentPlayback 传入的是 api.close()）拆掉整个播放层并统一销账，
       // 与「关闭并删除」路径同序：先销毁画面，再关层回收。
       if (completed && file && file.stream_btih) {
+        var myGen = gen;
         Promise.resolve(deleteStreamTask()).then(function () {
+          // G1 评审 P2：删除在途期间用户可能已起新候选/换页；旧代次回调必须作废，
+          // 否则会拆掉新播放层（onClose → torrentPlayback.close()）。
+          if (stale(myGen)) return;
           try { api.destroy(); } catch (e) {}
           if (typeof onClose === 'function') { try { onClose(); } catch (e) {} }
         });

@@ -9,7 +9,7 @@
  *   的受限解析面内（item/title/link/guid/size/enclosure/torznab:attr/category），
  *   并经 normalize/rank 产出 C1 分级与推荐徽标，且远端文本全程可安全进 DOM。
  *
- * 不触网、不起子进程；XML 为桩的同形态样本（手写，逐字段对齐 xml.js 解析期望）。
+ * 不触网、不起子进程；XML 由内联同构生成器产出（与 gitignore 的真桩逐字段对齐，见下）。
  * 运行：node --test tests/g1-torznab-stub-contract.test.js
  */
 const test = require('node:test');
@@ -22,31 +22,72 @@ const rank = require('../desktop/torznab/rank');
 const H = (c) => c.repeat(40);
 const MAG = (h) => 'magnet:?xt=urn:btih:' + h;
 
-function item(o) {
-  const attrs = [
-    o.infoHash ? `    <torznab:attr name="infohash" value="${o.infoHash}"/>` : '',
-    o.seeders !== undefined ? `    <torznab:attr name="seeders" value="${o.seeders}"/>` : '',
-    o.leechers !== undefined ? `    <torznab:attr name="leechers" value="${o.leechers}"/>` : '',
-    o.size !== undefined ? `    <torznab:attr name="size" value="${o.size}"/>` : '',
-  ].filter(Boolean).join('\n');
-  return [
-    '  <item>',
-    `    <title>${o.title}</title>`,
-    `    <link>${MAG(o.infoHash)}</link>`,
-    `    <guid>g1-${o.infoHash.slice(0, 6)}</guid>`,
-    `    <pubDate>Mon, 01 Jan 2024 00:00:00 +0000</pubDate>`,
-    `    <size>${o.size || 0}</size>`,
-    `    <enclosure url="${MAG(o.infoHash)}" type="application/x-bittorrent" length="${o.size || 0}"/>`,
-    `    <category>${o.category || '5000'}</category>`,
-    attrs,
-    '  </item>',
-  ].filter(Boolean).join('\n');
+/**
+ * 内联同构生成器：逐字段对齐 `_scratch/g-series/tools/torznab-stub.js` 的
+ * `buildAtomXml`（esc + item/title/link/guid/size/enclosure/torznab:attr/category，
+ * 根为 RSS 2.0）。**不直接 require 真桩**——该文件位于 .gitignore 的 `_scratch/`，
+ * 测试 require 它会在干净克隆/CI 上不可复现；故在此内联同构实现并加注，
+ * 契约覆盖面与真桩一致（G1 评审 P3 二选一：选内联）。
+ */
+function esc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
 
-function feed(items) {
+function buildAtomXml(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const items = list.map((e, i) => {
+    const magnet = String(e.magnet || '');
+    const infoHash = String(e.infoHash || (magnet.match(/btih:([A-Za-z0-9]+)/i) || [])[1] || '');
+    const attrs = [];
+    if (infoHash) attrs.push(['infohash', infoHash]);
+    if (e.seeders !== undefined && e.seeders !== null) attrs.push(['seeders', String(e.seeders)]);
+    if (e.leechers !== undefined && e.leechers !== null) attrs.push(['leechers', String(e.leechers)]);
+    if (e.size !== undefined && e.size !== null) attrs.push(['size', String(e.size)]);
+    const attrXml = attrs.map(([k, v]) => '    <torznab:attr name="' + esc(k) + '" value="' + esc(v) + '"/>').join('\n');
+    const cat = e.category !== undefined && e.category !== null ? String(e.category) : '5000';
+    return [
+      '  <item>',
+      '    <title>' + esc(e.title) + '</title>',
+      '    <link>' + esc(magnet) + '</link>',
+      '    <guid>' + esc(e.guid || ('g1-' + i)) + '</guid>',
+      '    <pubDate>' + esc(e.pubDate || 'Mon, 01 Jan 2024 00:00:00 +0000') + '</pubDate>',
+      '    <size>' + esc(e.size != null ? e.size : 0) + '</size>',
+      '    <enclosure url="' + esc(magnet) + '" type="application/x-bittorrent" length="' + esc(e.size != null ? e.size : 0) + '"/>',
+      '    <category>' + esc(cat) + '</category>',
+      attrXml,
+      '  </item>',
+    ].filter(Boolean).join('\n');
+  }).join('\n');
+
   return '<?xml version="1.0" encoding="utf-8"?>\n'
-    + '<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">\n<channel>\n'
-    + items.join('\n') + '\n</channel>\n</rss>\n';
+    + '<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">\n'
+    + '<channel>\n'
+    + '<title>G1 stub Torznab</title>\n'
+    + items + '\n'
+    + '</channel>\n'
+    + '</rss>\n';
+}
+
+/** 样本条目（字段与真桩 spec 条目同形），交由 buildAtomXml 生成 XML。 */
+function item(o) {
+  return {
+    title: o.title,
+    magnet: MAG(o.infoHash),
+    infoHash: o.infoHash,
+    seeders: o.seeders,
+    leechers: o.leechers,
+    size: o.size,
+    category: o.category,
+  };
+}
+
+function feed(entries) {
+  return buildAtomXml(entries);
 }
 
 const MIB = 1024 * 1024;
@@ -79,6 +120,7 @@ test('G1-torznab：桩形态 XML 被受限解析器完整解析（item/title/lin
   const parsed = xml.parseFeed(SAMPLE);
   assert.strictEqual(parsed.ok, true);
   assert.strictEqual(parsed.items.length, 5);
+  assert.ok(/<rss version="2.0"/.test(SAMPLE), '桩产物根元素应为 RSS 2.0');
 
   const first = parsed.items[0];
   assert.strictEqual(first.title, 'Leaves of Grass 2020 1080p WebDL x264 AAC');
@@ -121,12 +163,9 @@ test('G1-torznab：C1 分级理由与推荐标记符合预期（CAM/假4K/无做
 });
 
 test('G1-torznab：远端标题中的 XML 元字符被转义/解码后仍为纯文本（可安全 textContent）', () => {
-  // 与桩同口径的 XML 转义（服务端职责），此处验证解析器能原样还原为纯文本。
-  const esc = (s) => String(s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  // 生成器负责服务端转义（与真桩 esc 同口径），解析器应原样还原为纯文本。
   const evil = 'A & B <C> "D" \'E\'';
-  const text = feed([item({ title: esc(evil), infoHash: H('f'), seeders: 1, size: 10 * MIB })]);
+  const text = feed([item({ title: evil, infoHash: H('f'), seeders: 1, size: 10 * MIB })]);
   const parsed = xml.parseFeed(text);
   assert.strictEqual(parsed.ok, true);
   assert.strictEqual(parsed.items[0].title, evil, '实体应被还原为原始纯文本');
