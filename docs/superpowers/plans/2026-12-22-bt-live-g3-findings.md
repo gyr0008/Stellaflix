@@ -53,4 +53,5 @@
 
 ## 5. 提交
 
-- 见主计划 §7 回填（本地 main，未 push）。
+- `5f66879`（本地 main，未 push）：产品代码 3 文件（ipc-video / main / preload-video）+ 新测试 + 本 findings + 主计划 §7。
+- 共享工作树其余 WIP（mpv-asset-info、bangumi-mirror、qing 预置等）未纳入本提交，逐 hunk 隔离核对无误。
