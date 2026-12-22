@@ -204,8 +204,8 @@
 - **B4 已完成**：提交 `84f5ca0`（功能）+ `e81026d`（返修）。期间并发会话 `66b4643` 曾误删任务栏开关 UI，已由 `a7cf1f4` 恢复；本批返修基于恢复后的 HEAD 施工。双子 reviewer 结论：无 P1，P2×2、P3 若干，已闭环关开竞态（closed 身份守卫）、wordsDegraded 空白、竖排死码（注入 width/height + 白名单）、clampBounds 公式；并补齐 `fx.taskbarLyrics` 默认值/持久化/启动恢复与推送门控 `desktopLyrics || taskbarLyrics`。全量除他方 WIP 计数守卫 2 例外全绿。
 - **B5 已完成（调度侧收口）**：全量回归实测 367/374；7 例失败全部归因他方并发 WIP——`bundle-modules`/`platform-login-removal`（计数钉桩 134 vs 工作树 135，style-probe 未提交）＋`c3-global-player`/`huilian-*`×3/`video-bundle-scripts`（加载 `public/video/*` 在制文件语法错误/产物过期）。本计划文件本身涉及的用例全绿。已更新 CHANGELOG「未发布（歌词能力补齐）」条目并提交收口。
 - **B6 已完成**：提交 `d7722f2`（任务栏保活门控三处 + M4A/MP4 内嵌歌词 ©lyr/freeform LYRICS，最小 box 遍历）+ `3745c76`（reviewer P3：mean/name 归一、去 NUL、扫描计数上限、注释）+ 后续 name 侧去 NUL 微修。双子 reviewer 两轮均无 P1/P2；M4A 测试 20/20。全量仍仅他方 WIP 计数守卫 2 例失败。
-- 仍未闭合（登记）：B1 遗留「内联时间绝对/相对启发式误判」（罕见，暂不改）；M4A 元数据三次解析各自建 session 的 IO 增量（B8 处理）；序列化桥换行污染（B7 处理）；真机验证清单 5 项未执行。**已消解**：原登记的「舞台 `lyricKaraokeWordRanges` 码点口径改造」——经核对在线 yrc/lx 与 B3 归一后的旁挂生产者均为 UTF-16 码元口径，舞台按 `text.slice(0,c0)` 消费同坐标系，无需改造。
-- **B7 中断待收口**：执行者完成实证后暂停等待口径决策（其结论成立：仅清换行无法闭环，需解析器时间标签锚定）。调度侧已下达「serializer 清理 + parseLyricText 行首锚定」组合指令；中断时工作树保留 4 个未提交文件改动（`10-local-tag-parser.js`、`00-lyrics-fetch-parse.js`、两个测试，+155/-30），未提交、未审查，待续跑完成标准与 reviewer 轮次。
+- 仍未闭合（登记）：B1 遗留「内联时间绝对/相对启发式误判」（罕见，暂不改）；M4A 元数据三次解析各自建 session 的 IO 增量（B8 处理）；真机验证清单 5 项未执行。**已消解**：原登记的「舞台 `lyricKaraokeWordRanges` 码点口径改造」——经核对在线 yrc/lx 与 B3 归一后的旁挂生产者均为 UTF-16 码元口径，舞台按 `text.slice(0,c0)` 消费同坐标系，无需改造；序列化桥换行污染已由 B7 闭合。
+- **B7 已完成**：提交 `9de35c3`（serializer 清理 CR/LF/孤立 CR/NUL 折叠为单空格 + `parseLyricText` 时间标签改行首锚定，多前导标签重复行语义不变；补回环、`[合唱]` 保留、坏输入安全断言）。全量实测 377/379，仅他方 WIP 计数守卫 2 例失败（135 vs 134）。reviewer 不可用（本次执行工具集限制），由调度侧补开双子代理。工作树另保留非本批 WIP：`tests/lx-lyric-lx-source.test.js` 中 T15.5b③/③b 的聚合搜索契约修正（对应 `ff98948` 已提交行为、HEAD 旧断言失效），未暂存、未回退。
 - **B8 待执行**：M4A session 复用。
 - **B9 已设计（待执行）**：真机验证任务卡 T1–T5 已写入本文档（贴边/DPI、动态重算与遮挡、浮窗逐字视觉、顺序交互与缓存语义、真实样本与冷启动恢复），含共享前置、通过判据、证据留档与登记规则。
 
