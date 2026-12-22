@@ -2,15 +2,22 @@
 
 ## v0.1.5（草稿，未发布）
 
+> **发布待主人批准**：当前 `package.json` 保持 `0.1.4`，不 push、不发 Release。以下条目在批准发布前可能继续调整。
+
 - 影视导航只保留**首页**单分页：整页删除「世界」（含一起看、房间/WebRTC/信令、地图瓦片代理）与「汇联」；服务端独占端点（`/api/rooms`、`/api/map-tile/`、`/api/world/*`）同步收口。
 - **BT 边看边删**：正常播完（eof）、用户关闭、换源三个触发点一律删除任务与本地数据（`stream.remove(btih,true)`）；关闭窗口时补「退出即删」，残留流式任务一并清盘，对内核未启动/索引缺失容错。qBt「完整下载」为用户主动行为，不受此约束。
+- **eof 播毕自动收起**：正常播完后任务与磁盘清空的同时拆除 mpv 浮层 / 控件条（修复 eof 后画面悬空、需手动关闭）；删除在途或失败路径带代次守卫，不误拆新播放层。
 - **SPECIAL_PROTO 磁力链直连起播**：应用内规则解析出的 magnet 不再绕行已删的「汇联」页，改为合成最小候选并直接送入全局播放层起播；同步删除「去汇联看进度」死文案。
 - **全局播放层解耦**：mpv 播控浮层从页面上下文抽出为全局浮层，挂影视根容器、跨页存活；脚本由动态注入改为静态注册（`global-player.js`），未就绪时调用方按未加载降级。
 - **设置入口迁移**：流内核/种子索引器设置由原「汇联」页迁至首页右上工具排齿轮（`#sfv-stream-settings-btn`）。
-- **qBt 自动回落**：命中内核/路由判定（route=qbt、`FALLBACK_ERRORS` 等封闭清单）时自动转 qBt 完整下载并提示，不再仅弹手动面板；非清单错误保留失败面板；错误文案统一归一、不泄露桥层原文。**需先启用 qBt**（自备 qBittorrent，并在包配置 `stellaflixVideo.qbt.enabled=true` 后重启）；未启用时禁用链路一律回固定码 `QBT_DISABLED`，查询/删除通道同口径且不直连 8080。
+- **qBt 默认禁用 + 需自备 exe**：`stellaflixVideo.qbt.enabled` 缺省为 `false`，未自备 qBittorrent 时启动不连接；**自动回落仅在手动启用后生效**（包配置 `stellaflixVideo.qbt.enabled=true` 后重启）。命中内核 / 路由判定（route=qbt、`FALLBACK_ERRORS` 等封闭清单）时自动转 qBt 完整下载并提示，不再仅弹手动面板；非清单错误保留失败面板；错误文案统一归一、不泄露桥层原文。禁用链路一律回固定码 `QBT_DISABLED`（查询 / 删除通道同口径、零 HTTP 连接、不直连 8080）。
+- **多文件 GUI 选集入口**：≥2 个视频文件的流式任务在控件条显示「选集」，文件名 / 大小一律 textContent；同 torrent 换文件复用 `stream.getUrl(btih,index,{fromlast:false})` 重新取流，**不删除任务**（仅离开该 torrent / 换源到另一 btih 才回收）。
+- **UseDisk=true 退出清盘修复**：落盘模式（`UseDisk=true` + 引擎 `TorrentsSavePath`）下，退出 / 更新早退先经引擎 `client.remove(btih,{deleteFiles:true})` 再停内核，并对 store 缓存目录与引擎 `TorrentsSavePath` 双目录兜底清扫；失败条目保留记账、可重试，不谎报已清。
 - **Torznab 候选质量分级与推荐**：新增标题解析、Playability 五档与假 4K 体积检测；排序叠加做种对数、swarm 健康、CAM/TS/SCR 与不可播放惩罚，候选面板给出「推荐」徽标与固定枚举理由。
-- **体积收益**：删除世界专属 vendor 约 17MB（16.29MiB：cesium/deck.gl/maplibre/maptiler/loaders 等）与孤儿 3D 模型约 1.3MB（1.25MiB）；安装包实际瘦身须待重打包兑现（本批不重打包）。
-- **遗留与待真机**：C2 预热暂缓（通道已具备）；qBt **默认禁用**（需自备 qBittorrent，并在包配置 `stellaflixVideo.qbt.enabled=true` 后重启；`download.*` 通道保留供手动开启/未来任务管理入口）；geojson（约 2.56MB）与 `_archive`（约 211KB）已由九期 G3 裁决删除；尾部 `.TS` 判定有误伤风险。真机项（导航可达性、设置齿轮、全局浮层、删除时序、退出清盘、**updater 早退清盘时序**、**多文件选集 GUI 观感**、公网 swarm）汇总见计划 §4.2，本环境不可得。
+- **体积收益（源码树 + 同源 baseline 口径）**：删除世界专属 vendor 约 16.29MiB（cesium/deck.gl/maplibre/maptiler/loaders 等）与孤儿 3D 模型约 1.25MiB；九期 G3 再删 geojson 约 2.56MB 与 `_archive` 约 211KB（合计 24 个文件）。安装包收益以**同源 baseline（同配方 `3478e8a` 复算）为准：−6.383 MiB**；对已发布 v0.1.4 的 −0.676 MiB **不可比**——已发布包未现场跑 `npm run bundle`（0 个 `.bundle.js`、node_modules 更瘦），不能作为纯净删除收益。
+- **实测结论（九期 G1/G2，隔离 QA）**：本地 swarm 端到端五类场景 PASS（起播 / ±seek / eof 删+收起 / 多文件选集 / 换源删 / 退出即删）；**公网 swarm 已连通**（Ubuntu 4.08GB、Sintel 5.49GB 首片与远端 Range seek PASS），tracker/TCP(uTP) 路径放行，但 **DHT 待隔离复测**（UDP tracker 手写探针有缺陷，Sintel/bunny 无声明 tracker）；弱网以引擎侧 2Mbps 限速等效模拟 **PASS**（丢包 / 延迟 / 抖动仍需真机）。
+- **发布阻断（发版前必须闭环）**：① `public/video/{anilist-calendar,calendar-store,calendar-enrich,anime-index,bangumi-mirror}.js` 未被 git 跟踪却被 `SFV_SCRIPTS` 引用——干净检出不可构建，且已打进 G4 本地产物（处置＝补提交或临时移除引用）；② 发版包不可字节复现（同配方 **+5.706 MiB**），须固定依赖快照并留存包内清单；③ 并发模块计数钉桩（现场 135 vs 钉死 134）待他批收口。
+- **遗留与待真机**：C2 预热暂缓（通道已具备）；qBt 无任务管理入口（`download.*` 通道保留供未来入口）；尾部 `.TS` 判定有误伤风险；accs.db BasicAuth 明文处置待裁决。真机项（导航可达性、设置齿轮、候选面板观感、全局浮层、删除时序、退出清盘、updater 早退清盘、多文件选集 GUI 观感、mpv/overlay 真机时序、真弱网、家庭 / 办公出口、死种慢源体感、DHT 隔离复测）汇总见九期主计划 §4.2，本环境不可得。
 
 ## 未发布（歌词能力补齐）
 

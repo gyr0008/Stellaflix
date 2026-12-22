@@ -55,7 +55,7 @@ C1 分级/推荐在真 GUI 面板可见：CAM/无做种条目标「枪版/抢先
 ### qBt 打包声明缺失 + 默认启用 —— P1/P2，登记移交 G5（本批不修）
 
 - 现象：`package.json` `build.qbt.enabled=true`、`exePath=_up_/resources/qbittorrent/qbittorrent.exe`，但该目录不存在，且 `build.extraResources`/`build.files` 均未包含；任何 qBt 回落/完整下载路径不可用。
-- 处置：按红线只做登记与单测/stub 口径；随包投放 or 关闭默认属产品裁决（主计划 §6-1）。本批所有实测走 torrserver 内核，不触发 qBt。
+- 处置：按红线只做登记与单测/stub 口径；随包投放 or 关闭默认属产品裁决（主计划 §7-1，已裁决默认禁用）。本批所有实测走 torrserver 内核，不触发 qBt。
 
 ### 多文件 BT 无 GUI 选集入口 —— P3，登记移交
 

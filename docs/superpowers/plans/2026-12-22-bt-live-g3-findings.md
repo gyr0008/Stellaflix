@@ -57,7 +57,7 @@
 
 ## 5. 提交
 
-- `5f66879`（本地 main，未 push）：产品代码 3 文件（ipc-video / main / preload-video）+ 新测试 + 本 findings + 主计划 §7。
+- `5f66879`（本地 main，未 push）：产品代码 3 文件（ipc-video / main / preload-video）+ 新测试 + 本 findings + 主计划 §8。
 - 共享工作树其余 WIP（mpv-asset-info、bangumi-mirror、qing 预置等）未纳入本提交，逐 hunk 隔离核对无误。
 - 裁决落实批（2026-12-22）：见 §6；提交 `95b6dbb`（本地 main，未 push），含 A/B/C 三裁决、24 个资产删除与新回归用例。
 - `6d1d403`：preload 保留注释对齐裁决口径（「qBt 默认禁用；download.* 通道保留供手动开启/未来 UI」）。
@@ -85,7 +85,7 @@
 
 - 删除 24 个文件（合计约 2.7MB）：`public/data/boundaries/{china-cities,china-provinces,world-countries}.geojson`（3）+ `public/video/_archive/` 全部 21 个文件；全部 `git rm -- <精确路径>` 逐个显式列出，无通配符/递归 `-r`；两个空目录已随之消失。
 - 删前核对：`git grep -i boundaries|geojson|_archive` 在 `public/js`、`public/video`、`public/index.html`、`desktop`、`server.js`、`tests`、`scripts`、`build`、`package.json` 活代码零引用；仅 docs 历史与 `tests/_archive/`、`public/video/_archive/` 自身命中（随删/历史）。`package.json build.files` 走 `public/**/*` 通配，无显式白名单条目需要清理；`tests/b3-main-thread-worker-ipc-guard.test.js` 的 `_archive` 排除项保留（防御性，无副作用）。
-- 落点：上述 24 个路径 + `docs` 遗留条目（主计划 §6-3、impact §14-P3、G3 findings §3、CHANGELOG）更新为「已删除」。
+- 落点：上述 24 个路径 + `docs` 遗留条目（主计划 §7-3、impact §14-P3、G3 findings §3、CHANGELOG）更新为「已删除」。
 
 ## 7. G3 评审返修（2026-12-22）
 
@@ -97,6 +97,6 @@
 4. **qBt 查询通道守卫**：`desktop/download-manager.js` 的 `listTorrents/getTorrentFiles/deleteTorrent/getProgress` 在 `!enabled` 时回固定码 `QBT_DISABLED`（与 addTorrent 一致），禁用态零 HTTP 连接。
 5. **白名单 parity**：新增 `EPISODE_VIDEO_EXTS` 与 `STREAM_VIDEO_EXTS` 一致性用例（渲染层与主进程同源）。
 6. **退出清理 retained 分支（P3-1）**：`desktop/ipc-video.js` 的 `shutdownStreamRuntime` 对引擎 remove 回执非 ok 的条目用 `client.list` 快照复核——引擎确认无该任务则本地 store/目录照扫，仅引擎仍含该任务才保留记账；补两条用例。
-7. **文档统一**：findings §3 两条陈旧遗留改口径；主计划 §7 与本 findings §4 的全量数字统一并标首跑/终跑；八期 §4.3 资产两条回填「已删除」；CHANGELOG v0.1.5 补「需先启用 qBt」、`_archive` 体积统一 211KB；补登 updater 早退清盘与选集 GUI 观感为真机项；`tests/_archive` 历史用例标 inert 并注释。
+7. **文档统一**：findings §3 两条陈旧遗留改口径；主计划 §8 与本 findings §4 的全量数字统一并标首跑/终跑；八期 §4.3 资产两条回填「已删除」；CHANGELOG v0.1.5 补「需先启用 qBt」、`_archive` 体积统一 211KB；补登 updater 早退清盘与选集 GUI 观感为真机项；`tests/_archive` 历史用例标 inert 并注释。
 8. **updater 标志复位（P3-2）**：评估结论为**刻意不复位**（复位会与二次 before-quit 组成 preventDefault 循环；且 cleanupStarted 为真时早退分支放行、后续退出仍走全量 dispose，不存在永久跳过），边界写入 `desktop/main.js` 注释与本节登记。
 

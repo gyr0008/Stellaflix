@@ -2,7 +2,7 @@
 
 - 日期：2026-12-22
 - 执行：G4（仅本地重打包与核对；**不改版本号、不 push、不发 Release**）
-- 依据：六期 `docs/superpowers/plans/2026-12-19-bt-torrserver-engine-swap.md` §9「发版前置要求」/§11 发布记录；八期 `docs/superpowers/plans/2026-12-20-bt-torrentplayer-fusion.md` §4.3-⑩；九期主计划 `docs/superpowers/plans/2026-12-21-bt-leftover-and-live-test.md` §4.2-G4
+- 依据：六期 `docs/superpowers/plans/2026-12-19-bt-torrserver-engine-swap.md` §9「发版前置要求」/§11 发布记录；八期 `docs/superpowers/plans/2026-12-20-bt-torrentplayer-fusion.md` §4.3-⑩；九期主计划 `docs/superpowers/plans/2026-12-21-bt-leftover-and-live-test.md` §4.1-G4
 - 主人裁决：**只重打包核对**（版本号是否升 0.1.5 / 是否发布均不在本批；`package.json` 保持 `0.1.4`）
 
 ## 1. 构建口径
