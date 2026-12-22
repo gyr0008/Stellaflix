@@ -147,6 +147,29 @@ test('A 候选→route→addMagnet→getUrl→复用 huilian-player-bar 起播�
   assert.strictEqual(ov.streamBtih, HASH_A);
 });
 
+// G3 裁决A：add 返回的文件快照必须注入播控条，供多文件「选集」使用
+test('A2 多文件任务注入文件快照——≥2 视频文件渲染选集；换文件不删任务', async () => {
+  const files = [
+    { index: 1, name: 'ep01.mkv', size: 1048576 },
+    { index: 2, name: 'ep02.mkv', size: 2097152 },
+    { index: 3, name: 'poster.jpg', size: 512 },
+  ];
+  const ctx = load({
+    addMagnet: () => Promise.resolve({ ok: true, data: { btih: HASH_A, taskId: 't1', name: '多文件', fileIndex: 0, files } }),
+  });
+  ctx.sf.torrentPlayback.start({ candidate: cand(HASH_A, '多文件'), candidates: [cand(HASH_A, '多文件')] });
+  await flush();
+  const box = ctx.body.querySelector('.huilian-episodes');
+  assert.ok(box, '应把 files 传给播控条并渲染选集');
+  assert.strictEqual(box.querySelectorAll('.huilian-episode').length, 2, '仅视频文件计入');
+  fire(box.querySelector('.huilian-episode[data-index="1"]'), 'click');
+  await flush();
+  const last = norm(ctx.calls.url[ctx.calls.url.length - 1]);
+  assert.deepStrictEqual(last.slice(0, 2), [HASH_A, 1], '点击应按新 fileIndex 取流');
+  assert.strictEqual(last[2].fromlast, false, '换文件不得续播旧进度');
+  assert.strictEqual(ctx.calls.remove.length, 0, '同 torrent 换文件不得删任务');
+});
+
 // ---------------------------------------------------------------- B 失败换源
 
 test('B 非回落类入队失败 → 面板「换源重试」取本轮下一条候选重新入队并起播', async () => {

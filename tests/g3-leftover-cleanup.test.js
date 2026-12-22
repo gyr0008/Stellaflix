@@ -7,8 +7,8 @@
  *   ① UseDisk=true 退出清盘：停内核前先经引擎 client.remove(btih,{deleteFiles:true})，
  *      成功后才清 store；失败保留记账；store 流目录与引擎 TorrentsSavePath 双目录兜底清扫；
  *   ② 更新安装（quitAndInstall）早退路径接入同一清理入口（有界、防循环）；
- *   ③ preload-video.js qbt-list/qbt-files/qbt-progress 死白名单**显式登记保留**
- *      （主计划 §6-1 待主人裁决），并锁定通道形状。
+ *   ③ preload-video.js qbt-list/qbt-files/qbt-progress：qBt **默认禁用**（裁决 2026-12-22），
+ *      download.* 通道保留供手动开启/未来任务管理 UI；锁定通道形状与固定码 QBT_DISABLED。
  *
  * 手法：vm 载入 desktop/ipc-video.js 源码 + stub 依赖 + _setStreamRuntimeForTest 注入假运行时。
  * 运行：node --test tests/g3-leftover-cleanup.test.js
@@ -237,16 +237,16 @@ test('G3-②：main.js 更新待装早退分支接入同一清理入口且防循
 });
 
 // ---------------------------------------------------------------------------
-// ③ preload 死白名单：显式登记保留
+// ③ qBt 默认禁用：download.* 通道保留
 // ---------------------------------------------------------------------------
 
-test('G3-③：preload 保留 qbt-list/qbt-files/qbt-progress 并登记待 qBt UI 裁决', async () => {
+test('G3-③：preload 保留 download.* 通道并注明 qBt 默认禁用', async () => {
   const { exposed, invoked } = loadPreload();
   const bridge = exposed.stellaflixVideo;
   assert.deepStrictEqual(
     Object.keys(bridge.download).sort(),
     ['addTorrent', 'delete', 'files', 'list', 'progress'],
-    '下载命名空间形状被锁定；移除死白名单需同步改这里',
+    '下载命名空间形状被锁定；调整需同步改这里',
   );
   await bridge.download.list('all');
   await bridge.download.files(A);
@@ -256,11 +256,23 @@ test('G3-③：preload 保留 qbt-list/qbt-files/qbt-progress 并登记待 qBt U
     ['stellaflix-video:qbt-files', A],
     ['stellaflix-video:qbt-progress', A],
   ]);
-  // 登记意图留档：显式保留而非无声死白名单
-  assert.match(PRELOAD_SRC, /G3 登记/, 'preload 应含 G3 保留登记说明');
-  assert.match(PRELOAD_SRC, /\*\*显式保留\*\*/, '应注明显式保留');
-  // IPC 侧 handler 形状保持（保留则不擅自删）
+  // 裁决口径留档：默认禁用 + 通道保留（不再宣称「显式保留待裁决」）
+  assert.match(PRELOAD_SRC, /qBt 默认禁用/, 'preload 应注明 qBt 默认禁用');
+  assert.match(PRELOAD_SRC, /download\.\* 通道/, 'preload 应注明 download.* 通道保留');
+  // IPC 侧 handler 形状保持（通道保留则不擅自删）
   for (const ch of ['stellaflix-video:qbt-list', 'stellaflix-video:qbt-files', 'stellaflix-video:qbt-progress']) {
     assert.ok(IPC_SRC.indexOf("handle('" + ch + "'") >= 0, 'ipc-video 应保留 handler：' + ch);
   }
+});
+
+test('G3-③：qBt 默认禁用——package.json 关闭、video-config 缺省即禁用、start 回固定码', async () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.strictEqual(pkg.stellaflixVideo.qbt.enabled, false, 'package.json 默认关闭 qBt');
+  delete require.cache[require.resolve('../desktop/video-config')];
+  const vc = require('../desktop/video-config');
+  const cfg = vc.init({ appData: path.join(os.tmpdir(), 'sfv-g3-qbt') });
+  assert.strictEqual(cfg.qbt.enabled, false, 'package.json 未显式开启时 video-config 必须禁用');
+  const dm = require('../desktop/download-manager');
+  dm.setConfig({ qbt: { enabled: false } });
+  await assert.rejects(() => dm.start(), /QBT_DISABLED/, '禁用时 start 应回固定码且不连接');
 });

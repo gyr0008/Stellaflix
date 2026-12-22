@@ -79,9 +79,9 @@
 
 ## 6. 待主人裁决（执行前或对应批次前）
 
-1. qBt 无任务管理入口：接受现状 / 补最小入口（列表·进度·删除·打开）。
-2. 预热（C2）：启用（需设计未观看任务生命周期）/ 继续暂缓登记。
-3. geojson 约 2.56MB、`_archive` 约 216KB：保留 / 从打包中排除。
+1. qBt 无任务管理入口 + 默认启用：**已裁决（2026-12-22）→ 默认禁用**（`package.json stellaflixVideo.qbt.enabled=false`，`video-config` 缺省即禁用）；`download.*` 通道与三个 IPC handler 保留，供用户手动开启 / 未来最小任务管理入口（列表·进度·删除）。落点见 `2026-12-22-bt-live-g3-findings.md` §6-B。
+2. 预热（C2）：启用（需设计未观看任务生命周期）/ 继续暂缓登记。**维持暂缓登记**（本批未裁决）。
+3. geojson 约 2.56MB、`_archive` 约 216KB：**已裁决（2026-12-22）→ 从仓库删除**（G3 落实，逐个显式路径 `git rm`，共 24 个文件）。落点见 G3 findings §6-C。
 4. 是否批准 G4 重打包（版本号是否升 0.1.5、是否发布）。
 
 ## 7. 执行进度
@@ -90,5 +90,6 @@
 - **G1（已完成，2026-12-22）**：本地 swarm 端到端实测五类场景全部 PASS（详情→候选面板→起播 / eof 删+播放层收起 / 多文件 fileIndex 选集 / BT→BT 换源删 / 退出即删）；修复 2 个实测缺陷（eof 后 bar/overlay 残留 P1、close 返回值契约 P2），新增 `tests/g1-lifecycle-regression.test.js`、`tests/g1-torznab-stub-contract.test.js`；登记 qBt 打包组合缺陷、多文件无 GUI 选集入口。详见 `2026-12-21-bt-live-g1-findings.md`。
   - 测试 seeder 决策：常驻 aria2c（每种子一进程并行做种；tracker 每 infohash ≥2 peer 门控）。
 - **G2（已完成，2026-12-22）**：公网 swarm/弱网/大文件实测。**公网 P2P swarm 已连通、tracker/TCP(uTP) 路径已放行**；但 UDP tracker 手写探针实现有缺陷、DHT 未隔离验证，六期「UDP/DHT BLOCKED」改标注为 **「DHT 待隔离复测」**（Sintel/bunny 无声明 tracker，可能由 `DefaultTrackers`/`RetrackersMode=add` 注入公共 tracker，不能单独作 DHT 证据）。内核直连 Ubuntu 4.08GB（3.0s 元数据、约 2.0s 首 live peer、3.2s 首片；对 81,609,728 B 偏移取 512KiB 用时 1.7s）与 Sintel 5.49GB（3.0s 元数据/首 peer、约 9.6–11.3s 首片；对 54,904,552 B 偏移取 512KiB 用时 8.5s）均 PASS；bunny fixture 已是死 swarm（样本问题）。弱网以引擎侧 `DownloadRateLimit=256`KB/s（≈2Mbps）等效模拟：起播→seek 80% 恢复 34.5s、无卡死，内存峰值 80MB；本地 6 分钟 720p 长文件：起播 16.0s、seek 80% 恢复 0.42s、内存峰值 114MB、磁盘归零。未发现阻塞缺陷，本批零产品代码改动。移交 G5 项按 findings §3②/§5 枚举：真弱网（Clumsy/WinDivert）、真实家庭/办公出口、完整 GUI 公网起播 + 低码率整段连播、qBt 可用性链路与「转完整下载」、死种/慢源等待体验，另加 DHT 隔离复测。详见 `2026-12-21-bt-live-g2-findings.md`。
-- **G3（已完成，2026-12-22）**：遗留代码清理批。修复 3 项必修：① UseDisk=true 退出清盘不彻底——`shutdownStreamRuntime` 改为停内核前经引擎 `client.remove(btih,{deleteFiles:true})`、失败保留记账、store 流目录与引擎 `TorrentsSavePath` 双目录兜底清扫；② `updaterInstallPending` 早退接入同一清理入口（`handleUpdaterInstallQuit` 有界清理，防循环）；③ `preload-video.js` 死白名单取「显式登记保留」并锁契约。可选小改（eof grace、尾部 `.TS`）与资产/accs.db/并发钉桩等登记不做。QA 同款 quit-cleanup（UseDisk=true）复验 PASS（退出后 downloads/cache-stream 均空），证据 `_scratch/g-series/evidence/g3-quit-cleanup.*`；新增 `tests/g3-leftover-cleanup.test.js` 7 例，相关 116/116，全量 375/378（余 3 失败均他会话 WIP）。提交 `5f66879`。详见 `2026-12-22-bt-live-g3-findings.md`。
+- **G3（已完成，2026-12-22）**：遗留代码清理批。修复 3 项必修：① UseDisk=true 退出清盘不彻底——`shutdownStreamRuntime` 改为停内核前经引擎 `client.remove(btih,{deleteFiles:true})`、失败保留记账、store 流目录与引擎 `TorrentsSavePath` 双目录兜底清扫；② `updaterInstallPending` 早退接入同一清理入口（`handleUpdaterInstallQuit` 有界清理，防循环）；③ `preload-video.js` qbt-list/qbt-files/qbt-progress 原取「显式登记保留」，后经主人裁决改为「qBt 默认禁用、通道保留」（见下）。可选小改（eof grace、尾部 `.TS`）与 accs.db/并发钉桩等登记不做。QA 同款 quit-cleanup（UseDisk=true）复验 PASS（退出后 downloads/cache-stream 均空），证据 `_scratch/g-series/evidence/g3-quit-cleanup.*`；新增 `tests/g3-leftover-cleanup.test.js` 7 例，相关 116/116，全量 375/378（余 3 失败均他会话 WIP）。提交 `5f66879`。详见 `2026-12-22-bt-live-g3-findings.md`。
+- **G3 裁决落实（2026-12-22，主人拍板三项）**：A 多文件 GUI「选集」入口（≥2 视频文件显示；textContent；换文件复用 `stream.getUrl(btih,index,{fromlast:false})`；同 torrent 换文件不删任务，仅离开才回收）；B qBt 默认禁用（package.json/video-config/download-manager 固定码/preload 注释/设置文案）；C 删除 `public/data/boundaries` 3 个 geojson + `public/video/_archive` 21 个文件（共 24 个，逐个显式路径）。落点见 G3 findings §6；提交见该节。
 - G4/G5：未开始。

@@ -43,10 +43,9 @@ const CHANNELS = {
   protocolResolveWebdav: 'stellaflix-video:protocol-resolve-webdav',
   // 下载
   qbtAdd: 'stellaflix-video:qbt-add',
-  // G3 登记（主计划 §6-1「qBt 无任务管理入口」为待主人裁决项）：
-  // qbt-list / qbt-files / qbt-progress 当前无渲染层消费者，但正是未来最小
-  // qBt 任务管理入口（列表·进度·删除）的数据源，故**显式保留**、不擅自移除。
-  // 若主人裁决「接受现状」，再连同 desktop/ipc-video.js 三个 handler 一并下线。
+  // 裁决（2026-12-22）：qBt 默认禁用（package.json stellaflixVideo.qbt.enabled=false，
+  // video-config 缺省即禁用）。download.* 通道**保留**，供用户手动开启 qBt /
+  // 未来任务管理 UI（列表·进度·删除）使用；禁用时 qbt-add 回固定码 QBT_DISABLED，不连接、不静默重试。
   qbtList: 'stellaflix-video:qbt-list',
   qbtFiles: 'stellaflix-video:qbt-files',
   qbtDelete: 'stellaflix-video:qbt-delete',

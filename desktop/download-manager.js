@@ -99,7 +99,7 @@ function isRunning() { return !!_proc && !_proc.killed; }
 
 function start() {
   if (isRunning()) return Promise.resolve(true);
-  if (!_config?.qbt?.enabled) return Promise.reject(new Error('qbt disabled'));
+  if (!_config?.qbt?.enabled) return Promise.reject(new Error('QBT_DISABLED'));
   const exe = _config.qbt.exePath;
   if (!fs.existsSync(exe)) return Promise.reject(new Error('qBittorrent 不存在: ' + exe));
   // D3：先把落盘口令灌进 _config.qbt（重启后就绪轮询的 Basic 认证要用最新凭据），并复位会话

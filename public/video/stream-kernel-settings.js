@@ -131,7 +131,7 @@
     card.appendChild(el('div', 'sfv-tmdb-settings-title', '流式内核设置'));
 
     // ---- 内核选择 ----
-    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核选择（默认 TorrServer，失败自动回落 qBt）'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核选择（默认 TorrServer；选 qBt 需自备 qBittorrent 并开启）'));
     var kernelSel = el('select', 'sfv-tmdb-settings-input');
     kernelSel.setAttribute('data-role', 'stream-kernel');
     for (var k = 0; k < KERNEL_OPTIONS.length; k++) {
@@ -144,7 +144,10 @@
     card.appendChild(kernelSel);
 
     // ---- 模式开关 ----
-    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核模式（默认开启，失败自动回落 qBt）'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核模式（默认开启；失败回落 qBt 需自备 qBittorrent 并开启）'));
+    // 裁决（2026-12-22）：qBt 默认禁用，未开启时内核失败不会连接 qBt。
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      'qBt 完整下载默认禁用：需自备 qBittorrent 并在配置中开启后，内核失败才会回落到完整下载。'));
     var modeSel = el('select', 'sfv-tmdb-settings-input');
     for (var i = 0; i < MODE_OPTIONS.length; i++) {
       var opt = el('option');

@@ -65,6 +65,30 @@
     return STREAM_FALLBACK_ERRORS.indexOf(code) >= 0;
   }
 
+  /*
+   * G3 裁决A：多文件「选集」入口（最小实现）。
+   * 仅当流式任务含 ≥2 个视频文件时渲染；文件名/大小为远端不可信文本，一律 textContent。
+   * 点击换文件走既有 stream.getUrl(btih, index, {fromlast:false})，只重建 overlay/控件条——
+   * **同 torrent 换文件不触发任何删除**；删除语义仍只由关闭/eof/离开该 torrent 驱动。
+   */
+  var EPISODE_VIDEO_EXTS = ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm2ts', 'mpg', 'mpeg', 'm4v'];
+  function episodeExt(name) {
+    var s = String(name || '').toLowerCase();
+    var i = s.lastIndexOf('.');
+    return i >= 0 ? s.slice(i + 1) : '';
+  }
+  function isEpisodeVideo(f) {
+    return EPISODE_VIDEO_EXTS.indexOf(episodeExt(f && f.name)) >= 0;
+  }
+  function formatSize(bytes) {
+    var n = Number(bytes);
+    if (!isNum(n) || n <= 0) return '0 B';
+    if (n < 1024) return String(n) + ' B';
+    if (n < 1048576) return (Math.round(n / 1024 * 10) / 10) + ' KB';
+    if (n < 1073741824) return (Math.round(n / 1048576 * 10) / 10) + ' MB';
+    return (Math.round(n / 1073741824 * 100) / 100) + ' GB';
+  }
+
   function el(tag, id, cls) {
     var n = global.document.createElement(tag);
     if (id) n.setAttribute('id', id);
@@ -77,6 +101,16 @@
     var bridge = opts.bridge;
     var container = opts.container;
     var file = opts.file || {};
+    // G3 裁决A：多文件选集数据（store 文件快照 [{index,name,size}]，顺序即 getUrl 的数组位置）
+    var files = Array.isArray(opts.files) ? opts.files : [];
+    var episodes = [];
+    for (var ei = 0; ei < files.length; ei++) {
+      var ef = files[ei] || {};
+      if (!isEpisodeVideo(ef)) continue;
+      episodes.push({ pos: ei, name: String(ef.name || ('文件 ' + (ei + 1))), size: ef.size });
+    }
+    var showEpisodes = episodes.length >= 2;
+    var currentIndex = Number.isInteger(file.stream_index) ? file.stream_index : 0;
     var hash = opts.hash || '';
     var onClose = typeof opts.onClose === 'function' ? opts.onClose : function () {};
     var onError = typeof opts.onError === 'function' ? opts.onError : function () {};
@@ -297,6 +331,34 @@
       });
     }
 
+    /**
+     * G3 裁决A：同 torrent 换文件——按新 fileIndex 重新取流并重建画面。
+     * 刻意**不调用** stream.remove/deleteStreamTask：切文件不是离开 torrent，
+     * 边看边删只应在关闭/eof/换源（另一 btih）时发生。
+     */
+    function selectEpisode(pos) {
+      if (destroyed || ended || cleaned) return;
+      var btih = file && file.stream_btih;
+      if (!btih) { report(null, '当前任务无流式标识，无法切换文件'); return; }
+      var b = bridge;
+      if (!b || !b.stream || typeof b.stream.getUrl !== 'function') {
+        report(null, '流式桥不可用，无法切换文件');
+        return;
+      }
+      var myGen = gen;
+      Promise.resolve(b.stream.getUrl(btih, pos, { fromlast: false })).then(function (res) {
+        if (stale(myGen)) return;
+        if (!res || !res.ok) { report(null, '获取流式地址失败'); return; }
+        var url = res.data && res.data.url;
+        if (!url) { report(null, '获取流式地址失败'); return; }
+        currentIndex = pos;
+        releaseOverlay();
+        startOverlay({ url: url, profile: 'stream', streamTaskId: res.data && res.data.taskId });
+      }).catch(function (err) {
+        if (!destroyed && myGen === gen) report(err, '获取流式地址失败');
+      });
+    }
+
     // I6：播完面板统一入口——桌面 end-file 事件与轮询推导皆走此；ended/cleaned 双守卫，每次播放仅弹一次。
     // payload.reason: eof=正常播毕（流式任务自动删）；error/quit=非正常结束（不自动删，交面板）。
     function handleEnded(payload) {
@@ -348,6 +410,26 @@
       vol.addEventListener('change', onVolume);
       del.addEventListener('click', deleteTaskAndFiles);
       bar.appendChild(toggleBtn); bar.appendChild(seekEl); bar.appendChild(vol);
+      // G3 裁决A：仅 ≥2 个视频文件时显示「选集」；逐项 textContent，远端文本不进 innerHTML。
+      if (showEpisodes) {
+        var epBox = el('div', '', 'huilian-episodes');
+        epBox.setAttribute('class', 'huilian-episodes'); // el(tag,id,cls) 对空 cls 不写 class，这里显式补
+        var epTitle = el('span', '', 'huilian-episodes-title');
+        epTitle.setAttribute('class', 'huilian-episodes-title');
+        epTitle.textContent = '选集';
+        epBox.appendChild(epTitle);
+        for (var k = 0; k < episodes.length; k++) {
+          (function (ep) {
+            var b = el('button', '', 'huilian-episode' + (ep.pos === currentIndex ? ' active' : ''));
+            b.setAttribute('type', 'button');
+            b.setAttribute('data-index', String(ep.pos));
+            b.textContent = ep.name + ' · ' + formatSize(ep.size);
+            b.addEventListener('click', function () { selectEpisode(ep.pos); });
+            epBox.appendChild(b);
+          }(episodes[k]));
+        }
+        bar.appendChild(epBox);
+      }
       bar.appendChild(del);
       host.appendChild(bar);
       barNode = bar;

@@ -156,7 +156,7 @@
       "hwDecodingBackend": "auto"
     },
     "qbt": {
-      "enabled": true,
+      "enabled": false,
       "exePath": "_up_/resources/qbittorrent/qbittorrent.exe",
       "port": 8080,
       "username": "admin",

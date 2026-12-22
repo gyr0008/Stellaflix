@@ -82,7 +82,9 @@ function init(appPaths) {
       hwDecodingBackend: raw.decoder?.hwDecodingBackend || 'auto',
     },
     qbt: {
-      enabled: raw.qbt?.enabled !== false,
+      // 裁决（2026-12-22）：qBt 默认禁用；仅在 package.json stellaflixVideo.qbt.enabled=true
+      // 时启用。缺省不再回落为启用，避免「未自备 qBittorrent 仍尝试连接」的噪音。
+      enabled: raw.qbt?.enabled === true,
       exePath: resolvePlaceholders(raw.qbt?.exePath || '_up_/resources/qbittorrent/qbittorrent.exe', R),
       port: raw.qbt?.port || 8080,
       // D3：username/password 的 admin/adminadmin 仅是「首启且 credStore 为空」那一次登录的兜底默认，

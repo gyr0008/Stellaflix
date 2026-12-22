@@ -206,6 +206,7 @@
    */
   function describeError(code) {
     var map = {
+      QBT_DISABLED: 'qBt 默认禁用，需自备 qBittorrent 并在设置中开启',
       QBT_UNREACHABLE: '完整下载服务不可达，请检查 qBt 是否在运行',
       QBT_NOT_FOUND: '未找到 qBittorrent 程序',
       QBT_ADD_FAILED: '加入完整下载任务失败',
@@ -443,6 +444,8 @@
       stream_task_id: startSpec.taskId,
       stream_url: startSpec.url
     };
+    // G3 裁决A：把任务文件快照交给播控条，供「选集」列出（≥2 视频文件才显示）。
+    var episodeFiles = Array.isArray(startSpec.files) ? startSpec.files : [];
     // 换源重试复用同一播放层：先销旧 bar（销毁其 overlay），避免双条/双画面。
     if (barApi && typeof barApi.destroy === 'function') {
       try { barApi.destroy(); } catch (e) {}
@@ -452,6 +455,7 @@
       bridge: bridge(),
       container: layer.stage,
       file: file,
+      files: episodeFiles,
       hash: startSpec.btih,
       onClose: function () { api.close(); },
       // 自然播完（eof）后状态行不再需要刷新：停轮询，避免无谓 IPC 往返。
@@ -663,7 +667,7 @@
           if (!url) { fail('BT_URL_FAILED', describeError('BT_URL_FAILED'), c, o, seq); return; }
           mountPlayer({
             btih: btih, index: idx, taskId: ur.data.taskId || d.taskId,
-            url: url, row: d, fromlast: fromlast
+            url: url, row: d, files: Array.isArray(d.files) ? d.files : [], fromlast: fromlast
           }, c, o, seq);
         }).catch(function () {
           if (seq === startSeq) fail('BT_URL_FAILED', describeError('BT_URL_FAILED'), c, o, seq);

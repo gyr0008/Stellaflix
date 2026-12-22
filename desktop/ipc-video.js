@@ -1064,7 +1064,7 @@ function initIpc(options) {
           const pos = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : (existing.selected[0] || 0);
           prewarmStream(liveClient, existing.taskId,
             kernelFileIndexOf(existing, pos), 'cache');
-          return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: pos } };
+          return { ok: true, data: { btih, taskId: existing.taskId, name: existing.name, cached: true, fileIndex: pos, files: Array.isArray(existing.files) ? existing.files : [] } };
         }
         _log('stream cache stale btih=' + btih + ' taskId=' + existing.taskId);
         rt.store.remove(btih, { deleteFiles: false });
@@ -1120,7 +1120,7 @@ function initIpc(options) {
       prewarmStream(client, taskId, kernelFileIndexOf(entry, chosen), 'add');
       return {
         ok: true,
-        data: { btih, taskId, name: entry.name, cached: false, fileIndex: chosen, fileCount: meta.files.length },
+        data: { btih, taskId, name: entry.name, cached: false, fileIndex: chosen, fileCount: meta.files.length, files: entry.files },
       };
     } catch (err) {
       return { ok: false, error: normalizeStreamError(err) };
