@@ -5343,6 +5343,15 @@ let updaterState = 'idle';
 let updaterBusy = false;
 let updaterInstallPending = false;
 // G3：更新安装早退清理只受理一次，避免 preventDefault 后二次 before-quit 形成循环。
+// 标志生命周期（评审 P3-2 评估，2026-12-22）：
+//   - updaterInstallPending：仅 quitAndInstall 同步抛错时在 setImmediate 的 catch 里复位；
+//     正常路径必以进程退出收尾，无需复位。若 quitAndInstall 成功但进程被外部因素留在前台，
+//     pending 仍为 true，后续 before-quit 会再次进入早退分支。
+//   - updaterInstallCleanupStarted：一次性守卫，**刻意不复位**——复位若发生在 app.quit() 之前
+//     会与二次 before-quit 组成 preventDefault 循环；发生在之后则可能对同一退出事件重复清理。
+//   - 边界：cleanupStarted 为真时早退分支直接放行（不再 preventDefault），因此后续退出会落入
+//     全量 dispose 路径，不存在「永久跳过全量 dispose」；仅当 quitAndInstall 未真正触发退出时，
+//     新一轮清理不再自动执行（内核 stop/删除幂等，可由下次 close/start 重试）。属已知边界。
 let updaterInstallCleanupStarted = false;
 let updaterDownloadAttempted = false;
 let updaterLastProgressAt = 0;

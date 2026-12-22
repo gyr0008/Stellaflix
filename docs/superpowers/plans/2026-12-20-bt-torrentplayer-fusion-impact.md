@@ -158,7 +158,7 @@ C1（质量分级/排序增强）不依赖删页，可立即开工；C3（全局
 - **P2 路由/导航能力补测**：新增 `tests/router-nav-generic.test.js`（4 例）覆盖 `router.go/leave`（卸载当前页、清 currentId、无当前页幂等）与「nav 只渲染 home」；`router.js` 头注释同步去「世界 / 2 个分页」表述。
 - **P3 打包去留登记（本次补全重点）**：
   - `public/data/boundaries/china-provinces.geojson`（582KB）、`china-cities.geojson`（1.4KB）、`world-countries.geojson`（1.97MB），合计约 **2.56MB**：C5 后无消费者，原登记「保留」；**主人 2026-12-22 裁决删除，九期 G3 已逐个显式路径 `git rm` 落实**（活代码零引用）。
-  - `public/video/_archive/`（21 文件 / 约 216KB）：历史归档，不参与构建与 test runner，原随 `public/**/*` 进包并登记；**主人 2026-12-22 裁决删除，九期 G3 已逐个显式路径 `git rm` 落实**（含 `build.files` 无需新增排除项）。
+  - `public/video/_archive/`（21 文件 / 约 211KB）：历史归档，不参与构建与 test runner，原随 `public/**/*` 进包并登记；**主人 2026-12-22 裁决删除，九期 G3 已逐个显式路径 `git rm` 落实**（含 `build.files` 无需新增排除项）。
   - `hearthere-3d-earth/`（根目录 7 文件 / 约 72KB）：上游参考源码，根级路径不被 `build.files` 任何条目命中 → **不进安装包**，仅作参考留存。
   - `public/models/lighthouse.glb` / `lighthouse.obj`（约 1.3MB）：世界页 3D 模型，删页后全仓仅 `_archive/` 引用 → 已随本批**物理删除**（二选一取「删除」）。
 - **P3 守卫反向断言**：`tests/platform-login-removal.test.js` ⑤ 补 `/api/world/*` REMOVED 守卫「已下线、不得回潮」反证；守卫计数报文去掉世界页口径。

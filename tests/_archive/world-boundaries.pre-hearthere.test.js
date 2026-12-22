@@ -1,6 +1,14 @@
 'use strict';
 
 /**
+ * 【inert 历史台账，不参与全量回归】
+ * run-all（tests/run-all.js）只枚举 tests/*.test.js（非递归），tests/_archive 一律不执行。
+ * 关联模块 public/video/world-boundaries.js 与 public/data/boundaries/*.geojson 已于
+ * 2026-12-22 九期 G3 裁决C 逐个显式路径删除（见 docs/superpowers/plans/2026-12-22-bt-live-g3-findings.md §6-C）。
+ * 本文件仅留档，禁止直接复用；如需重跑须先恢复上述被删模块与数据。
+ */
+
+/**
  * 世界页 Task 5 — 边界层 Cesium→MapLibre 移植（public/video/world-boundaries.js）
  * 运行：node --test tests/world-boundaries.test.js
  *

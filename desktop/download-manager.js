@@ -302,8 +302,17 @@ async function addTorrent(opts) {
   return res.body;
 }
 
+/**
+ * 裁决（2026-12-22）B：qBt 默认禁用。查询/删除通道与 addTorrent 同口径——
+ * 未启用一律回固定码 QBT_DISABLED，绝不裸连 127.0.0.1:8080（避免禁用态产生连接尝试）。
+ */
+function assertQbtEnabled() {
+  if (!_config || !_config.qbt || _config.qbt.enabled !== true) throw new Error('QBT_DISABLED');
+}
+
 /** 列出任务 */
 async function listTorrents(filter) {
+  assertQbtEnabled();
   await _login();
   const q = filter ? '?filter=' + filter : '';
   const res = await _http('GET', '/api/v2/torrents/info' + q);
@@ -312,6 +321,7 @@ async function listTorrents(filter) {
 
 /** 取任务文件列表 */
 async function getTorrentFiles(hash) {
+  assertQbtEnabled();
   await _login();
   const res = await _http('GET', '/api/v2/torrents/files?hash=' + encodeURIComponent(hash));
   try { return JSON.parse(res.body); } catch (e) { return []; }
@@ -319,6 +329,7 @@ async function getTorrentFiles(hash) {
 
 /** 删除任务 + 本地文件（对齐 PDF 看完即删） */
 async function deleteTorrent(hash, deleteFiles) {
+  assertQbtEnabled();
   await _login();
   const qs = 'hashes=' + encodeURIComponent(hash) + '&deleteFiles=' + (deleteFiles === false ? 'false' : 'true');
   const res = await _http('POST', '/api/v2/torrents/delete', qs);
@@ -335,6 +346,7 @@ async function pauseResume(hash, pause) {
 
 /** 取任务进度（0-100） */
 async function getProgress(hash) {
+  assertQbtEnabled();
   const files = await getTorrentFiles(hash);
   if (!files.length) return 0;
   const total = files.reduce((a, f) => a + (f.size || 0), 0);

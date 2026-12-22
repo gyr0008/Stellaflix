@@ -32,7 +32,7 @@
   var DEFAULT_CACHE_BYTES = 10 * GIB;
   var DEFAULT_TS_CACHE_BYTES = 64 * MIB;
   var MODE_OPTIONS = [
-    { value: 'off', label: '关闭（完全使用 qBt）' },
+    { value: 'off', label: '关闭（完全使用 qBt；需自备 qBittorrent，并在包配置 stellaflixVideo.qbt.enabled=true 后重启）' },
     { value: 'gray', label: '灰度（仅流式友好任务走内核）' },
     { value: 'on', label: '开启（默认流式，失败回落 qBt）' },
   ];
@@ -131,7 +131,7 @@
     card.appendChild(el('div', 'sfv-tmdb-settings-title', '流式内核设置'));
 
     // ---- 内核选择 ----
-    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核选择（默认 TorrServer；选 qBt 需自备 qBittorrent 并开启）'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核选择（默认 TorrServer；选 qBt 需自备 qBittorrent，并在包配置 stellaflixVideo.qbt.enabled=true 后重启）'));
     var kernelSel = el('select', 'sfv-tmdb-settings-input');
     kernelSel.setAttribute('data-role', 'stream-kernel');
     for (var k = 0; k < KERNEL_OPTIONS.length; k++) {
@@ -144,10 +144,11 @@
     card.appendChild(kernelSel);
 
     // ---- 模式开关 ----
-    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核模式（默认开启；失败回落 qBt 需自备 qBittorrent 并开启）'));
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '内核模式（默认开启；失败回落 qBt 需自备 qBittorrent，并在包配置 stellaflixVideo.qbt.enabled=true 后重启）'));
     // 裁决（2026-12-22）：qBt 默认禁用，未开启时内核失败不会连接 qBt。
+    // 设置层不提供启用开关（保持裁决最小面）：启用只能改包配置并重启。
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
-      'qBt 完整下载默认禁用：需自备 qBittorrent 并在配置中开启后，内核失败才会回落到完整下载。'));
+      'qBt 完整下载默认禁用：需自备 qBittorrent，并在包配置 stellaflixVideo.qbt.enabled=true 后重启；开启后内核失败才会回落到完整下载。'));
     var modeSel = el('select', 'sfv-tmdb-settings-input');
     for (var i = 0; i < MODE_OPTIONS.length; i++) {
       var opt = el('option');

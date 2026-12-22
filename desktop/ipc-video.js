@@ -594,7 +594,8 @@ async function readKernelTorrentsSavePath(rt, client) {
  *     语义）：UseDisk=true 时引擎把分片落在 <TorrentsSavePath>/<btih>，与 store 目录
  *     （<cacheDir>/stream/<btih>）不是同一处，仅靠 store.remove 删不到该处（G1 quit-cleanup 实测残留）；
  *   - 待删 btih = 索引条目 ∪ store 磁盘目录 ∪ 引擎 list 可见任务（覆盖 forget 残留账本与孤儿）；
- *   - 引擎 remove 失败的条目**保留 store 记账**（下次 close/start 可重试），不谎报已清；
+ *   - 引擎 remove 回执非 ok 的条目经 client.list 快照复核：引擎已无该任务则本地照清，
+ *     仍在引擎列表才**保留 store 记账**（下次 close/start 可重试），不谎报已清；
  *   - 停内核后仍清 store 索引与本地目录；引擎落盘目录再按 TorrentsSavePath 兜底清扫
  *     （内核不可用时直接删目录；内核在运行且 remove 成功时引擎已删，此处幂等无害）；
  *   - qBt「完整下载」任务在另一条链路（download.*），不受影响；
@@ -638,7 +639,7 @@ async function shutdownStreamRuntime() {
     }
   } catch (_) { /* 引擎诊断失败不阻断清理 */ }
 
-  // ① 停内核前经引擎删除通道逐个 remove(deleteFiles=true)；失败保留记账
+  // ① 停内核前经引擎删除通道逐个 remove(deleteFiles=true)；失败先挂 retained 待复核
   const retained = [];
   if (canUseEngine) {
     for (const btih of candidates) {
@@ -646,6 +647,29 @@ async function shutdownStreamRuntime() {
         const rr = await client.remove(btih, { deleteFiles: true });
         if (!rr || !rr.ok) retained.push(btih);
       } catch (_) { retained.push(btih); }
+    }
+    // G3 评审 P3-1：回执非 ok ≠ 删除失败。用引擎 list 快照区分两种情形：
+    //   - 已不在引擎列表 → 引擎确认无此任务（remove 实际生效/forget 残留账本），本地可清；
+    //   - 仍在引擎列表   → 删除确实失败，保留 store 记账待下次 close/start 重试。
+    // 快照读不到（内核异常/list 失败）时保守保留，绝不谎报已清。
+    if (retained.length && client && typeof client.list === 'function') {
+      let remaining = null;
+      try {
+        const lr = await client.list();
+        if (lr && lr.ok && Array.isArray(lr.data)) {
+          const set = new Set();
+          for (const t of lr.data) {
+            const n = streamBtih.normalizeBtih(t && (t.infoHash || t.hash));
+            if (n) set.add(n);
+          }
+          remaining = set;
+        }
+      } catch (_) { remaining = null; }
+      if (remaining) {
+        const stillRetained = retained.filter((b) => remaining.has(b));
+        retained.length = 0;
+        retained.push(...stillRetained);
+      }
     }
   }
 

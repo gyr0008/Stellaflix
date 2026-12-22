@@ -1757,6 +1757,20 @@ body.sfv-plex-immersive .sfv-browse-body {
 .huilian-bar input[type="range"] { accent-color: rgb(var(--fc-accent-rgb, 60,120,220)); height: 24px; cursor: pointer; }
 #huilian-seek { flex: 1 1 220px; min-width: 140px; }
 #huilian-vol { flex: 0 0 110px; width: 110px; }
+/* G3 裁决A：多文件「选集」控件——整行排布、限宽换行，当前集强调色描边；
+   长列表在控件盒内滚动，避免撑破播放层/视口。 */
+.huilian-episodes {
+  flex-basis: 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  min-width: 0; max-height: 32vh; overflow-y: auto; padding-top: 6px;
+  border-top: 1px dashed rgba(255,255,255,.1);
+}
+.huilian-episodes-title { flex: 0 0 auto; font-size: 12px; color: rgba(232,236,239,.6); }
+.huilian-episode { max-width: 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.huilian-episode.active {
+  background: rgba(var(--fc-accent-rgb, 60,120,220), .34);
+  border: 1px solid rgba(var(--fc-accent-rgb, 60,120,220), .6);
+  color: #fff;
+}
 /* 播完 / mpv 进程退出降级面板：整行换到控件条下方 */
 .huilian-done-panel, .huilian-degraded-panel {
   flex-basis: 100%; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -4366,6 +4380,8 @@ body.video-space-active #empty-home .home-grid .home-card-label {
   display: flex; flex-direction: column; gap: 12px;
   padding: 24px; box-sizing: border-box;
   background: rgba(8, 10, 14, .94);
+  /* G3：多集/长列表时播放层整体可滚动，避免超出视口后无法到达底部控件 */
+  max-height: 100vh; overflow-y: auto;
 }
 .sfv-torrent-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .sfv-torrent-title { font-size: 15px; font-weight: 600; color: var(--fc-ink, #e8ecef); overflow-wrap: anywhere; }

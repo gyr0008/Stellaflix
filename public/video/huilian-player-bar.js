@@ -338,6 +338,15 @@
      */
     function selectEpisode(pos) {
       if (destroyed || ended || cleaned) return;
+      // 越界/非法：只接受「已渲染选集」的位置（与 episodes 同源），拒绝任何未列出的 index
+      if (!Number.isInteger(pos) || pos < 0) { report(null, '所选文件不存在'); return; }
+      var target = null;
+      for (var k = 0; k < episodes.length; k++) {
+        if (episodes[k].pos === pos) { target = episodes[k]; break; }
+      }
+      if (!target) { report(null, '所选文件不存在'); return; }
+      // 短路：点击当前集不重复取流/重建（避免无谓 IPC 与画面闪断）
+      if (pos === currentIndex) return;
       var btih = file && file.stream_btih;
       if (!btih) { report(null, '当前任务无流式标识，无法切换文件'); return; }
       var b = bridge;
@@ -348,12 +357,21 @@
       var myGen = gen;
       Promise.resolve(b.stream.getUrl(btih, pos, { fromlast: false })).then(function (res) {
         if (stale(myGen)) return;
+        // 取流失败：旧播放与任务原样保留（现有行为），控件条仍在，可再次选集
         if (!res || !res.ok) { report(null, '获取流式地址失败'); return; }
         var url = res.data && res.data.url;
         if (!url) { report(null, '获取流式地址失败'); return; }
+        // 切换成功语义：先同步当前集索引（file.stream_index 供关闭/重试复用）
         currentIndex = pos;
-        releaseOverlay();
-        startOverlay({ url: url, profile: 'stream', streamTaskId: res.data && res.data.taskId });
+        if (file) file.stream_index = pos;
+        // 时序（G3 评审）：先 await 旧 overlay 销毁，再建了新画面；
+        // 若重建失败则补回控件条（含选集），保证仍有重试入口，不会卡在无条状态。
+        return Promise.resolve(releaseOverlay()).then(function () {
+          if (destroyed || isStale()) return;
+          startOverlay({ url: url, profile: 'stream', streamTaskId: res.data && res.data.taskId }, function () {
+            if (!destroyed && !ended && !cleaned) mountDom();
+          });
+        });
       }).catch(function (err) {
         if (!destroyed && myGen === gen) report(err, '获取流式地址失败');
       });
@@ -524,7 +542,7 @@
       }).catch(function (err) { if (!destroyed) report(err, '销毁播放窗口失败'); });
     }
 
-    function startOverlay(src) {
+    function startOverlay(src, onFailed) {
       var myGen = gen;
       if (src) lastStartSrc = src; // 记录本次起播源，供断线「重试」复用
       var r = rect() || { x: DEFAULT_RECT.x, y: DEFAULT_RECT.y, width: DEFAULT_RECT.width, height: DEFAULT_RECT.height };
@@ -545,7 +563,11 @@
           if (late && typeof player.destroyOverlay === 'function') Promise.resolve(player.destroyOverlay(late)).catch(function () {});
           return;
         }
-        if (!res || !res.ok) { report(res, '无法启动播放'); return; }
+        if (!res || !res.ok) {
+          report(res, '无法启动播放');
+          if (typeof onFailed === 'function') onFailed(); // 调用方（选集切换）补回控件条入口
+          return;
+        }
         playerId = res.data.playerId;
         lastTimeEventAt = -1e9; lastDurEventAt = -1e9; // 新 overlay：清事件窗，立即启用轮询兜底
         mountDom();
@@ -553,7 +575,10 @@
         if (container && container.setAttribute) container.setAttribute('data-playing', '1');
         sync(true); // 创建时视口坐标≠屏幕坐标：立即强制校正一次 overlay bounds
         timer = global.setInterval(function () { sync(false); pollProgress(); }, SYNC_INTERVAL_MS);
-      }).catch(function (err) { if (!destroyed && myGen === gen) report(err, '无法启动播放'); });
+      }).catch(function (err) {
+        if (!destroyed && myGen === gen) report(err, '无法启动播放');
+        if (typeof onFailed === 'function') onFailed();
+      });
     }
 
     // bounds 跟随：resize / 滚动（含容器内部滚动，capture 捕获）都走同一节流同步

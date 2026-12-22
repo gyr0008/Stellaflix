@@ -118,7 +118,7 @@ test('G3-①：停内核前对 store∪磁盘 ∪ 引擎任务逐个 client.remo
   assert.deepStrictEqual(arr(r.retained), [], '无失败时不保留记账');
 });
 
-test('G3-①：引擎 remove 失败的条目保留 store 记账（不谎报已清），其余照常清理', async () => {
+test('G3-①：remove 回执失败且引擎快照仍含该任务——保留 store 记账（不谎报已清）', async () => {
   const mod = loadIpc();
   const storeRemoved = [];
   const store = {
@@ -127,10 +127,11 @@ test('G3-①：引擎 remove 失败的条目保留 store 记账（不谎报已�
     streamRoot: () => '',
     remove: (b, o) => { storeRemoved.push([b, o.deleteFiles]); return true; },
   };
+  // 引擎 list 两次都含 A：复核快照判定「删除确实失败」→ 保留记账
   const kernel = {
     state: { running: true },
     client: {
-      list: async () => ({ ok: true, data: [] }),
+      list: async () => ({ ok: true, data: [{ infoHash: A }] }),
       settingsGet: async () => ({ ok: true, data: {} }),
       remove: async (h) => (h === A ? { ok: false, error: 'BUSY' } : { ok: true }),
     },
@@ -138,9 +139,39 @@ test('G3-①：引擎 remove 失败的条目保留 store 记账（不谎报已�
   };
   mod._setStreamRuntimeForTest({ cfg: {}, store, kernel });
   const r = await mod.shutdownStreamRuntime();
-  assert.deepStrictEqual(arr(storeRemoved), [[B, true]], '仅成功项清 store');
+  assert.deepStrictEqual(arr(storeRemoved), [[B, true]], '仅引擎确认已删除项清 store');
   assert.deepStrictEqual(arr(r.removed), [B]);
-  assert.deepStrictEqual(arr(r.retained), [A], '失败项保留记账，下次可重试');
+  assert.deepStrictEqual(arr(r.retained), [A], '引擎仍含该任务：保留记账，下次可重试');
+});
+
+test('G3-①：remove 回执非 ok 但引擎确认已无该任务——本地 store/目录仍清扫', async () => {
+  const mod = loadIpc();
+  const root = tmpDir('retained');
+  const storeRoot = path.join(root, 'cache', 'stream');
+  fs.mkdirSync(path.join(storeRoot, A), { recursive: true });
+  let listCalls = 0;
+  const store = {
+    list: () => [{ btih: A }],
+    diskBtihs: () => [A],
+    streamRoot: () => storeRoot,
+    remove: () => true,
+  };
+  const kernel = {
+    state: { running: true },
+    client: {
+      // 首次枚举含 A；remove 后复核快照为空 → 引擎确认无此任务
+      list: async () => { listCalls += 1; return { ok: true, data: listCalls === 1 ? [{ infoHash: A }] : [] }; },
+      settingsGet: async () => ({ ok: true, data: {} }),
+      remove: async () => ({ ok: false, error: 'REMOVE_TIMEOUT' }),
+    },
+    stop: async () => {},
+  };
+  mod._setStreamRuntimeForTest({ cfg: {}, store, kernel });
+  const r = await mod.shutdownStreamRuntime();
+  assert.deepStrictEqual(arr(r.retained), [], '引擎确认无任务时不得保留记账');
+  assert.ok(r.removed.indexOf(A) >= 0, '应清 store 索引');
+  assert.deepStrictEqual(fs.readdirSync(storeRoot), [], '本地流目录也应兜底清扫');
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 test('G3-①：双目录兜底——store 流目录与引擎 TorrentsSavePath 残留均被清扫', async () => {
@@ -274,5 +305,19 @@ test('G3-③：qBt 默认禁用——package.json 关闭、video-config 缺省�
   assert.strictEqual(cfg.qbt.enabled, false, 'package.json 未显式开启时 video-config 必须禁用');
   const dm = require('../desktop/download-manager');
   dm.setConfig({ qbt: { enabled: false } });
-  await assert.rejects(() => dm.start(), /QBT_DISABLED/, '禁用时 start 应回固定码且不连接');
+  // 禁用态所有 qBt 通道（含查询/删除）一律回固定码，且不得发起任何 HTTP 连接（不直连 8080）
+  const http = require('node:http');
+  const origRequest = http.request;
+  let requested = 0;
+  http.request = function () { requested += 1; return origRequest.apply(http, arguments); };
+  try {
+    await assert.rejects(() => dm.start(), /QBT_DISABLED/, '禁用时 start 应回固定码且不连接');
+    await assert.rejects(() => dm.listTorrents('all'), /QBT_DISABLED/, '禁用时 listTorrents 应回固定码');
+    await assert.rejects(() => dm.getTorrentFiles(A), /QBT_DISABLED/, '禁用时 getTorrentFiles 应回固定码');
+    await assert.rejects(() => dm.deleteTorrent(A, true), /QBT_DISABLED/, '禁用时 deleteTorrent 应回固定码');
+    await assert.rejects(() => dm.getProgress(A), /QBT_DISABLED/, '禁用时 getProgress 应回固定码');
+    assert.strictEqual(requested, 0, '禁用态不得发起任何 qBt HTTP 请求');
+  } finally {
+    http.request = origRequest;
+  }
 });

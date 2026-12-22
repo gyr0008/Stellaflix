@@ -206,7 +206,7 @@
    */
   function describeError(code) {
     var map = {
-      QBT_DISABLED: 'qBt 默认禁用，需自备 qBittorrent 并在设置中开启',
+      QBT_DISABLED: 'qBt 默认禁用，需自备 qBittorrent，并在包配置 stellaflixVideo.qbt.enabled=true 后重启',
       QBT_UNREACHABLE: '完整下载服务不可达，请检查 qBt 是否在运行',
       QBT_NOT_FOUND: '未找到 qBittorrent 程序',
       QBT_ADD_FAILED: '加入完整下载任务失败',

@@ -27,7 +27,7 @@
 ### ③ `preload-video.js` qbt-list/qbt-files/qbt-progress——按裁决改为「qBt 默认禁用、通道保留」
 
 - 原结论（保留待裁决）已被主人 2026-12-22 裁决取代：**qBt 默认禁用**（B）。`package.json` `stellaflixVideo.qbt.enabled=false`，`desktop/video-config.js` 缺省即禁用（`=== true` 才启用），未自备 qBittorrent 时不再尝试连接。
-- `download-manager.start()` 禁用时回固定码 `QBT_DISABLED`（不再裸 message `qbt disabled`）；`torrent-playback.describeError` 补中文映射「qBt 默认禁用，需自备 qBittorrent 并在设置中开启」。
+- `download-manager.start()` 禁用时回固定码 `QBT_DISABLED`（不再裸 message `qbt disabled`）；`torrent-playback.describeError` 补中文映射「qBt 默认禁用，需自备 qBittorrent，并在包配置 `stellaflixVideo.qbt.enabled=true` 后重启」。
 - `preload-video.js` CHANNELS 上方注释改写为「qBt 默认禁用；download.* 通道保留供手动开启/未来 UI」，三通道与 ipc-video 三 handler 仍保留（锁契约）。
 - 落点：`desktop/preload-video.js`、`desktop/download-manager.js`、`desktop/video-config.js`、`package.json`、`public/video/torrent-playback.js`、`public/video/stream-kernel-settings.js`；`tests/g3-leftover-cleanup.test.js` 同步锁定。
 
@@ -39,19 +39,21 @@
 ## 3. 登记清单（不改行为）
 
 - **`makeAddParams`**：全仓 grep 为零，确认随 queue 页退役（回落判定由 bar 内联表与 route.js 承担）。
-- **qBt exe 缺失 + 默认启用**：`package.json:159-168` `enabled=true`、`exePath=_up_/resources/qbittorrent/qbittorrent.exe`，该目录不存在且未进 `build.extraResources`/`files`；任何 qBt 回落不可用。随包投放 or 关闭默认待主人裁决。
-- **多文件 BT 无 GUI 选集入口**：`stream.getUrl(btih,fileIndex)` 与 store `files[]` 已具备能力（G1 桥级验证两 index 取流互异），播放器/播放层无选集控件。缺失功能待裁决。
+- **qBt exe 缺失 + 默认启用**：**已由裁决 B 落实（见 §6-B）**——qBt 默认禁用；exe 缺失项收敛为「需自备 qBittorrent」的可执行口径，不再要求随包投放。
+- **多文件 BT 无 GUI 选集入口**：**已由裁决 A 落实（见 §6-A）**——`huilian-player-bar.js` 新增 `.huilian-episodes` 选集控件，≥2 视频文件时渲染。
 - **资产体积（已删除，裁决C）**：`public/data/boundaries/world-countries.geojson`、`china-provinces.geojson`、`china-cities.geojson`（合计约 2.5MB）与 `public/video/_archive/` 21 个文件（约 211KB）已按主人裁决**逐个显式路径删除**（`git rm -- <精确路径>`，无通配符/递归）；删前核对 `public/desktop/server/tests/scripts/build/package.json` 活代码零引用（仅 docs 与 tests/_archive 历史命中）。落点见 §6-C。
 - **accs.db BasicAuth 明文**：TorrServer `--httpauth` 账户落 `<dataDir>/accs.db`（`StellaMedia/stream-kernel/`），stop 不清理、Windows 无 0600 保证。处置待裁决。
 - **并发会话模块计数钉桩失败**：`tests/bundle-modules.test.js`、`tests/platform-login-removal.test.js` 仍钉 134，现场 135（`public/js/modules/03-beat/07-style-probe.js` 未提交 WIP）。归属该模块维护者，G3 未动。
 
 ## 4. 测试与全量回归
 
-- 新增 `tests/g3-leftover-cleanup.test.js` 7 例；裁决落实新增 `tests/g3-multifile-selector.test.js` 4 例、`tests/b5-torrent-playback.test.js` A2 接线 1 例、`g3-leftover-cleanup` 增 qBt 默认禁用 1 例（累计 8 例）；相关集合（c3/g3/stream-kernel-ipc/b3/b3-torrserver/video-reform-c1/quality-probe-ipc/local-library-db-stats-ipc）**116/116 通过**，日志 `_scratch/g-series/evidence/g3-unit.log`。
-- 全量 `node tests/run-all.js`：**377/379**；2 个失败均为他会话 WIP，与本批无关：
+- 用例规模：`tests/g3-leftover-cleanup.test.js` 8 例（含 retained 引擎快照复核、qBt 四通道守卫）；裁决落实 `tests/g3-multifile-selector.test.js` 11 例（CSS 存在性/当前集短路/切换时序与索引同步/取流失败保留现场/重建失败补回控件条/白名单 parity/越界钉桩等）、`tests/b5-torrent-playback.test.js` A2 接线 1 例。相关集合（c3/g3/stream-kernel-ipc/b3/b3-torrserver/video-reform-c1/quality-probe-ipc/local-library-db-stats-ipc）**116/116 通过**，日志 `_scratch/g-series/evidence/g3-unit.log`。
+- 全量 `node tests/run-all.js`：**首跑（G3 收尾，提交 `5f66879`）375/378（3 失败）**；**终跑（裁决落实 + 本次评审返修后）377/379（稳定 2 失败）**。稳定失败均为他会话 WIP，与本批无关：
   - `bundle-modules.test.js` / `platform-login-removal.test.js`：模块计数 135≠134（`public/js/modules/03-beat/07-style-probe.js` 并发未提交 WIP）。
-  - （G3 首跑时的 `video-bundle-scripts.test.js` 产物过期已随并发会话重建消失。）
+  - 并发会话占口期间，`local-api-origin-guard` / `lx-metadata-routes` / `folia-static-surface` / `drpy-*` 等端口类用例会偶发 `EADDRINUSE`；单独复跑均通过，非本批引入。
+  - 本批改动 `public/video` 源文件后已 `node scripts/bundle-video-scripts.js` 重建产物，`video-bundle-scripts.test.js` 恢复通过（否则报产物过期）。
 - 本批曾触发并修复一处契约 proximity 回归：`local-library-db-stats-ipc.test.js` 要求 `before-quit` 起始 1500 字符内出现 `closeLocalLibraryStore`；G3 将 updater 早退逻辑抽为独立 helper 后恢复通过。
+- **真机项（补登）**：① updater 早退清盘时序——`quitAndInstall` 有界清理（mpv→内核 stop→store/磁盘）落地后安装器方可接管；② 多文件选集 GUI 观感——长名截断/限宽换行/超高滚动/当前集高亮/切换时延。
 
 ## 5. 提交
 
@@ -74,8 +76,8 @@
 ### B. qBt 默认禁用
 
 - `package.json` `stellaflixVideo.qbt.enabled=false`（注：裁决文称 `build.toolsets.qbt`，实际配置路径为 `stellaflixVideo.qbt`，已按真实路径落实）；`desktop/video-config.js` 缺省改为「显式 `=== true` 才启用」，缺配置也不回落启用。
-- 禁用链路核对：启动仅 `setConfig/cleanOrphans`，不自动连接；`qbt-add` 触发时 `download.start()` 回固定码 **`QBT_DISABLED`**（替代裸 message），经 `describeError` 呈现「qBt 默认禁用，需自备 qBittorrent 并在设置中开启」；无未捕获异常、无静默重试。
-- 设置文案：内核选择/模式说明补「qBt 需自备 qBittorrent 并开启」，并新增独立提示行。`preload-video.js` 保留注释改写为「qBt 默认禁用；download.* 通道保留供手动开启/未来 UI」。
+- 禁用链路核对：启动仅 `setConfig/cleanOrphans`，不自动连接；`qbt-add` 触发时 `download.start()` 回固定码 **`QBT_DISABLED`**（替代裸 message）；查询/删除通道 `listTorrents/getTorrentFiles/deleteTorrent/getProgress` 同口径回 `QBT_DISABLED`，禁用态零 HTTP 连接（不直连 8080）。`describeError` 呈现可执行口径「qBt 默认禁用，需自备 qBittorrent，并在包配置 `stellaflixVideo.qbt.enabled=true` 后重启」；无未捕获异常、无静默重试。
+- 设置文案：内核选择/模式说明与 mode=off 标签统一为可执行口径「需自备 qBittorrent，并在包配置 `stellaflixVideo.qbt.enabled=true` 后重启」，并新增独立提示行；**不新增设置开关**（保持裁决最小面）。`preload-video.js` 保留注释改写为「qBt 默认禁用；download.* 通道保留供手动开启/未来 UI」。
 - 落点：`package.json`、`desktop/video-config.js`、`desktop/download-manager.js`、`desktop/preload-video.js`、`public/video/stream-kernel-settings.js`、`public/video/torrent-playback.js`；`tests/g3-leftover-cleanup.test.js` ③ 同步。
 
 ### C. 删除孤儿资产
@@ -83,4 +85,17 @@
 - 删除 24 个文件（合计约 2.7MB）：`public/data/boundaries/{china-cities,china-provinces,world-countries}.geojson`（3）+ `public/video/_archive/` 全部 21 个文件；全部 `git rm -- <精确路径>` 逐个显式列出，无通配符/递归 `-r`；两个空目录已随之消失。
 - 删前核对：`git grep -i boundaries|geojson|_archive` 在 `public/js`、`public/video`、`public/index.html`、`desktop`、`server.js`、`tests`、`scripts`、`build`、`package.json` 活代码零引用；仅 docs 历史与 `tests/_archive/`、`public/video/_archive/` 自身命中（随删/历史）。`package.json build.files` 走 `public/**/*` 通配，无显式白名单条目需要清理；`tests/b3-main-thread-worker-ipc-guard.test.js` 的 `_archive` 排除项保留（防御性，无副作用）。
 - 落点：上述 24 个路径 + `docs` 遗留条目（主计划 §6-3、impact §14-P3、G3 findings §3、CHANGELOG）更新为「已删除」。
+
+## 7. G3 评审返修（2026-12-22）
+
+按评审清单逐项落地（被修范围 `5f66879..f00c0c2`）：
+
+1. **qBt 文案可执行化**：`public/video/stream-kernel-settings.js` 的内核选择/模式说明与 mode=off 标签、`public/video/torrent-playback.js` 的 `describeError.QBT_DISABLED` 统一为可执行口径「需自备 qBittorrent，并在包配置 `stellaflixVideo.qbt.enabled=true` 后重启」；**不新增设置开关**（保持裁决最小面）。
+2. **选集控件样式**：`public/video/player.css` 增 `.huilian-episodes`（整行排布/限宽换行/限高滚动）与 `.huilian-episode.active`（强调底色+边框）；`.sfv-torrent-layer` 增 `max-height:100vh; overflow-y:auto` 防多集超出视口；`tests/g3-multifile-selector.test.js` 加样式存在性断言。
+3. **selectEpisode 时序与短路**：`public/video/huilian-player-bar.js` 改为 `await releaseOverlay()` 后再 `startOverlay()`；点击已选中集短路；越界 pos 校验；切换后同步 `file.stream_index`/`currentIndex`；取流失败保留旧现场，重建失败补回控件条入口。
+4. **qBt 查询通道守卫**：`desktop/download-manager.js` 的 `listTorrents/getTorrentFiles/deleteTorrent/getProgress` 在 `!enabled` 时回固定码 `QBT_DISABLED`（与 addTorrent 一致），禁用态零 HTTP 连接。
+5. **白名单 parity**：新增 `EPISODE_VIDEO_EXTS` 与 `STREAM_VIDEO_EXTS` 一致性用例（渲染层与主进程同源）。
+6. **退出清理 retained 分支（P3-1）**：`desktop/ipc-video.js` 的 `shutdownStreamRuntime` 对引擎 remove 回执非 ok 的条目用 `client.list` 快照复核——引擎确认无该任务则本地 store/目录照扫，仅引擎仍含该任务才保留记账；补两条用例。
+7. **文档统一**：findings §3 两条陈旧遗留改口径；主计划 §7 与本 findings §4 的全量数字统一并标首跑/终跑；八期 §4.3 资产两条回填「已删除」；CHANGELOG v0.1.5 补「需先启用 qBt」、`_archive` 体积统一 211KB；补登 updater 早退清盘与选集 GUI 观感为真机项；`tests/_archive` 历史用例标 inert 并注释。
+8. **updater 标志复位（P3-2）**：评估结论为**刻意不复位**（复位会与二次 before-quit 组成 preventDefault 循环；且 cleanupStarted 为真时早退分支放行、后续退出仍走全量 dispose，不存在永久跳过），边界写入 `desktop/main.js` 注释与本节登记。
 

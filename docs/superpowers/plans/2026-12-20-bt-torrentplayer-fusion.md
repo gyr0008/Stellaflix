@@ -222,13 +222,15 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 6. **退出即删清盘**：关闭窗口时残留流式任务按 `remove(deleteFiles=true)` 清空（对内核未启动/索引缺失容错），磁盘无残留、索引无脏条目。
 7. **qBt 自动转连通与收尾**：qbt-add 首启改密/连不上时 UI 只呈现固定中文文案、日志不含原文；addTorrent 返回 ok 后 qBt 任务在列表可见、已入队流式任务回收无残留、层/bar 收起时机正确；同一 magnet 不重复入队；bar 停滞按钮「自动失败→同轮重试」可达且有反馈。
 8. **公网 swarm（沿用六期）**：真实公网种子的起播时间、Range seek、弱网与大文件表现。
+9. **updater 早退清盘时序（九期 G3 补登）**：`quitAndInstall` 触发的 before-quit 有界清理（先收 mpv → 内核 stop → store/磁盘清扫）须在安装器接管前完成；退出后 `downloads` 与流式缓存无残留，更新正常落地。
+10. **多文件选集 GUI 观感（九期 G3 补登）**：≥2 视频文件时控件条出现「选集」；长名截断/限宽换行、超高可滚动、当前集强调高亮；切换时旧画面销毁后重建，失败可重试且不误删任务。
 
 ### 4.3 遗留汇总（集中登记，待后续批/主人裁决）
 
 1. **C2 预热暂缓**：内核侧 `streamUrl(...,{preload})`/`prefetch(hash)` 通道已具备（impact §7/§12），但 `ipc-video.getUrl` 未透传 preload，且本期默认不做；如需启用需单开批并设计「未观看任务」生命周期与清理。
 2. **qBt 无任务管理入口**：自动转/完整下载产生的 qBt 任务没有应用内列表、进度、删除、打开入口（§0.9 明确不补 UI），用户只能去 qBt 自身界面管理。
-3. **geojson 打包去留**：`public/data/boundaries/{china-provinces,china-cities,world-countries}.geojson` 合计约 2.56MB，删世界页后已无消费者，但仍在 `public/**/*` 打包范围内；数据不可再生，去留待主人裁决。
-4. **`_archive` 打包去留**：`public/video/_archive/`（21 文件 / 约 216KB）不参与构建与测试，但随 `public/**/*` 进包；若剔除需在 `build.files` 增加排除项（打包口径变更）。
+3. **geojson 打包去留（已删除，历史台账）**：`public/data/boundaries/{china-provinces,china-cities,world-countries}.geojson` 合计约 2.56MB，删世界页后已无消费者；**主人 2026-12-22 裁决删除，九期 G3 已逐个显式路径落实**（见 `2026-12-22-bt-live-g3-findings.md` §6-C）。
+4. **`_archive` 打包去留（已删除，历史台账）**：`public/video/_archive/`（21 文件 / 约 211KB）不参与构建与测试，原随 `public/**/*` 进包；**已随裁决C 删除**，`build.files` 走 `public/**/*` 通配，无需新增排除项。
 5. **`preload-video.js` 死白名单**：`qbtList/qbtFiles/qbtProgress` 三个 IPC 通道暂无幸存 UI 消费，仅登记不擅动。
 6. **`makeAddParams` 随页退役**：原 `huilian-queue.js` 的 `makeAddParams` 已随 C4 删页自然消失（现仓 grep 为零），回落判定由 `torrent-playback`/bar 内联表与 `route.js` 承担。
 7. **eof 后播放层未自动收起**：流式任务播毕已自动删任务+文件，但 bar/overlay 仍停留、画面静止需手动关闭（C3 登记，C4/C6 评估未改）。
