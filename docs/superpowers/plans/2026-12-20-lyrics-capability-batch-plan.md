@@ -208,7 +208,8 @@
 - **B7 已完成**：提交 `9de35c3`（serializer 清理 CR/LF/孤立 CR/NUL 折叠为单空格 + `parseLyricText` 时间标签改行首锚定，多前导标签重复行语义不变；补回环、`[合唱]` 保留、坏输入安全断言）。全量实测 377/379，仅他方 WIP 计数守卫 2 例失败（135 vs 134）。reviewer 不可用（本次执行工具集限制），由调度侧补开双子代理。工作树另保留非本批 WIP：`tests/lx-lyric-lx-source.test.js` 中 T15.5b③/③b 的聚合搜索契约修正（对应 `ff98948` 已提交行为、HEAD 旧断言失效），未暂存、未回退。
 - **B7 返修链**：`02b2507`（标签严格相邻，关闭 `[00:01.000] [00:99.00]` 回环增行）→ 二次 reviewer P2 → `9b9c7e8`（`/^\s*(?:\[…\])+/` 恢复前导空白容错，标签间仍零空白相邻）。两轮 reviewer 终审均无 P1/P2；全量 377/379 口径不变。
 - **B8 已完成**：提交 `7b4e436`（`prepareM4aMetadataSession`/`m4aMetadataSessionFor` 复用链 + `parseLocalTrackMetadata` 预建一次下传，坏文件 fail-closed 回落）。双子 reviewer 无 P1/P2；新用例 8/8，全量 378/380（仅他方计数守卫 2 例）。P3 登记：`m4aMetadataSessionFor` 传入 session 时忽略 `opts.light`（当前无 light 调用方）；坏文件路径多一次失败预建读取；`localMeta.tags` perf mark 不再包含 moov 扫描（归因漂移）；三处 JSDoc 未提 `m4aSession`；坏文件测试断言可收紧为精确计数。
-- **B9 已设计（待执行）**：真机验证任务卡 T1–T5 已写入本文档（贴边/DPI、动态重算与遮挡、浮窗逐字视觉、顺序交互与缓存语义、真实样本与冷启动恢复），含共享前置、通过判据、证据留档与登记规则。
+- **B9 T1/T2 已执行（自动部分）**：发现两个真缺陷（开关入口被工作台移除、贴边越界 11px）与刷新率侧效应；结果详见「Batch B9」执行结果小节。T3–T5 转人工。
+- **B10 待执行**：真机回归修复（任务栏 UI 入口 + 贴边高度），章节见下。
 
 ## Batch B9：真机验证（任务卡 T1–T5，GUI）
 
@@ -244,6 +245,34 @@
 
 ### 登记规则
 - 任一项失败：记录复现步骤与证据，回滚到默认设置，并按 P1/P2 决定是否补 B10 修复批；不得在真机批夹带代码修改。
+
+### B9-T1/T2 执行结果（2026-12-22，自动部分）
+- 环境：单屏 2560×1440@100%，任务栏底边 autoHide=true；物理桌面处于锁屏态（OS 级点击被 LockApp 接管，故用 CDP DOM 事件取证）。
+- **缺陷 1（UI 回归）**：`#t-taskbarLyrics` 开关被 `07-fx/09-console-workspace.js` 的 `organizeFxConsoleWorkspace()` 静默移除（未注册进 `FX_CONSOLE_LAYOUT`，残余回收只认 input/button 不认 `.fx-toggle`），视觉搜索「任务栏」为空。开启只能靠预置 QA `current-fx-autosave.json{taskbarLyrics:true}` 走启动恢复路径。
+- **缺陷 2（贴边越界）**：歌词窗实测 bounds `0,1412,2560×39`，而设计高 28（期望 y=1412 恰好 1440−28）；窗口底部 1451 越出屏底 11px。探针证明同款 frameless+transparent+screen-saver 窗口被系统/Chromium 强制最小高≈39px，与 `TASKBAR_LYRIC_DEFAULTS.height=28/minHeight=20` 不相容。
+- 通过项：分辨率切换重算正确（1920×1080 → `0,1052,1920×39`）；最大化遮挡层级为歌词窗>主窗>任务栏并可恢复；关闭开关窗口如期销毁。
+- 阻断项（转人工）：125%/150% DPI（需重登录）、任务栏四边（需注册表+重启 Explorer）、自动隐藏显隐动画、点击穿透 OS 层观察（锁屏）。
+- 侧效应：T2 分辨率探针后刷新率 144Hz→60Hz 未能还原（驱动只暴露 2560×1440@60），需人工在显示设置/NVIDIA 面板恢复或重启显卡驱动。
+
+---
+
+## Batch B10：真机回归修复（任务栏 UI 入口 + 贴边高度）
+
+**目标**：闭环 B9-T1/T2 发现的两个缺陷；只修这两项，不动其它。
+
+**B10-a 恢复任务栏歌词开关入口**：`public/index.html` 的 `#t-taskbarLyrics`（`.fx-toggle`）被 `public/js/modules/07-fx/09-console-workspace.js` 的 `organizeFxConsoleWorkspace()` 当作残余控件移除。修法二选一：把该开关注册进 `FX_CONSOLE_LAYOUT`（与既有 fx 开关同等待遇），或让残余回收逻辑识别 `.fx-toggle` 容器；以既有桌面歌词等开关的处理方式为参照，保持控制台布局一致。需补测试：开关存在于 DOM、点击可切换 `fx.taskbarLyrics`（静态/行为断言，允许 vm）。
+
+**B10-b 贴边高度**：`desktop/taskbar-lyric-runtime.js` 设 `height=28` 但 Windows 实际最小高≈39px，导致窗口向下越出屏幕 11px。要求：窗口实际显示高度取「设定值与系统最小值的较大者」，并将其**上沿**按任务栏内沿对齐（即底边贴齐任务栏外沿而不越出屏幕），保证任何缩放下底边不超过屏幕工作区；若无法突破系统最小高度，则改以实际高度贴边并在设置/DPI 变化时重算。必须用自动化探针（Electron + Win32 rect，参照 B9 取证方式，不需要锁屏）断言：底边 ≤ 屏幕底沿 + 1px 且与任务栏外沿距离 ≤2px。
+
+**Files**
+
+- `public/index.html`（含他方 WIP，逐 hunk 精确暂存）
+- `public/js/modules/07-fx/09-console-workspace.js`
+- `desktop/taskbar-lyric-runtime.js`
+- `tests/taskbar-lyric-runtime.test.js`（贴边/最小高度断言）
+- `tests/console-workspace*.test.js` 或新增（开关存在性与切换断言；先用 git grep 找既有测试落点）
+
+**完成标准**：上述两项有对应断言；用真实 Electron/探针验证贴边（避免只靠 vm）；既有任务栏与控制台用例不失效；全量除他方计数守卫外绿；新提交（勿 amend），中文信息，例如「歌词：B10 真机回归修复（任务栏开关入口、贴边高度）」。
 
 ## 已知设计取舍 / 遗留登记
 
