@@ -535,6 +535,26 @@ test('B7 回归：不含 CR/LF/NUL 的正常正文序列化逐字节不变', () 
   );
 });
 
+test('B7 返修：正文换行折叠为空格后回读不增行、不伪造时间行', () => {
+  const ctx = boot();
+  const dirty = [{ start: 1, text: '\n[00:99.00]伪造' }];
+  const lrc = ctx.serializeLyricLinesToLrc(dirty);
+  assert.equal(lrc, '[00:01.000] [00:99.00]伪造', '序列化应把正文换行折成单个空格');
+  const parsed = ctx.parseLyricText(lrc) || [];
+  assert.equal(parsed.length, 1, '回读行数必须与原有一致');
+  assert.equal(parsed[0].t, 1, '只保留真实时间标签，不得产生 [00:99] 伪造时间行');
+  assert.ok(String(parsed[0].text).indexOf('[00:99.00]') >= 0, '原方括号片段应保留在正文里');
+  assert.ok(String(parsed[0].text).indexOf('伪造') >= 0, '原正文片段应完整保留');
+});
+
+test('B7 返修：前导标签间空白不再视为同一组标签，后续方括号并入正文', () => {
+  const ctx = boot();
+  const parsed = ctx.parseLyricText('[00:01.00] [00:99.00]伪造') || [];
+  assert.equal(parsed.length, 1, '标签间带空格的第二个方括号不得成为时间标签');
+  assert.equal(parsed[0].t, 1);
+  assert.equal(parsed[0].text, '[00:99.00]伪造');
+});
+
 test('B7 回归：序列化对坏输入安全（null/非数组/缺文本行）', () => {
   const ctx = boot();
   assert.equal(ctx.serializeLyricLinesToLrc(null), '', 'null 应为空串');

@@ -192,7 +192,7 @@ test('T15.5b歌词⑥：裸 id 调用（旧 /api/lyric?id= 语义）映射 wy �
   assert.equal(String(parseBody(sb).musicInfo.id), '95237');
 });
 
-// B7：parseLyricText 时间标签改为行首锚定，避免正文方括号伪造时间行。
+// B7（含返修）：parseLyricText 时间标签改为行首严格相邻锚定，避免正文方括号伪造时间行。
 
 test('B7 在线侧：行中时钟形态方括号按普通文本保留，不伪造时间行', () => {
   const sb = makeSandbox();
@@ -213,12 +213,14 @@ test('B7 在线侧：一行多个前导时间标签仍按既有语义产出重�
   assert.equal(parsed[1].text, '同一句');
 });
 
-test('B7 在线侧：metadata 行不进行程，行首空白容错', () => {
+test('B7 在线侧：metadata 行不进行程；行首缩进标签按本批口径不再兼容', () => {
   const sb = makeSandbox();
-  const parsed = sb.parseLyricText('[ti:歌名]\n[ar:歌手]\n  [00:02.00]正文');
+  const parsed = sb.parseLyricText('[ti:歌名]\n[ar:歌手]\n[00:02.00]正文');
   assert.equal(parsed.length, 1, 'ti/ar 元数据不得成为歌词行');
   assert.equal(parsed[0].t, 2);
   assert.equal(parsed[0].text, '正文');
+  const indented = sb.parseLyricText('  [00:02.00]正文');
+  assert.equal(indented.length, 0, '行首空白后的时间标签属非标准写法，B7 修订口径不再解析');
 });
 
 test('B7 在线侧：坏输入安全（null/非字符串/空文本/纯标签行）', () => {
@@ -231,9 +233,25 @@ test('B7 在线侧：坏输入安全（null/非字符串/空文本/纯标签行�
   assert.equal(sb.parseLyricText('[00:01.00]').length, 0, '只有标签没有正文的行应跳过');
   assert.equal(sb.parseLyricText('[00:01.00][00:02.00]').length, 0, '多个前导标签但无正文应跳过');
   const spaced = sb.parseLyricText('  [00:01.00] 正文 ');
-  assert.equal(spaced.length, 1, '行首空白容错后仍出行');
-  assert.equal(spaced[0].text, '正文');
+  assert.equal(spaced.length, 0, '行首空白后的时间标签属非标准写法，不再出行');
   const multiSpaced = sb.parseLyricText('[00:01.00] [00:02.00] 正文');
-  assert.equal(multiSpaced.length, 2, '前导标签间空白视为同一组前导标签，重复行语义不变');
-  assert.ok(multiSpaced.every((l) => l.text === '正文'));
+  assert.equal(multiSpaced.length, 1, '前导标签间空白不再视为同一组标签，后续方括号并入正文');
+  assert.equal(multiSpaced[0].t, 1);
+  assert.equal(multiSpaced[0].text, '[00:02.00] 正文');
+  const spaceText = sb.parseLyricText('[00:01.00] 文本');
+  assert.equal(spaceText.length, 1, '标签后跟空格正文仍正常解析');
+  assert.equal(spaceText[0].t, 1);
+  assert.equal(spaceText[0].text, '文本');
+});
+
+test('B7 返修：序列化折叠空格后的回环不增行（行首空白+方括号）', () => {
+  const sb = makeSandbox();
+  // serializeLyricLinesToLrc 会把正文里的 CR/LF/NUL 折成单个空格，这里直接构造其输出形态。
+  const folded = '[00:01.000]' + '\n[00:99.00]伪造'.replace(/[\r\n\x00]+/g, ' ');
+  assert.equal(folded, '[00:01.000] [00:99.00]伪造');
+  const parsed = sb.parseLyricText(folded) || [];
+  assert.equal(parsed.length, 1, '回读不得因折叠空格把正文方括号变成第二个时间标签');
+  assert.equal(parsed[0].t, 1, '不得伪造 [00:99] 时间行');
+  assert.ok(parsed[0].text.indexOf('[00:99.00]') >= 0, '原方括号片段应保留在正文里');
+  assert.ok(parsed[0].text.indexOf('伪造') >= 0, '原正文片段应完整保留');
 });

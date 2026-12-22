@@ -677,19 +677,24 @@ function finalizeLyricLineDurations(lines) {
 }
 function parseLyricText(text) {
   var lines = [];
-  // 时间标签只认行首：正文中间的时钟形态方括号（如 [00:99.00]）按普通文本保留，不再伪造时间行；
-  // 一行允许有多个前导标签（重复行语义不变），标签间空白跳过。
-  var tagRe = /^\s*\[(\d{1,2}):(\d{1,2})(?:\.(\d{1,3}))?\]/;
+  // 时间标签只认行首且必须严格相邻：`[mm:ss.xx][mm:ss.xx]…`，标签之间与行首之前都不允许任何空白。
+  // 序列化桥会把正文里的 CR/LF/NUL 折成单个空格（如 `[00:01.000] [00:99.00]伪造`），
+  // 若容忍标签间空白，第二个时钟形态方括号会被误读为前导标签、伪造 [00:99] 时间行；
+  // 「行首空白+标签」属非标准写法（真实 LRC 偶见缩进），按本批口径不再兼容，以杜绝该注入。
+  // 一行允许有多个相邻前导标签（重复行语义不变）；最后一个标签之后的剩余内容整体作为文本，
+  // 其中的时钟形态方括号与 [合唱] 等方括号均按普通文本保留，不再拆行。
+  var tagHeadRe = /^(?:\[\d{1,2}:\d{1,2}(?:\.\d{1,3})?\])+/;
+  var tagRe = /\[(\d{1,2}):(\d{1,2})(?:\.(\d{1,3}))?\]/g;
   String(text == null ? '' : text).split(/\r?\n/).forEach(function (line) {
-    var times = [], pos = 0, m;
-    for (;;) {
-      m = line.slice(pos).match(tagRe);
-      if (!m) break;
+    var head = line.match(tagHeadRe);
+    if (!head) return;
+    var headText = head[0];
+    var times = [], m;
+    tagRe.lastIndex = 0;
+    while ((m = tagRe.exec(headText))) {
       times.push(lyricTagTimeToSeconds(m[1], m[2], m[3]));
-      pos += m[0].length;
     }
-    if (!times.length) return;
-    var txt = line.slice(pos).trim();
+    var txt = line.slice(headText.length).trim();
     if (!txt) return;
     times.forEach(function (t) { lines.push({ t: t, text: txt, source: 'lrc' }); });
   });
