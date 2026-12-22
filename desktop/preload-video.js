@@ -44,8 +44,8 @@ const CHANNELS = {
   // 下载
   qbtAdd: 'stellaflix-video:qbt-add',
   // 裁决（2026-12-22）：qBt 默认禁用（package.json stellaflixVideo.qbt.enabled=false，
-  // video-config 缺省即禁用）。download.* 通道**保留**，供用户手动开启 qBt /
-  // 未来任务管理 UI（列表·进度·删除）使用；禁用时 qbt-add 回固定码 QBT_DISABLED，不连接、不静默重试。
+  // video-config 缺省即禁用）；download.* 通道保留供手动开启/未来 UI。
+  // 禁用时 qbt-add 回固定码 QBT_DISABLED，不连接、不静默重试。
   qbtList: 'stellaflix-video:qbt-list',
   qbtFiles: 'stellaflix-video:qbt-files',
   qbtDelete: 'stellaflix-video:qbt-delete',
