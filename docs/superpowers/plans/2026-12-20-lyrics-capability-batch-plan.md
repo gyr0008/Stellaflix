@@ -207,7 +207,7 @@
 - 仍未闭合（登记）：B1 遗留「内联时间绝对/相对启发式误判」（罕见，暂不改）；M4A 元数据三次解析各自建 session 的 IO 增量（B8 处理）；真机验证清单 5 项未执行。**已消解**：原登记的「舞台 `lyricKaraokeWordRanges` 码点口径改造」——经核对在线 yrc/lx 与 B3 归一后的旁挂生产者均为 UTF-16 码元口径，舞台按 `text.slice(0,c0)` 消费同坐标系，无需改造；B7 残留：正文以**相邻**时钟方括号开头时仍有固有歧义（与 B1「序列化桥不转义 `[`/`]`」同源），触发苛刻，暂不扩大改动。
 - **B7 已完成**：提交 `9de35c3`（serializer 清理 CR/LF/孤立 CR/NUL 折叠为单空格 + `parseLyricText` 时间标签改行首锚定，多前导标签重复行语义不变；补回环、`[合唱]` 保留、坏输入安全断言）。全量实测 377/379，仅他方 WIP 计数守卫 2 例失败（135 vs 134）。reviewer 不可用（本次执行工具集限制），由调度侧补开双子代理。工作树另保留非本批 WIP：`tests/lx-lyric-lx-source.test.js` 中 T15.5b③/③b 的聚合搜索契约修正（对应 `ff98948` 已提交行为、HEAD 旧断言失效），未暂存、未回退。
 - **B7 返修链**：`02b2507`（标签严格相邻，关闭 `[00:01.000] [00:99.00]` 回环增行）→ 二次 reviewer P2 → `9b9c7e8`（`/^\s*(?:\[…\])+/` 恢复前导空白容错，标签间仍零空白相邻）。两轮 reviewer 终审均无 P1/P2；全量 377/379 口径不变。
-- **B8 待执行**：M4A session 复用。
+- **B8 已完成**：提交 `7b4e436`（`prepareM4aMetadataSession`/`m4aMetadataSessionFor` 复用链 + `parseLocalTrackMetadata` 预建一次下传，坏文件 fail-closed 回落）。双子 reviewer 无 P1/P2；新用例 8/8，全量 378/380（仅他方计数守卫 2 例）。P3 登记：`m4aMetadataSessionFor` 传入 session 时忽略 `opts.light`（当前无 light 调用方）；坏文件路径多一次失败预建读取；`localMeta.tags` perf mark 不再包含 moov 扫描（归因漂移）；三处 JSDoc 未提 `m4aSession`；坏文件测试断言可收紧为精确计数。
 - **B9 已设计（待执行）**：真机验证任务卡 T1–T5 已写入本文档（贴边/DPI、动态重算与遮挡、浮窗逐字视觉、顺序交互与缓存语义、真实样本与冷启动恢复），含共享前置、通过判据、证据留档与登记规则。
 
 ## Batch B9：真机验证（任务卡 T1–T5，GUI）
