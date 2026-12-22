@@ -47,17 +47,17 @@
 
 ## 4. 测试与全量回归
 
-- 新增 `tests/g3-leftover-cleanup.test.js` 7 例；相关集合（c3/g3/stream-kernel-ipc/b3/b3-torrserver/video-reform-c1/quality-probe-ipc/local-library-db-stats-ipc）**116/116 通过**，日志 `_scratch/g-series/evidence/g3-unit.log`。
-- 全量 `node tests/run-all.js`：**375/378**；3 个失败均为他会话 WIP，与本批无关：
-  - `bundle-modules.test.js` / `platform-login-removal.test.js`：模块计数 135≠134（上述 style-probe WIP）；
-  - `video-bundle-scripts.test.js`：`video/bundles/sfv-08.bundle.js` 产物过期（并发源码改动未重建）。
+- 新增 `tests/g3-leftover-cleanup.test.js` 7 例；裁决落实新增 `tests/g3-multifile-selector.test.js` 4 例、`tests/b5-torrent-playback.test.js` A2 接线 1 例、`g3-leftover-cleanup` 增 qBt 默认禁用 1 例（累计 8 例）；相关集合（c3/g3/stream-kernel-ipc/b3/b3-torrserver/video-reform-c1/quality-probe-ipc/local-library-db-stats-ipc）**116/116 通过**，日志 `_scratch/g-series/evidence/g3-unit.log`。
+- 全量 `node tests/run-all.js`：**377/379**；2 个失败均为他会话 WIP，与本批无关：
+  - `bundle-modules.test.js` / `platform-login-removal.test.js`：模块计数 135≠134（`public/js/modules/03-beat/07-style-probe.js` 并发未提交 WIP）。
+  - （G3 首跑时的 `video-bundle-scripts.test.js` 产物过期已随并发会话重建消失。）
 - 本批曾触发并修复一处契约 proximity 回归：`local-library-db-stats-ipc.test.js` 要求 `before-quit` 起始 1500 字符内出现 `closeLocalLibraryStore`；G3 将 updater 早退逻辑抽为独立 helper 后恢复通过。
 
 ## 5. 提交
 
 - `5f66879`（本地 main，未 push）：产品代码 3 文件（ipc-video / main / preload-video）+ 新测试 + 本 findings + 主计划 §7。
 - 共享工作树其余 WIP（mpv-asset-info、bangumi-mirror、qing 预置等）未纳入本提交，逐 hunk 隔离核对无误。
-- 裁决落实批（2026-12-22）：见 §6；提交哈希见该节末尾。
+- 裁决落实批（2026-12-22）：见 §6；提交 `95b6dbb`（本地 main，未 push），含 A/B/C 三裁决、24 个资产删除与新回归用例。
 
 ## 6. 主人裁决落实（2026-12-22，A/B/C）
 
