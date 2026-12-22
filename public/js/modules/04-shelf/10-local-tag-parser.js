@@ -2001,6 +2001,31 @@ function readM4aMetadataSession(file, opts) {
   return batch.promise;
 }
 /**
+ * 为一次 track 元数据解析预建 M4A metadata session（仅 .m4a/.mp4 容器）。
+ * 标签/封面/歌词三段共享同一 session，避免同一首歌重复 range 读取；非 M4A 返回 null。
+ * 坏文件的底层读取失败会原样抛出，由调用方按原有 fail-closed 路径处理。
+ * @param {File|object} file 本地 M4A/MP4 文件记录。
+ * @returns {Promise<object>|null} session 描述 Promise；非 M4A 容器时为 null。
+ */
+function prepareM4aMetadataSession(file) {
+  if (!file) return null;
+  var name = String(file.name || '').toLowerCase();
+  // 与三个消费入口口径一致：.m4a 走标签/封面，.mp4 只走歌词，但 session 本身按容器可复用。
+  if (!/\.(m4a|mp4)$/.test(name)) return null;
+  return readM4aMetadataSession(file, {});
+}
+/**
+ * 取 M4A metadata session：优先复用调用方传入的同一次解析 session，否则按原路径自建。
+ * 未传 m4aSession 时保持「单次调用各自建会话」的原语义；不同文件/并发解析不会串会话。
+ * @param {File|object} file 本地 M4A 文件记录。
+ * @param {{light?:boolean,m4aSession?:object}=} opts 解析选项；m4aSession 为同次解析共享的 session。
+ * @returns {Promise<object>} ilst 描述与扫描完成状态。
+ */
+function m4aMetadataSessionFor(file, opts) {
+  if (opts && opts.m4aSession) return Promise.resolve(opts.m4aSession);
+  return readM4aMetadataSession(file, opts);
+}
+/**
  * 读取 M4A ilst 项中的 data 子 atom。
  * @param {File|object} file 本地 M4A 文件记录。
  * @param {object} item ilst 项 atom。
@@ -2143,7 +2168,7 @@ async function parseM4aIlst(file, ilst, result) {
  * @returns {Promise<object>} 播放器展示标签。
  */
 async function extractM4aLocalMetadata(file, opts) {
-  var session = await readM4aMetadataSession(file, opts);
+  var session = await m4aMetadataSessionFor(file, opts);
   var tags = {};
   if (session.ilst) await parseM4aIlst(file, session.ilst, { tags: tags });
   tags._mineradioScanComplete = !!session.complete;
@@ -2156,7 +2181,7 @@ async function extractM4aLocalMetadata(file, opts) {
  * @returns {Promise<Blob|null>} 封面 Blob；没有封面时返回 null。
  */
 async function extractM4aEmbeddedCoverSource(file, opts) {
-  var session = await readM4aMetadataSession(file, opts);
+  var session = await m4aMetadataSessionFor(file, opts);
   if (!session.ilst) return null;
   var result = { cover: null };
   await parseM4aIlst(file, session.ilst, result);
@@ -2272,7 +2297,7 @@ async function extractM4aIlstLyricsText(file, ilst) {
 async function extractM4aEmbeddedLyricsText(file, opts) {
   // 自行兜底：坏 box / 短读 / IPC 拒绝都不得把异常抛给调用方（外层 extractEmbeddedLyricsText 另有一层 catch）。
   try {
-    var session = await readM4aMetadataSession(file, opts);
+    var session = await m4aMetadataSessionFor(file, opts);
     if (!session.ilst) return '';
     return await extractM4aIlstLyricsText(file, session.ilst);
   } catch (e) {

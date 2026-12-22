@@ -190,12 +190,17 @@ async function parseLocalTrackMetadata(song, folderPath) {
   var changed = false;
   var hasCover = false;
   var hasLyric = false;
+  // B8：同一首歌的标签/封面/歌词共享一次 M4A metadata session，减少冷启动重复 range 读。
+  // 非 M4A 容器返回 null；坏文件读取失败时回落到各入口自建 session 的原 fail-closed 路径。
+  var m4aSession = null;
+  try { m4aSession = await prepareM4aMetadataSession(song.localFile); } catch (_e0) { /* 坏文件按原路径 fail-closed */ }
+  var metaOpts = m4aSession ? { m4aSession: m4aSession } : {};
   try {
-    var tags = await extractLocalMetadataTags(song.localFile, {});
+    var tags = await extractLocalMetadataTags(song.localFile, metaOpts);
     if (tags) changed = applyLocalMetadataTags(song, tags) || changed;
   } catch (_e) { /* 标签解析失败不阻断封面/歌词 */ }
   try {
-    var coverSource = await extractEmbeddedCoverSource(song.localFile, {});
+    var coverSource = await extractEmbeddedCoverSource(song.localFile, metaOpts);
     if (coverSource) {
       var coverUrl = await coverSourceToDataUrl(coverSource);
       if (coverUrl) { song.localCoverDataUrl = coverUrl; hasCover = true; }
@@ -204,7 +209,7 @@ async function parseLocalTrackMetadata(song, folderPath) {
   // 同 B3-3：歌词段与落库段也留归因 mark，用来把「长任务到底落在哪一段」钉死。
   var __finLyric = localMetaPerfBegin('localMeta.lyrics');
   try {
-    var lyric = await extractEmbeddedLyricsText(song.localFile, {});
+    var lyric = await extractEmbeddedLyricsText(song.localFile, metaOpts);
     if (lyric) {
       song.localLyricText = lyric;
       // 批4-C2-B：同时置 hasLyric/lyric/lyricSource，让歌词面板可直接用（新轨无 localFileId 走不了旧 readLocalMusicLyric）。
