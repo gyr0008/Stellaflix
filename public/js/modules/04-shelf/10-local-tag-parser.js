@@ -1020,7 +1020,10 @@ function serializeLyricLinesToLrc(lines) {
   for (var i = 0; i < lines.length; i++) {
     var line = lines[i];
     if (!line || !String(line.text || '').trim()) continue;
-    out.push(formatLrcTimestamp(Math.round((Number(line.start) || 0) * 1000)) + String(line.text));
+    // 正文里的 CR/LF/孤立 CR/NUL 会在 LRC 文本里变成额外物理行，回读（parseLyricText）时
+    // 可能据此伪造时间标签行；统一折叠为单个空格。不含这些字符的正文保持逐字节不变。
+    var body = String(line.text).replace(/[\r\n\x00]+/g, ' ');
+    out.push(formatLrcTimestamp(Math.round((Number(line.start) || 0) * 1000)) + body);
   }
   return out.join('\n');
 }

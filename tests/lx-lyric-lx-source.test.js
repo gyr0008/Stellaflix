@@ -191,3 +191,49 @@ test('T15.5b歌词⑥：裸 id 调用（旧 /api/lyric?id= 语义）映射 wy �
   assert.equal(parseBody(sb).source, 'wy');
   assert.equal(String(parseBody(sb).musicInfo.id), '95237');
 });
+
+// B7：parseLyricText 时间标签改为行首锚定，避免正文方括号伪造时间行。
+
+test('B7 在线侧：行中时钟形态方括号按普通文本保留，不伪造时间行', () => {
+  const sb = makeSandbox();
+  const parsed = sb.parseLyricText('[00:01.00]正常 [00:99.00]伪造\n[00:05.00]普通');
+  assert.equal(parsed.length, 2, '不得因行中方括号增加行数');
+  assert.equal(parsed[0].text, '正常 [00:99.00]伪造');
+  assert.ok(parsed.every((l) => l.t < 99), '不得出现 99s 伪造时间');
+  assert.equal(parsed[1].text, '普通');
+});
+
+test('B7 在线侧：一行多个前导时间标签仍按既有语义产出重复行', () => {
+  const sb = makeSandbox();
+  const parsed = sb.parseLyricText('[00:01.00][00:03.00]同一句');
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].t, 1);
+  assert.equal(parsed[1].t, 3);
+  assert.equal(parsed[0].text, '同一句');
+  assert.equal(parsed[1].text, '同一句');
+});
+
+test('B7 在线侧：metadata 行不进行程，行首空白容错', () => {
+  const sb = makeSandbox();
+  const parsed = sb.parseLyricText('[ti:歌名]\n[ar:歌手]\n  [00:02.00]正文');
+  assert.equal(parsed.length, 1, 'ti/ar 元数据不得成为歌词行');
+  assert.equal(parsed[0].t, 2);
+  assert.equal(parsed[0].text, '正文');
+});
+
+test('B7 在线侧：坏输入安全（null/非字符串/空文本/纯标签行）', () => {
+  const sb = makeSandbox();
+  assert.equal(sb.parseLyricText(null).length, 0, 'null 应为空行');
+  assert.equal(sb.parseLyricText(undefined).length, 0, 'undefined 应为空行');
+  assert.equal(sb.parseLyricText(123).length, 0, '非字符串应为空行');
+  assert.equal(sb.parseLyricText('').length, 0, '空串应为空行');
+  assert.equal(sb.parseLyricText('   \n\t\n').length, 0, '纯空白应为空行');
+  assert.equal(sb.parseLyricText('[00:01.00]').length, 0, '只有标签没有正文的行应跳过');
+  assert.equal(sb.parseLyricText('[00:01.00][00:02.00]').length, 0, '多个前导标签但无正文应跳过');
+  const spaced = sb.parseLyricText('  [00:01.00] 正文 ');
+  assert.equal(spaced.length, 1, '行首空白容错后仍出行');
+  assert.equal(spaced[0].text, '正文');
+  const multiSpaced = sb.parseLyricText('[00:01.00] [00:02.00] 正文');
+  assert.equal(multiSpaced.length, 2, '前导标签间空白视为同一组前导标签，重复行语义不变');
+  assert.ok(multiSpaced.every((l) => l.text === '正文'));
+});

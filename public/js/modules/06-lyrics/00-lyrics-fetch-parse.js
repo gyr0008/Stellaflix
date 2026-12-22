@@ -676,31 +676,20 @@ function finalizeLyricLineDurations(lines) {
   return lines;
 }
 function parseLyricText(text) {
-  var lines = [], reg = /\[(\d{1,2}):(\d{1,2})(?:\.(\d{1,3}))?\]/g;
-  text.split(/\r?\n/).forEach(function (line) {
-    var tags = [], times = [], m;
-    reg.lastIndex = 0;
-    while ((m = reg.exec(line))) {
-      var t = lyricTagTimeToSeconds(m[1], m[2], m[3]);
-      times.push(t);
-      tags.push({ t: t, index: m.index, end: reg.lastIndex });
+  var lines = [];
+  // 时间标签只认行首：正文中间的时钟形态方括号（如 [00:99.00]）按普通文本保留，不再伪造时间行；
+  // 一行允许有多个前导标签（重复行语义不变），标签间空白跳过。
+  var tagRe = /^\s*\[(\d{1,2}):(\d{1,2})(?:\.(\d{1,3}))?\]/;
+  String(text == null ? '' : text).split(/\r?\n/).forEach(function (line) {
+    var times = [], pos = 0, m;
+    for (;;) {
+      m = line.slice(pos).match(tagRe);
+      if (!m) break;
+      times.push(lyricTagTimeToSeconds(m[1], m[2], m[3]));
+      pos += m[0].length;
     }
     if (!times.length) return;
-    var hasInterleavedText = false;
-    for (var i = 0; i < tags.length - 1; i++) {
-      if (line.slice(tags[i].end, tags[i + 1].index).trim()) {
-        hasInterleavedText = true;
-        break;
-      }
-    }
-    if (hasInterleavedText) {
-      for (var si = 0; si < tags.length; si++) {
-        var segment = line.slice(tags[si].end, si + 1 < tags.length ? tags[si + 1].index : line.length).trim();
-        if (segment) lines.push({ t: tags[si].t, text: segment, source: 'lrc' });
-      }
-      return;
-    }
-    var txt = line.replace(reg, '').trim();
+    var txt = line.slice(pos).trim();
     if (!txt) return;
     times.forEach(function (t) { lines.push({ t: t, text: txt, source: 'lrc' }); });
   });

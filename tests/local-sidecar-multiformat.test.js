@@ -25,6 +25,19 @@ function emptyLines(result) {
   assert.equal(Array.isArray(result.lines) && result.lines.length, 0, '应为空行');
 }
 
+// 从下游模块源码中精确抽取指定函数（按花括号配对），用于把真实的 parseLyricText 注入沙箱。
+function extractFnSource(src, name) {
+  const start = src.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error('未找到函数 ' + name);
+  let i = src.indexOf('{', start), depth = 0, end = -1;
+  for (; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+  }
+  if (end < 0) throw new Error('函数括号不配对 ' + name);
+  return src.slice(start, end);
+}
+
 function boot() {
   const store = new Map();
   const context = {
@@ -45,6 +58,14 @@ function boot() {
   vm.runInNewContext(
     stripHeader(read('public/js/modules/04-shelf/11-local-track-map.js')) + '\n'
     + stripHeader(read('public/js/modules/04-shelf/10-local-tag-parser.js')),
+    context
+  );
+  // 注入下游读者 parseLyricText（与线上 06-lyrics 同源码），供序列化回环断言使用。
+  const lyricsSrc = read('public/js/modules/06-lyrics/00-lyrics-fetch-parse.js');
+  vm.runInNewContext(
+    extractFnSource(lyricsSrc, 'lyricTagTimeToSeconds') + '\n'
+    + extractFnSource(lyricsSrc, 'finalizeLyricLineDurations') + '\n'
+    + extractFnSource(lyricsSrc, 'parseLyricText'),
     context
   );
   return context;
@@ -140,6 +161,14 @@ const QRC_PLAIN = [
 const LRC_ANGLE_BRACE = [
   '[00:01.00]a < b 且 c > d {副歌}',
   '[00:05.00]普通一行',
+  '',
+].join('\n');
+
+// B7 回归：SRT 正文含时钟形态方括号——序列化回写后不得被下游解析器当成时间标签。
+const SRT_BRACKET_POISON = [
+  '1',
+  '00:00:01,000 --> 00:00:04,000',
+  '正常 [00:99.00]伪造',
   '',
 ].join('\n');
 
@@ -451,4 +480,66 @@ test('引擎接线：旁挂 SRT 经 readLocalSidecarLyric 进入 song.lyric（�
   assert.equal(song.hasLyric, true);
   assert.ok(String(song.lyric).indexOf('[00:01.000]第一句歌词') >= 0, 'song.lyric 应为标准 LRC 文本');
   assert.ok(String(song.localLyricText).indexOf('[00:05.500]第二句 加粗') >= 0, 'localLyricText 应同步');
+});
+
+// B7：序列化桥正文污染收口。下游 parseLyricText 时间标签改为行首锚定，正文中的方括号按普通文本保留。
+
+test('B7 回归：序列化清理 CR/LF/NUL，回读行数与原文一致且无伪造时间行', () => {
+  const ctx = boot();
+  const dirty = [
+    { start: 1, text: '第一行\n第二行' },
+    { start: 5, text: '第三行\r\n第四行' },
+    { start: 9, text: '含NUL\u0000文本' },
+  ];
+  const lrc = ctx.serializeLyricLinesToLrc(dirty);
+  assert.equal(lrc.split('\n').length, 3, '三个逻辑行不得因正文换行裂成更多物理行');
+  const parsed = ctx.parseLyricText(lrc) || [];
+  assert.equal(parsed.length, 3, '回读行数必须与原有一致');
+  // 逐项比较（vm 跨域数组与宿主 assert 的 prototype 不同，deepEqual 不适用）。
+  assert.equal(parsed[0].text, '第一行 第二行');
+  assert.equal(parsed[1].text, '第三行 第四行');
+  assert.equal(parsed[2].text, '含NUL 文本');
+  assert.ok(parsed.every((l) => l.t < 99), '不得出现 [00:99] 类伪造时间行');
+});
+
+test('B7 回归：SRT 正文含时钟形态方括号时回环行数不变、不伪造时间行', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText(SRT_BRACKET_POISON, 'srt');
+  assert.equal(r.lines.length, 1);
+  const parsed = ctx.parseLyricText(r.text) || [];
+  assert.equal(parsed.length, 1, '回读行数必须与源行一致');
+  assert.ok(parsed[0].t < 99, '不得产生 [00:99] 伪造时间');
+  assert.equal(parsed[0].text, '正常 [00:99.00]伪造', '行中方括号应按普通文本保留');
+});
+
+test('B7 回归：正文中的 [合唱] 按普通文本保留', () => {
+  const ctx = boot();
+  const r = ctx.parseSidecarLyricText('[00:01.00]副歌 [合唱]', 'lrc');
+  assert.equal(r.lines.length, 1);
+  assert.equal(r.lines[0].text, '副歌 [合唱]');
+  const parsed = ctx.parseLyricText(r.text) || [];
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].text, '副歌 [合唱]');
+});
+
+test('B7 回归：不含 CR/LF/NUL 的正常正文序列化逐字节不变', () => {
+  const ctx = boot();
+  const lines = [
+    { start: 1, text: '普通一行' },
+    { start: 2.5, text: '含 [合唱] 与 <tag> 的正文' },
+    { start: 7, text: '  前后留白  ' },
+  ];
+  assert.equal(
+    ctx.serializeLyricLinesToLrc(lines),
+    '[00:01.000]普通一行\n[00:02.500]含 [合唱] 与 <tag> 的正文\n[00:07.000]  前后留白  '
+  );
+});
+
+test('B7 回归：序列化对坏输入安全（null/非数组/缺文本行）', () => {
+  const ctx = boot();
+  assert.equal(ctx.serializeLyricLinesToLrc(null), '', 'null 应为空串');
+  assert.equal(ctx.serializeLyricLinesToLrc(undefined), '', 'undefined 应为空串');
+  assert.equal(ctx.serializeLyricLinesToLrc([]), '', '空数组应为空串');
+  assert.equal(ctx.serializeLyricLinesToLrc([null, {}, { text: '   ' }]), '', '无有效正文应跳过');
+  assert.equal(ctx.serializeLyricLinesToLrc([{ start: 1 }]), '', '缺 text 字段应跳过');
 });
