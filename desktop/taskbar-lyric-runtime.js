@@ -10,6 +10,8 @@
 //   页面用同一个 overlay-preload.js 桥（stellaflix-desktop-lyrics-state）消费，
 //   行模型归一（normalizeLyricsLine）与逐字比例（wordFillFraction）都复用 B3 的实现，不再造第二套。
 // - 依赖注入（screen / BrowserWindow / platform / overlayUrl）：单测用假对象即可覆盖定位与生命周期。
+// - Windows 最小尺寸：frameless + transparent 窗口会被系统/Chromium 强制最小高度（本机实测≈39px），
+//   因此贴边坐标不能按配置高度直接算，必须读回真实 bounds 后按实际高度重新对齐（见 applyBounds）。
 
 const TASKBAR_LYRIC_CHANNEL = 'stellaflix-desktop-lyrics-state';
 const TASKBAR_LYRIC_DEFAULTS = Object.freeze({
@@ -114,22 +116,33 @@ function clampBoundsToDisplay(bounds, displayBounds, edge, minSize = 16, anchorA
 
 /**
  * 计算任务栏歌词窗口应处的位置（DIP，Electron setBounds 同单位）。
+ *
+ * resolvedSize 用于把「系统强制后的真实尺寸」回灌进贴边计算：Windows 上
+ * frameless + transparent 窗口会被系统/Chromium 强制最小高度（本机实测约 39px），
+ * 若仍按配置高度（28）算 y，窗口底边会越过屏幕下沿。传入实际尺寸后按它重新对齐。
  * @param {{bounds?:object, workArea?:object, scaleFactor?:number}} display
  * @param {{height?:number, verticalWidth?:number, minHeight?:number, maxHeight?:number,
  *          minVerticalWidth?:number, maxVerticalWidth?:number, edgePriority?:string[]}} [options]
+ * @param {{width?:number, height?:number}} [resolvedSize]
  * @returns {{x:number,y:number,width:number,height:number,edge:string,autoHidden:boolean}}
  */
-function computeTaskbarLyricBounds(display, options = {}) {
+function computeTaskbarLyricBounds(display, options = {}, resolvedSize = null) {
   const bounds = (display && display.bounds) || { x: 0, y: 0, width: 0, height: 0 };
   const workArea = (display && display.workArea) || bounds;
   const detected = detectTaskbarEdge(display, options);
-  const height = Math.round(clampNumber(
+  const resolvedHeight = resolvedSize && Number.isFinite(Number(resolvedSize.height))
+    ? Math.round(Number(resolvedSize.height))
+    : null;
+  const resolvedWidth = resolvedSize && Number.isFinite(Number(resolvedSize.width))
+    ? Math.round(Number(resolvedSize.width))
+    : null;
+  const height = resolvedHeight != null ? resolvedHeight : Math.round(clampNumber(
     options.height,
     options.minHeight == null ? TASKBAR_LYRIC_DEFAULTS.minHeight : options.minHeight,
     options.maxHeight == null ? TASKBAR_LYRIC_DEFAULTS.maxHeight : options.maxHeight,
     TASKBAR_LYRIC_DEFAULTS.height
   ));
-  const verticalWidth = Math.round(clampNumber(
+  const verticalWidth = resolvedWidth != null ? resolvedWidth : Math.round(clampNumber(
     options.verticalWidth,
     options.minVerticalWidth == null ? TASKBAR_LYRIC_DEFAULTS.minVerticalWidth : options.minVerticalWidth,
     options.maxVerticalWidth == null ? TASKBAR_LYRIC_DEFAULTS.maxVerticalWidth : options.maxVerticalWidth,
@@ -218,25 +231,53 @@ function createTaskbarLyricRuntime(deps = {}) {
     return null;
   }
 
+  function readWindowBounds(winRef) {
+    try {
+      return typeof winRef.getBounds === 'function' ? winRef.getBounds() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function sameBounds(a, b) {
+    if (!a || !b) return false;
+    return Math.round(Number(a.x)) === Math.round(Number(b.x))
+      && Math.round(Number(a.y)) === Math.round(Number(b.y))
+      && Math.round(Number(a.width)) === Math.round(Number(b.width))
+      && Math.round(Number(a.height)) === Math.round(Number(b.height));
+  }
+
+  /**
+   * 落位并贴边。Windows/Chromium 会强制窗口最小尺寸（本机 frameless+transparent
+   * 实测最小高约 39px），请求高度可能小于该下限。这里最多三轮收敛：先按配置落位，
+   * 再读回真实 bounds，用真实尺寸重算贴边坐标，保证底边不越出屏幕且贴齐任务栏内沿。
+   */
   function applyBounds(winRef, preferredBounds) {
     if (!winRef || (typeof winRef.isDestroyed === 'function' && winRef.isDestroyed())) return null;
     const display = selectDisplay(preferredBounds);
     if (!display) return null;
-    const next = computeTaskbarLyricBounds(display, options);
-    let current = null;
-    try {
-      current = typeof winRef.getBounds === 'function' ? winRef.getBounds() : null;
-    } catch (_) { current = null; }
-    if (
-      current
-      && current.x === next.x
-      && current.y === next.y
-      && current.width === next.width
-      && current.height === next.height
-    ) {
-      return next;
+    const edge = detectTaskbarEdge(display, options).edge;
+    let next = computeTaskbarLyricBounds(display, options);
+    for (let pass = 0; pass < 3; pass += 1) {
+      const current = readWindowBounds(winRef);
+      if (current && sameBounds(current, next)) break;
+      if (typeof winRef.setBounds === 'function') winRef.setBounds(next, false);
+      const actual = readWindowBounds(winRef);
+      if (!actual) break;
+      const resolved = {};
+      if ((edge === 'top' || edge === 'bottom')
+        && Math.round(Number(actual.height)) !== Math.round(Number(next.height))) {
+        resolved.height = Math.round(Number(actual.height));
+      }
+      if ((edge === 'left' || edge === 'right')
+        && Math.round(Number(actual.width)) !== Math.round(Number(next.width))) {
+        resolved.width = Math.round(Number(actual.width));
+      }
+      if (!Object.keys(resolved).length) break;
+      const revised = computeTaskbarLyricBounds(display, options, resolved);
+      if (sameBounds(revised, next)) break;
+      next = revised;
     }
-    if (typeof winRef.setBounds === 'function') winRef.setBounds(next, false);
     return next;
   }
 
@@ -317,6 +358,8 @@ function createTaskbarLyricRuntime(deps = {}) {
         if (typeof win.isDestroyed === 'function' && win.isDestroyed()) return;
         if (typeof win.showInactive === 'function') win.showInactive();
         sendState();
+        // 显示阶段系统仍可能把窗口抬到最小尺寸，按真实 bounds 再收敛一次贴边。
+        applyBounds(created, null);
       });
     }
     if (typeof created.on === 'function') {

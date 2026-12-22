@@ -84,11 +84,26 @@ class FakeBrowserWindow {
   }
 }
 
-function makeRuntime(platform = 'win32', displays = [PRIMARY_DISPLAY]) {
+// 模拟 Windows/Chromium 对 frameless + transparent 窗口强制的最小高度（B9 实测≈39px）：
+// setBounds 接受请求值，但 getBounds 读回的真实高度会被抬到下限，y 保持请求值不变。
+class MinHeightBrowserWindow extends FakeBrowserWindow {
+  constructor(options) {
+    super(options);
+    this.minHeight = 39;
+  }
+  setBounds(bounds) {
+    this.bounds = {
+      ...bounds,
+      height: Math.max(Number(bounds.height) || 0, this.minHeight),
+    };
+  }
+}
+
+function makeRuntime(platform = 'win32', displays = [PRIMARY_DISPLAY], WindowImpl = FakeBrowserWindow) {
   FakeBrowserWindow.instances = [];
   const created = [];
   function BrowserWindowSpy(options) {
-    const win = new FakeBrowserWindow(options);
+    const win = new WindowImpl(options);
     created.push(win);
     return win;
   }
@@ -746,6 +761,52 @@ test('B6-a 帧率：仓库默认 desktopLyricsFps=0 且仅开任务栏歌词为�
   const h = mainLoopGateHarness({ desktopLyrics: false, taskbarLyrics: true, wallpaperMode: false, desktopLyricsFps: 0 });
   h.setDeepSleep(false);
   assert.equal(h.gates.fps(0), 0, 'desktopLyricsFps=0 是显式不限帧，与桌面浮窗口径一致');
+});
+
+// ===== B10-b：Windows 最小高度约束下按真实尺寸贴边 =====
+
+test('B10-b 计算：回灌系统强制后的实际高度，底边贴齐工作区下沿且不越屏', () => {
+  const display = {
+    bounds: { x: 0, y: 0, width: 2560, height: 1440 },
+    workArea: { x: 0, y: 0, width: 2560, height: 1440 },
+  };
+  const base = computeTaskbarLyricBounds(display, {});
+  assert.equal(base.height, TASKBAR_LYRIC_DEFAULTS.height);
+  assert.equal(base.y + base.height, display.workArea.height);
+
+  const forced = computeTaskbarLyricBounds(display, {}, { height: 39 });
+  assert.equal(forced.height, 39);
+  assert.equal(forced.y, display.workArea.height - 39);
+  assert.ok(forced.y + forced.height <= display.bounds.height + 1, '底边不得越出屏幕');
+});
+
+test('B10-b 运行时：读回系统最小高度后重算贴边，并在工作区变化时跟随', () => {
+  const liveDisplay = {
+    bounds: { ...PRIMARY_DISPLAY.bounds },
+    workArea: { ...PRIMARY_DISPLAY.workArea },
+  };
+  const { runtime, created } = makeRuntime('win32', [liveDisplay], MinHeightBrowserWindow);
+  runtime.setEnabled(true, { text: '任务栏歌词' });
+  const win = created[0];
+  const bounds = win.getBounds();
+  assert.equal(bounds.height, 39, '应呈现系统强制后的最小高度');
+  assert.equal(
+    bounds.y + bounds.height,
+    liveDisplay.workArea.y + liveDisplay.workArea.height,
+    '底边必须贴齐任务栏内沿（工作区下沿）'
+  );
+  assert.ok(
+    bounds.y + bounds.height <= liveDisplay.bounds.y + liveDisplay.bounds.height + 1,
+    '底边不得超过屏幕下沿 1px'
+  );
+
+  // 任务栏高度 / 分辨率 / DPI 变化后重算仍贴边。
+  liveDisplay.workArea = { x: 0, y: 0, width: 1920, height: 1000 };
+  runtime.handleDisplayChanged(null);
+  const moved = win.getBounds();
+  assert.equal(moved.y + moved.height, 1000, '工作区变化后仍贴齐新的下沿');
+  assert.ok(moved.y + moved.height <= liveDisplay.bounds.y + liveDisplay.bounds.height + 1);
+  runtime.dispose();
 });
 
 test('B6-a 组合：wallpaperMode 与任务栏歌词并存不回退既有语义', () => {
