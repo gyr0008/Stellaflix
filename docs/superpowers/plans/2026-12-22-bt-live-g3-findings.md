@@ -61,6 +61,7 @@
 - 共享工作树其余 WIP（mpv-asset-info、bangumi-mirror、qing 预置等）未纳入本提交，逐 hunk 隔离核对无误。
 - 裁决落实批（2026-12-22）：见 §6；提交 `95b6dbb`（本地 main，未 push），含 A/B/C 三裁决、24 个资产删除与新回归用例。
 - `6d1d403`：preload 保留注释对齐裁决口径（「qBt 默认禁用；download.* 通道保留供手动开启/未来 UI」）。
+- **评审返修批（2026-12-22）**：`ea69748`（本地 main，未 push）——按 G3 评审清单落地 8 项（见 §7）；仅本批 15 个显式路径，共享 WIP（mpv-asset-info / bangumi-mirror / qing 预置等）逐 hunk 隔离未纳入。
 
 ## 6. 主人裁决落实（2026-12-22，A/B/C）
 
