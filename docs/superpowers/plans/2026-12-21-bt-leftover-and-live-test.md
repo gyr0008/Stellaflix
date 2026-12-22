@@ -82,7 +82,7 @@
 1. qBt 无任务管理入口 + 默认启用：**已裁决（2026-12-22）→ 默认禁用**（`package.json stellaflixVideo.qbt.enabled=false`，`video-config` 缺省即禁用）；`download.*` 通道与三个 IPC handler 保留，供用户手动开启 / 未来最小任务管理入口（列表·进度·删除）。落点见 `2026-12-22-bt-live-g3-findings.md` §6-B。
 2. 预热（C2）：启用（需设计未观看任务生命周期）/ 继续暂缓登记。**维持暂缓登记**（本批未裁决）。
 3. geojson 约 2.56MB、`_archive` 约 211KB：**已裁决（2026-12-22）→ 从仓库删除**（G3 落实，逐个显式路径 `git rm`，共 24 个文件）。落点见 G3 findings §6-C。
-4. 是否批准 G4 重打包（版本号是否升 0.1.5、是否发布）。
+4. 是否批准 G4 重打包（版本号是否升 0.1.5、是否发布）。**已裁决（2026-12-22）→ 只重打包核对**：允许本地干净 worktree 重建并核对体积/包内容；**不升版本号（保持 0.1.4）、不 push、不发 Release**。落点见 `2026-12-21-bt-live-g4-repackage.md`。
 
 ## 7. 执行进度
 
@@ -93,4 +93,5 @@
 - **G3（已完成，2026-12-22）**：遗留代码清理批。修复 3 项必修：① UseDisk=true 退出清盘不彻底——`shutdownStreamRuntime` 改为停内核前经引擎 `client.remove(btih,{deleteFiles:true})`、失败保留记账、store 流目录与引擎 `TorrentsSavePath` 双目录兜底清扫；② `updaterInstallPending` 早退接入同一清理入口（`handleUpdaterInstallQuit` 有界清理，防循环）；③ `preload-video.js` qbt-list/qbt-files/qbt-progress 原取「显式登记保留」，后经主人裁决改为「qBt 默认禁用、通道保留」（见下）。可选小改（eof grace、尾部 `.TS`）与 accs.db/并发钉桩等登记不做。QA 同款 quit-cleanup（UseDisk=true）复验 PASS（退出后 downloads/cache-stream 均空），证据 `_scratch/g-series/evidence/g3-quit-cleanup.*`；新增 `tests/g3-leftover-cleanup.test.js` 7 例，相关 116/116，**全量首跑 375/378（3 失败，均他会话 WIP）**。提交 `5f66879`。详见 `2026-12-22-bt-live-g3-findings.md`。
 - **G3 裁决落实（2026-12-22，主人拍板三项）**：A 多文件 GUI「选集」入口（≥2 视频文件显示；textContent；换文件复用 `stream.getUrl(btih,index,{fromlast:false})`；同 torrent 换文件不删任务，仅离开才回收）；B qBt 默认禁用（package.json/video-config/download-manager 固定码/preload 注释/设置文案）；C 删除 `public/data/boundaries` 3 个 geojson + `public/video/_archive` 21 个文件（共 24 个，逐个显式路径）。落点见 G3 findings §6；提交 `95b6dbb`。
 - **G3 评审返修（2026-12-22）**：按评审清单落地 8 项——qBt 文案可执行化（不新增开关）、选集控件样式与滚动护栏、selectEpisode 时序/短路/越界/索引同步/失败恢复、qBt 查询通道禁用守卫、白名单 parity、退出清理 retained 引擎快照复核、文档口径统一（含 `_archive` 211KB、真机项补登）、updater 标志复位评估登记。**全量终跑 377/379（2 失败，均他会话 WIP）**。落点见 G3 findings §7。
-- G4/G5：未开始。
+- **G4（已完成，2026-12-22）**：干净 worktree（`.worktrees/g4-build` @ `7900dcf`）重打包核对。产物 `outputs/g4-repackage/Stellaflix-0.1.4-Setup.g4-rebuild.exe` = **241,848,018 B / SHA256 `F8436389…7E51`**，对已发布 v0.1.4（242,557,123 B）**−709,105 B（−0.676 MiB）**；与同配方 `3478e8a` 复算（248,540,583 B）相比 −6,692,565 B（载荷层 −20.0 MiB，主要是世界 vendor/geojson/`_archive`）。包内 cesium/deck.gl/maplibre/maptiler/loaders/lighthouse/world-*/`_archive`/boundaries geojson 核验全部缺席；torrserver exe 与 media 六资产哈希 MATCH，licenses 三份 GPL 文本因 `core.autocrlf` 为 CRLF、归一后内容 MATCH。**版本号保持 0.1.4，未 push、未发 Release。** 详见 `2026-12-21-bt-live-g4-repackage.md`。
+- G5：未开始。

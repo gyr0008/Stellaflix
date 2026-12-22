@@ -236,7 +236,7 @@ TorrentPlayer 是一款开源桌面 BT 流媒体播放器：自建 streaming-fir
 7. **eof 后播放层未自动收起**：流式任务播毕已自动删任务+文件，但 bar/overlay 仍停留、画面静止需手动关闭（C3 登记，C4/C6 评估未改）。
 8. **尾部 `.TS` 判定遗留**：`quality.js` 中 `.ts` 末尾一律按扩展名处理（`containerOf` 判 legacy，`sourceOf` 不判 telesync），对真实 telesync 命名存在误伤风险，本期不做行为改动。
 9. **并发失败待他批收口**：`bundle-modules` / `platform-login-removal` 因并发会话未提交模块 `public/js/modules/03-beat/07-style-probe.js`（现场 135 vs 钉死 134）而失败；归属他批，须由其补提交/补钉，本批不代改。
-10. **体积收益需重打包兑现**：本期删除约 16.29MiB vendor + 约 1.25MiB 模型为源码树口径；安装包实际瘦身须待重打包后核对，本批不重打包。
+10. **体积收益需重打包兑现（已由九期 G4 兑现，2026-12-22）**：本期删除约 16.29MiB vendor + 约 1.25MiB 模型为源码树口径；九期 G4 以干净 worktree（`7900dcf`）重建后确认包内 vendor/模型/geojson/`_archive` 全部缺席，载荷层 −20.0 MiB，安装包对已发布 v0.1.4 −0.676 MiB（对同配方 `3478e8a` 复算 −6.383 MiB）。详见 `2026-12-21-bt-live-g4-repackage.md`。
 
 ## 5. 红线
 
