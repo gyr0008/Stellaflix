@@ -213,14 +213,24 @@ test('B7 在线侧：一行多个前导时间标签仍按既有语义产出重�
   assert.equal(parsed[1].text, '同一句');
 });
 
-test('B7 在线侧：metadata 行不进行程；行首缩进标签按本批口径不再兼容', () => {
+test('B7 在线侧：metadata 行不进行程；行首缩进/制表符/BOM 容错恢复', () => {
   const sb = makeSandbox();
   const parsed = sb.parseLyricText('[ti:歌名]\n[ar:歌手]\n[00:02.00]正文');
   assert.equal(parsed.length, 1, 'ti/ar 元数据不得成为歌词行');
   assert.equal(parsed[0].t, 2);
   assert.equal(parsed[0].text, '正文');
+  // 行首空白属真实 LRC 偶见写法（自定义歌词粘贴、外部工具导出），必须可解析且正文不被吞。
   const indented = sb.parseLyricText('  [00:02.00]正文');
-  assert.equal(indented.length, 0, '行首空白后的时间标签属非标准写法，B7 修订口径不再解析');
+  assert.equal(indented.length, 1, '行首空格后的时间标签应正常解析');
+  assert.equal(indented[0].t, 2);
+  assert.equal(indented[0].text, '正文');
+  const tabbed = sb.parseLyricText('\t[00:02.00]正文');
+  assert.equal(tabbed.length, 1, '行首制表符后的时间标签应正常解析');
+  assert.equal(tabbed[0].text, '正文');
+  // \s 含 U+FEFF，文件头 BOM 不应吞掉首个标签行。
+  const bom = sb.parseLyricText('\uFEFF[00:02.00]正文');
+  assert.equal(bom.length, 1, 'BOM 视作前导空白，首个标签行仍可解析');
+  assert.equal(bom[0].text, '正文');
 });
 
 test('B7 在线侧：坏输入安全（null/非字符串/空文本/纯标签行）', () => {
@@ -233,7 +243,9 @@ test('B7 在线侧：坏输入安全（null/非字符串/空文本/纯标签行�
   assert.equal(sb.parseLyricText('[00:01.00]').length, 0, '只有标签没有正文的行应跳过');
   assert.equal(sb.parseLyricText('[00:01.00][00:02.00]').length, 0, '多个前导标签但无正文应跳过');
   const spaced = sb.parseLyricText('  [00:01.00] 正文 ');
-  assert.equal(spaced.length, 0, '行首空白后的时间标签属非标准写法，不再出行');
+  assert.equal(spaced.length, 1, '行首空白+标签后的正文仍正常解析');
+  assert.equal(spaced[0].t, 1);
+  assert.equal(spaced[0].text, '正文', '标签后/正文首尾留白应被 trim');
   const multiSpaced = sb.parseLyricText('[00:01.00] [00:02.00] 正文');
   assert.equal(multiSpaced.length, 1, '前导标签间空白不再视为同一组标签，后续方括号并入正文');
   assert.equal(multiSpaced[0].t, 1);

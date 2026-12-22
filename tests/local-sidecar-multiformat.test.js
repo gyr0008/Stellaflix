@@ -555,6 +555,29 @@ test('B7 返修：前导标签间空白不再视为同一组标签，后续方�
   assert.equal(parsed[0].text, '[00:99.00]伪造');
 });
 
+test('B7 二次返修：下游读者恢复行首空白容错，标签间空白仍严格截断', () => {
+  const ctx = boot();
+  // 缩进/制表符后的时间标签属真实 LRC 写法，必须可解析且正文不被吞。
+  const indented = ctx.parseLyricText('  [00:02.00]正文') || [];
+  assert.equal(indented.length, 1);
+  assert.equal(indented[0].t, 2);
+  assert.equal(indented[0].text, '正文');
+  const tabbed = ctx.parseLyricText('\t[00:02.00]正文') || [];
+  assert.equal(tabbed.length, 1);
+  assert.equal(tabbed[0].text, '正文');
+  // 标签之间带空白不得视为同一组前导标签（序列化折叠空格的注入形态）。
+  const spaced = ctx.parseLyricText('[00:01.00] [00:99.00]伪造') || [];
+  assert.equal(spaced.length, 1, '回环不得因折叠空格把正文方括号变成第二个时间标签');
+  assert.equal(spaced[0].t, 1);
+  assert.equal(spaced[0].text, '[00:99.00]伪造');
+  // 相邻多标签重复行语义不变。
+  const multi = ctx.parseLyricText('[00:01.00][00:03.00]同一句') || [];
+  assert.equal(multi.length, 2);
+  assert.equal(multi[0].t, 1);
+  assert.equal(multi[1].t, 3);
+  assert.equal(multi[0].text, '同一句');
+});
+
 test('B7 回归：序列化对坏输入安全（null/非数组/缺文本行）', () => {
   const ctx = boot();
   assert.equal(ctx.serializeLyricLinesToLrc(null), '', 'null 应为空串');
