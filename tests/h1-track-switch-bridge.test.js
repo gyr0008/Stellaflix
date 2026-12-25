@@ -13,6 +13,12 @@
  *      对象值仍被 INVALID_PROPERTY_VALUE 拒绝（结构体注入守卫不放宽）；
  *   3. preload 桥便捷方法到通道 + 属性名的静态映射（后续 UI 接入不得误接通道）。
  *
+ * 轨道 id 语义（防 UI 误传）：aid/sid 取 track-list[].id，1-based，video/audio/sub
+ * 各自独立编号；getTracks/setAudioTrack/setSubtitleTrack 直接透传该 id（另允许
+ * 'no' 关闭字幕），不得传 0-based 数组下标。preload 便捷面目前仅有本测（vm 契约级）
+ * 覆盖，真机端到端复验未完成：H1 终跑渲染层桥 track-list/sid 被拒发生在白名单修复
+ * 提交之前（见 findings §2.1），修复后未再经真机验证。
+ *
  * 运行：node --test tests/h1-track-switch-bridge.test.js
  */
 const test = require('node:test');
