@@ -33,6 +33,7 @@ const videoConfig = require('./video-config');
 const protocolAdapters = require('./protocol-adapters');
 const streamBtih = require('./stream-kernel/btih');
 const streamRoute = require('./stream-kernel/route');
+const preloadPlan = require('./stream-kernel/preload-plan');
 
 let _log = () => {};
 
@@ -118,6 +119,9 @@ const STREAM_CHANNELS = Object.freeze({
   list: 'stellaflix-video:stream-list',
   delete: 'stellaflix-video:stream-delete',
   url: 'stellaflix-video:stream-url',
+  // H3-C：有界预取通道（显式 Range，单次 ≤1MiB；渲染层按 preload-plan 分片调用）。
+  // 与 url 同形状 {ok,data}/{ok,error}、同 sender 校验；错误为固定码。
+  prefetch: 'stellaflix-video:stream-prefetch',
   // B3：灰度路由判定 / 设置读写 / 内核状态（诊断面板数据源）
   route: 'stellaflix-video:stream-route',
   configGet: 'stellaflix-video:stream-config-get',
@@ -323,6 +327,64 @@ async function forgetStreamTask(client, taskId) {
     }
   } catch (_) { /* 对账查询失败：remove 已 ok，按成功处理 */ }
   return { ok: true };
+}
+
+// -----------------------------------------------------------------------
+//  H3-C：「未观看任务」回收
+// -----------------------------------------------------------------------
+// 触发时机（四条既有链 + 本批新增超时链）：
+//   - eof / 关闭 / 换源：渲染层 C3 记账（addedBtihs/reclaimBtihs/forgetBtih）逐条
+//     remove(deleteFiles=true)；播控条 eof/关闭同语义。**已有能力，不重复实现**；
+//   - 退出应用：shutdownStreamRuntime 全量 remove(deleteFiles=true)（G3）；
+//   - 超时（本批新增）：add 时机会性清扫「从未起播、闲置 ≥ 阈值、未上锁、非在播」
+//     的条目。严格口径见 preloadPlan.selectUnwatchedEntries——**看过的任务不在此列**
+//     （由上面三条链负责），绝不误删在播（locked / inPlayBtihs 双闸）。
+const UNWATCHED_SWEEP_MIN_INTERVAL_MS = 60 * 1000;
+
+/**
+ * 清扫未观看任务。内核不可用时只清索引（幂等，不谎报已删引擎任务）。
+ * @returns {Promise<{scanned:number, candidates:number, removed:number, failed:number}>}
+ */
+async function sweepUnwatchedTasks(rt, opts) {
+  const o = opts || {};
+  if (!rt || !rt.store) return { scanned: 0, candidates: 0, removed: 0, failed: 0 };
+  let list = [];
+  try { list = rt.store.list() || []; } catch (_) { list = []; }
+  const picked = preloadPlan.selectUnwatchedEntries(list, Date.now(), {
+    maxIdleMs: o.maxIdleMs,
+    inPlayBtihs: o.inPlayBtihs,
+  });
+  const client = (rt.kernel && rt.kernel.state && rt.kernel.state.running && rt.kernel.client) || null;
+  let removed = 0;
+  let failed = 0;
+  for (let i = 0; i < picked.length; i++) {
+    const p = picked[i];
+    let kernelOk = true; // 内核不可用 → 无引擎任务可删，直接清索引
+    if (client && p.taskId) {
+      try {
+        const rr = await client.remove(p.taskId, { deleteFiles: true });
+        kernelOk = !!(rr && rr.ok);
+      } catch (_) { kernelOk = false; }
+    }
+    if (!kernelOk) { failed++; continue; }
+    try { rt.store.remove(p.btih, { deleteFiles: true }); removed++; }
+    catch (_) { failed++; }
+  }
+  if (picked.length) {
+    _log('stream unwatched sweep scanned=' + list.length + ' candidates=' + picked.length
+      + ' removed=' + removed + ' failed=' + failed);
+  }
+  return { scanned: list.length, candidates: picked.length, removed, failed };
+}
+
+/** add 成功后机会性清扫（最小间隔节流；失败只记日志，绝不影响加任务结果）。 */
+function maybeSweepUnwatched(rt) {
+  const now = Date.now();
+  if (rt._lastUnwatchedSweepAt && now - rt._lastUnwatchedSweepAt < UNWATCHED_SWEEP_MIN_INTERVAL_MS) return;
+  rt._lastUnwatchedSweepAt = now;
+  Promise.resolve(sweepUnwatchedTasks(rt, {})).catch(function (e) {
+    _log('stream unwatched sweep failed ' + normalizeStreamError(e));
+  });
 }
 
 /** 选目标文件下标（数组位置）：显式请求优先；否则第一个 included 的视频文件；再否则第一个 included；最后 0。 */
@@ -1148,6 +1210,9 @@ function initIpc(options) {
       // R2-2/B3：后台暖首片，不阻塞返回。TorrServer 无选择性下载 API（B1 源码核实），
       // 整种下载、按 index 取流；预热下标为内核语义（file_stats[].id，1 起）。
       prewarmStream(client, taskId, kernelFileIndexOf(entry, chosen), 'add');
+      // H3-C：新任务入索引后触发一次「未观看任务」回收（内部有 ≥60s 节流）。
+      // 刚加入的任务 lastPlayedAt=0、addedAt=now，不会命中自己的超时；仅清历史残留。
+      maybeSweepUnwatched(rt);
       return {
         ok: true,
         data: { btih, taskId, name: entry.name, cached: false, fileIndex: chosen, fileCount: meta.files.length, files: entry.files },
@@ -1286,7 +1351,7 @@ function initIpc(options) {
     }
   });
 
-  handle(STREAM_CHANNELS.url, async ({ btih, fileIndex, fromlast } = {}) => {
+  handle(STREAM_CHANNELS.url, async ({ btih, fileIndex, fromlast, preload } = {}) => {
     try {
       const rt = getStreamRuntime(cfg);
       const normalized = streamBtih.normalizeBtih(btih);
@@ -1323,6 +1388,10 @@ function initIpc(options) {
       rt.store.setLocked(normalized, true); // 在用锁：播放期间不被 LRU 淘汰
       // B3：流 URL 的 index 为内核语义——TorrServer=file_stats[].id（1 起）
       const kernelIdx = kernelFileIndexOf(entry, pos);
+      // H3-C：preload 意图透传。仅显式 true 才带键（缺省保持 {fromlast} 形状，既有契约测钉桩）；
+      // 注意内核该标志是引擎级整文件 preload，下行不可限——产品路径默认不用（见 preload-plan.js）。
+      const urlOpts = { fromlast: !!fromlast };
+      if (preload === true) urlOpts.preload = true;
       // 渲染层只拿无凭据 URL；Authorization 由主进程在 overlay-create 时按 taskId 注入
       return {
         ok: true,
@@ -1332,8 +1401,76 @@ function initIpc(options) {
           fileIndex: pos,
           // 六期 B5：续播口径——fromlast 透传给内核（TorrServer `/stream?...&fromlast`）。
           url: typeof client.redactedStreamUrl === 'function'
-            ? client.redactedStreamUrl(entry.taskId, kernelIdx, { fromlast: !!fromlast })
+            ? client.redactedStreamUrl(entry.taskId, kernelIdx, urlOpts)
             : client.streamUrl(entry.taskId, kernelIdx),
+        },
+      };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
+  // ---- H3-C：有界预取（显式 Range）----
+  // 渲染层按 preload-plan 的分片计划调用：单次 ≤1MiB（与内核 MAX_PREFETCH_BYTES 对齐，
+  // 主进程再夹一次），start/maxBytes/timeoutMs 全部做安全归一；错误为固定码。
+  handle(STREAM_CHANNELS.prefetch, async ({ btih, fileIndex, start, maxBytes, timeoutMs } = {}) => {
+    try {
+      const rt = getStreamRuntime(cfg);
+      const normalized = streamBtih.normalizeBtih(btih);
+      if (!normalized) return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
+      let entry = rt.store.get(normalized);
+      if (!entry || !entry.taskId) {
+        await rt.kernel.start();
+        const c0 = rt.kernel.client;
+        if (!c0) return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+        const lr = await c0.list();
+        const hit = (lr && lr.ok && Array.isArray(lr.data))
+          ? lr.data.find((t) => String(t.infoHash || '').toLowerCase() === normalized)
+          : null;
+        if (!hit) return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
+        entry = rt.store.put({
+          btih: normalized, name: hit.name || '', taskId: String(hit.id),
+          selected: [Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : 0],
+          sizeBytes: 0, addedAt: Date.now(), lastPlayedAt: 0, complete: false,
+        });
+      }
+      if (!rt.kernel.state.running) await rt.kernel.start();
+      const client = rt.kernel.client;
+      if (!client || typeof client.prefetch !== 'function') {
+        return { ok: false, error: STREAM_ERR.NOT_AVAILABLE };
+      }
+      if (!(await streamTaskExists(client, entry.taskId))) {
+        rt.store.remove(normalized, { deleteFiles: false });
+        return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
+      }
+      const sel = Array.isArray(entry.selected) && Number.isInteger(entry.selected[0]) ? entry.selected[0] : 0;
+      const pos = Number.isInteger(fileIndex) && fileIndex >= 0 ? fileIndex : sel;
+      const kernelIdx = kernelFileIndexOf(entry, pos);
+      const startRaw = Number(start);
+      const startSafe = Number.isSafeInteger(startRaw) && startRaw >= 0 ? startRaw : 0;
+      const wantRaw = Number(maxBytes);
+      const want = Math.max(1, Math.min(
+        Number.isFinite(wantRaw) && wantRaw > 0 ? Math.floor(wantRaw) : preloadPlan.PREFETCH_CHUNK_BYTES,
+        preloadPlan.PREFETCH_CHUNK_BYTES));
+      const tmoRaw = Number(timeoutMs);
+      const tmo = Number.isFinite(tmoRaw) && tmoRaw > 0 ? Math.min(tmoRaw, 60000) : undefined;
+      const pOpts = { fileIndex: kernelIdx, start: startSafe, maxBytes: want };
+      if (tmo !== undefined) pOpts.timeoutMs = tmo;
+      const r = await client.prefetch(String(entry.taskId), pOpts);
+      if (!r || !r.ok) return { ok: false, error: normalizeStreamError(r && r.error) };
+      const d = r.data || {};
+      return {
+        ok: true,
+        data: {
+          btih: normalized,
+          taskId: entry.taskId,
+          fileIndex: pos,
+          kernelIndex: kernelIdx,
+          start: startSafe,
+          maxBytes: want,
+          receivedBytes: Number(d.receivedBytes) || 0,
+          status: d.status || null,
+          contentRange: d.contentRange || null,
         },
       };
     } catch (err) {
@@ -1519,6 +1656,9 @@ module.exports = {
   STREAM_STALL_TIMEOUT_MS,
   STREAM_ADD_METADATA_TIMEOUT_MS,
   normalizeStreamError,
+  // H3-C：未观看任务回收（渲染层/设置面板可显式触发；add 内已有节流自动调用）
+  sweepUnwatchedTasks,
+  _sweepUnwatchedForTest: sweepUnwatchedTasks,
   _setStreamRuntimeForTest,
   _clearStreamRuntimeForTest,
   _setTimeSourceForTest(fn) {

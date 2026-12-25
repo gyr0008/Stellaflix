@@ -59,6 +59,8 @@ const CHANNELS = {
   streamList: 'stellaflix-video:stream-list',
   streamDelete: 'stellaflix-video:stream-delete',
   streamUrl: 'stellaflix-video:stream-url',
+  // H3-C：有界预取（显式 Range，单次 ≤1MiB；渲染层按 preload-plan 分片）
+  streamPrefetch: 'stellaflix-video:stream-prefetch',
   streamRoute: 'stellaflix-video:stream-route',
   streamConfigGet: 'stellaflix-video:stream-config-get',
   streamConfigSet: 'stellaflix-video:stream-config-set',
@@ -140,9 +142,28 @@ const stream = {
   ),
   list: () => ipcRenderer.invoke(CHANNELS.streamList),
   remove: (btih, deleteFiles) => ipcRenderer.invoke(CHANNELS.streamDelete, { btih, deleteFiles }),
+  // H3-C：显式 preload 意图透传（缺省不带键，保持既有契约形状；内核该标志为引擎级整文件
+  // preload、下行不可限——产品路径默认不启用，见 preload-plan.js）。
   getUrl: (btih, fileIndex, opts) => ipcRenderer.invoke(
     CHANNELS.streamUrl,
-    { btih, fileIndex, fromlast: !!(opts && opts.fromlast) },
+    {
+      btih,
+      fileIndex,
+      fromlast: !!(opts && opts.fromlast),
+      preload: !!(opts && opts.preload),
+    },
+  ),
+  // H3-C：有界预取。start/maxBytes/timeoutMs 主进程归一并夹到单次 ≤1MiB；
+  // 渲染层按 planPreloadBytes 的计划分片顺序调用。
+  prefetch: (btih, fileIndex, opts) => ipcRenderer.invoke(
+    CHANNELS.streamPrefetch,
+    {
+      btih,
+      fileIndex,
+      start: Number.isFinite(Number(opts && opts.start)) ? Math.max(0, Math.floor(Number(opts && opts.start))) : 0,
+      maxBytes: Number.isFinite(Number(opts && opts.maxBytes)) ? Math.max(1, Math.floor(Number(opts && opts.maxBytes))) : 1048576,
+      timeoutMs: Number.isFinite(Number(opts && opts.timeoutMs)) ? Math.max(1, Math.floor(Number(opts && opts.timeoutMs))) : undefined,
+    },
   ),
   // B3：灰度路由判定（渲染层 submitParams 分叉点）
   route: (magnet) => ipcRenderer.invoke(CHANNELS.streamRoute, { magnet }),

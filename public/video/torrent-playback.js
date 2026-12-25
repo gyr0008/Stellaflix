@@ -102,6 +102,102 @@
   }
 
   /* ==================================================================
+   * H3-C：有界预取计划（纯函数镜像，与 desktop/stream-kernel/preload-plan.js 数值一致）
+   * ================================================================== */
+
+  // 与主进程 preload-plan.js 同键：开关默认关；限额可在设置里覆盖（生产默认按融合计划）。
+  var PRELOAD_TOGGLE_KEY = 'stellaflix-sfv-preload-best-v1';
+  var PRELOAD_LIMITS_KEY = 'stellaflix-sfv-preload-limits-v1';
+  var PRELOAD_MIB = 1024 * 1024;
+  var PREFETCH_CHUNK_BYTES = 1 * PRELOAD_MIB; // 内核 MAX_PREFETCH_BYTES 同值
+  var PRELOAD_DEFAULT_LIMITS = Object.freeze({
+    minHeadBytes: 24 * PRELOAD_MIB,
+    maxHeadBytes: 96 * PRELOAD_MIB,
+    tailBytes: 2 * PRELOAD_MIB,
+  });
+
+  /** 正数字节字段读取（与 preload-plan.toBytes 同口径：非正数一律回退默认）。 */
+  function preloadToBytes(v, fallback) {
+    var n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+  }
+
+  /**
+   * 限额归一（与 preload-plan.clampLimits 逐项一致）：非有限/非正数回默认；
+   * maxHead < minHead 时交换。
+   */
+  function clampPreloadLimits(raw) {
+    var src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+    var minHead = preloadToBytes(src.minHeadBytes, PRELOAD_DEFAULT_LIMITS.minHeadBytes);
+    var maxHead = preloadToBytes(src.maxHeadBytes, PRELOAD_DEFAULT_LIMITS.maxHeadBytes);
+    var tail = preloadToBytes(src.tailBytes, PRELOAD_DEFAULT_LIMITS.tailBytes);
+    if (maxHead < minHead) { var t = minHead; minHead = maxHead; maxHead = t; }
+    return { minHeadBytes: minHead, maxHeadBytes: maxHead, tailBytes: tail };
+  }
+
+  /**
+   * 预取计划：头段 + 尾段（与 preload-plan.planPreloadBytes 同口径同形状）。
+   * head = clamp(size/30, minHead, maxHead)；tail = min(tailBytes, size-head)。
+   * size 非法/≤0 时全 0（不预取）。
+   */
+  function planPreloadBytes(fileSize, limits) {
+    var l = clampPreloadLimits(limits);
+    var size = Number(fileSize);
+    if (!Number.isFinite(size) || size <= 0) {
+      return { headStart: 0, headBytes: 0, tailStart: 0, tailBytes: 0, totalBytes: 0 };
+    }
+    size = Math.floor(size);
+    var head = Math.min(size, Math.max(l.minHeadBytes, Math.min(l.maxHeadBytes, Math.floor(size / 30))));
+    var tail = Math.min(l.tailBytes, Math.max(0, size - head));
+    var tailStart = tail > 0 ? size - tail : 0;
+    return {
+      headStart: 0,
+      headBytes: head,
+      tailStart: tailStart,
+      tailBytes: tail,
+      totalBytes: head + tail,
+    };
+  }
+
+  /** 开关读 localStorage（'1'/'true' 视为开，缺省/异常一律关）。 */
+  function readPreloadToggle(storage) {
+    var s = storage || null;
+    try {
+      if (!s && global && global.localStorage) s = global.localStorage;
+    } catch (_) { s = null; }
+    if (!s || typeof s.getItem !== 'function') return false;
+    try {
+      var v = String(s.getItem(PRELOAD_TOGGLE_KEY) || '').trim().toLowerCase();
+      return v === '1' || v === 'true';
+    } catch (_) { return false; }
+  }
+
+  /** 把首尾预算切成 ≤1MiB 的有序请求片（start/maxBytes）。 */
+  function buildPrefetchChunks(fileSize, limits) {
+    var p = planPreloadBytes(fileSize, limits);
+    var chunks = [];
+    var off = 0;
+    while (off < p.headBytes) {
+      var n = Math.min(PREFETCH_CHUNK_BYTES, p.headBytes - off);
+      chunks.push({ start: off, maxBytes: n });
+      off += n;
+    }
+    if (p.tailBytes > 0) {
+      var tailStart = Math.max(p.headBytes, Math.floor(fileSize) - p.tailBytes);
+      if (tailStart < 0) tailStart = 0;
+      var seen = (chunks.length && chunks[chunks.length - 1].start + chunks[chunks.length - 1].maxBytes) || 0;
+      if (seen > tailStart) tailStart = seen;
+      while (tailStart < fileSize) {
+        var tn = Math.min(PREFETCH_CHUNK_BYTES, Math.floor(fileSize) - tailStart);
+        if (tn <= 0) break;
+        chunks.push({ start: tailStart, maxBytes: tn });
+        tailStart += tn;
+      }
+    }
+    return chunks;
+  }
+
+  /* ==================================================================
    * C5.5：自动转完整下载（qBt）的封闭判据
    * ================================================================== */
 
@@ -651,6 +747,14 @@
         // C3：拿到种子标识即记账（含代次），后续关闭/换源/迟到响应可精确清理。
         rememberBtih(btih, seq, candidateFinger(c));
         var idx = Number.isInteger(d.fileIndex) && d.fileIndex >= 0 ? d.fileIndex : 0;
+        // H3-C：起播前有界预热（开关默认关）。只预取首尾分片、单片 ≤1MiB；
+        // 刻意不 await、不与取流地址串行——空闲带宽利用，失败/取消不影响起播。
+        var pSize = 0;
+        if (Array.isArray(d.files) && d.files[idx]) pSize = Number(d.files[idx].size) || 0;
+        if (!pSize) pSize = Number(c && c.sizeBytes) || 0;
+        if (readPreloadToggle() && b.stream.prefetch && pSize > 0) {
+          kickBoundedPrefetch(btih, idx, pSize, seq);
+        }
         // 续播口径：命中既有任务（cached）时带 fromlast，由引擎从上次读取位置继续。
         var fromlast = d.cached === true;
         setStatus('正在获取流地址…');
@@ -678,6 +782,30 @@
     }).catch(function () {
       if (seq === startSeq) fail('BT_ROUTE_FAILED', describeError('BT_ROUTE_FAILED'), c, o, seq);
     });
+  }
+
+  /**
+   * H3-C 有界预热执行体：按分片计划顺序发起 ≤1MiB 预取。
+   * fire-and-forget；seq 代次守卫（换源/关闭立即停）；任一分片失败即放弃剩余，
+   * 不重试、不并发——带宽始终优先让给正常播放。
+   */
+  function kickBoundedPrefetch(btih, idx, fileSize, seq) {
+    var b = bridge();
+    if (!b || !b.stream || typeof b.stream.prefetch !== 'function') return;
+    var chunks;
+    try { chunks = buildPrefetchChunks(fileSize); } catch (_) { return; }
+    if (!chunks.length) return;
+    var i = 0;
+    function next() {
+      if (seq !== startSeq) return;
+      if (i >= chunks.length) return;
+      var ch = chunks[i++];
+      Promise.resolve(b.stream.prefetch(btih, idx, { start: ch.start, maxBytes: ch.maxBytes })).then(function (r) {
+        if (!r || !r.ok) return;
+        next();
+      }).catch(function () { /* 单片异常即停止后续，避免无谓下行 */ });
+    }
+    next();
   }
 
   /* ==================================================================
@@ -828,6 +956,15 @@
       describeRouteReason: describeRouteReason,
       pickNextCandidate: pickNextCandidate,
       candidateFinger: candidateFinger,
+      // H3-C：有界预取计划（渲染层镜像，数值须与 desktop/stream-kernel/preload-plan.js 一致）
+      PRELOAD_TOGGLE_KEY: PRELOAD_TOGGLE_KEY,
+      PRELOAD_LIMITS_KEY: PRELOAD_LIMITS_KEY,
+      PREFETCH_CHUNK_BYTES: PREFETCH_CHUNK_BYTES,
+      PRELOAD_DEFAULT_LIMITS: PRELOAD_DEFAULT_LIMITS,
+      clampPreloadLimits: clampPreloadLimits,
+      planPreloadBytes: planPreloadBytes,
+      readPreloadToggle: readPreloadToggle,
+      buildPrefetchChunks: buildPrefetchChunks,
       // C5.5：封闭清单与判定（供一致性用例与状态机断言）
       QBT_ROUTE_REASONS: QBT_ROUTE_REASONS,
       FALLBACK_ERROR_CODES: FALLBACK_ERROR_CODES,
