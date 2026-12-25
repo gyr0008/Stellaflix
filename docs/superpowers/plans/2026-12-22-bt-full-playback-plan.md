@@ -1,7 +1,7 @@
 # 十期 · 真实 BT 完整播放实测与功能补齐计划（已定稿）
 
 - 日期：2026-12-22
-- 状态：**已定稿**——样本范围＝B（Blender CC-BY 短片 + archive.org PD 长片，见 §1）；删除语义＝维持自动删；功能＝预热/自动换源/存储上限；手动添加入口暂缓（由调度侧用本地 Torznab stub 注入候选面板测试）。H0–H4 待执行。
+- 状态：**已定稿；H0 已完成**（片单与判定标准见 §7 与 findings，H1–H4 待执行）——样本范围＝B（Blender CC-BY 短片 + archive.org PD 长片，见 §1）；删除语义＝维持自动删；功能＝预热/自动换源/存储上限；手动添加入口暂缓（由调度侧用本地 Torznab stub 注入候选面板测试）。
 - 上游：九期 `2026-12-21-bt-leftover-and-live-test.md`（G0–G5 完成，未发布）；合法样本目录 `2026-12-22-bt-seed-catalog.md`
 - 目标：用**真正可完整获取并整段播放**的 BT 种子（高清电影/短片），验证「完整播放」体验，发现缺陷，并按主人选择补齐功能。
 - 合规边界：只用公共领域 / CC / 官方开源分发；不做盗版导航、不内置 PT。
@@ -20,13 +20,13 @@ H0 逐项核实下列候选的「可完整获取性」，最终确定 **3–5 �
 | 2 | Sintel 4K | webtorrent-fixtures `sintel.torrent`（`c334138ef5bfc2d568ea7324e0e2a3a7ec229bdd`） | 5,490,455,272 B；单 MKV，x264/DTS + SRT | CC-BY 3.0 | 长时 + 高码率 + 多轨 + 字幕 |
 | 3 | Internet Archive PD 长片 | archive.org 条目 magnet/.torrent（如 *Night of the Living Dead* 1968、*Plan 9 from Outer Space*） | 约 700MB–1.5GB；单文件 MP4/MKV，~90min | PD | 真正的「电影长片」整段观看 |
 | 4 | Blender 官方在 archive.org 的发布条目（对照） | archive.org 上 Blender Foundation 影片条目（自带 magnet + HTTP 直链） | 同 #1/#2 | CC-BY 3.0 | **区分「BT 通道问题」与「内容本身问题」**（HTTP 直链取同一文件做校验对照） |
-| 5 | （可选）本地生成对照片 | 本机 ffmpeg 静态构建 | 自制 | 自制 | 已知时长/分片的确定性基线；本机当前无 ffmpeg/ffprobe（PATH 与 `_up_/ffmpeg` 均缺），成本过高则跳过并登记 |
+| 5 | （可选）本地生成对照片 | 本机 ffmpeg | 自制 | 自制 | 已知时长/分片的确定性基线。**H0 实测更正**：`_up_/media/ffmpeg.exe`／`ffprobe.exe`（9.1-essentials_build）可用（PATH 中仍无），已生成 20s/720p 基线 |
 
 核实口径（H0 执行）：
 
 - **可获取性**：tracker scrape（HTTP announce）有活跃 peer；或能从 swarm 实际取到数据。沙箱对 UDP/DHT 可能受限，若 swarm 不可用则如实记为 BLOCKED，不得据此断言应用缺陷（沿用九期 G2 口径）。
 - **完整性**：能下到 100%，或**分段覆盖全片**且各段落点/字节范围可拼接核对（因「边看边删」不保留全片，见 §2-1）。
-- **规格**：分辨率≥720p、时长≥5 分钟、音轨/字幕轨道数（无 ffprobe 时用容器元数据或登记「待工具」）。
+- **规格**：分辨率≥720p、时长≥5 分钟、音轨/字幕轨道数。H0 起可用 `_up_/media/ffprobe.exe` 直读全片（原「本机无 ffmpeg/ffprobe」的前提已作废）。
 - **证据**：peer 数、下载速率、完成度、耗时、落点路径、体积峰值。
 
 **完整播放判定标准（H0 产出，H1/H2 通用）**：① 全片连续播放无中断，或分段覆盖全程且时序无缝；② 任意位置 seek 后可恢复播放；③ 音轨/字幕切换生效（多轨片）；④ 暂停/恢复、快进正常；⑤ 全程内存与磁盘占用有界（记录峰值，不随播放时长单调增长）；⑥ 结束后按「边看边删」正确清理。
@@ -40,7 +40,7 @@ H0 逐项核实下列候选的「可完整获取性」，最终确定 **3–5 �
 
 ## 3. 批次清单（H0–H4，长城式：每批独立对话、批末一次双子 reviewer、P1/P2 返修闭环、显式路径提交、保留并发 WIP）
 
-- **H0 片单可用性核实与判定基线（只读批）**
+- **H0 片单可用性核实与判定基线（只读批）**【已完成，结果见 §7】
   - 逐一核实 §1 候选：tracker peer 活跃度、能否实际取流（可受限下载，体积上限约 1.5GiB／次、总 ≤3GiB、单次 ≤15min，落 `_scratch/g-series/`）、规格（分辨率/时长/音轨）。
   - 确定最终 **3–5 部片单**与每部的证据模板（步骤/耗时/完成度/速率/落点/体积）。
   - 产出物：`docs/superpowers/plans/2026-12-22-bt-full-playback-h0-findings.md`（含判定标准确认、BLOCKED 项、真机复测建议）。
@@ -72,7 +72,7 @@ H0 逐项核实下列候选的「可完整获取性」，最终确定 **3–5 �
 - 4K 高码率对沙箱出口的压力：先在 H0 测链路与速率，达不到就降级到 1080p 片单并在 findings 中如实记 BLOCKED。
 - 沙箱 UDP/DHT 可能受限：peer 活跃度用 tracker scrape 佐证，swarm 取流失败不得直接归因为应用缺陷（沿用九期 G2 口径），必要时登记「需真机/灰度机复测」。
 - 「边看边删」下做整段核验：证据必须带时序与分段落点，删除后仍可复现（重跑步骤写清）。
-- 本机无 ffmpeg/ffprobe：时长/音轨探测手段受限，H0 先登记替代方案（容器元数据/内核信息）或标记为缺口，不得虚报规格。
+- ~~本机无 ffmpeg/ffprobe~~【H0 已更正】：`_up_/media/{ffmpeg,ffprobe}.exe` 9.1 可用，规格探测走 ffprobe 直读；后续批次不得再按「无工具」设计。
 - 并发会话仍在共享工作树改文件：提交一律 hunk 隔离、只提交本批文件。
 
 ## 6. 主人拍板记录
@@ -84,7 +84,7 @@ H0 逐项核实下列候选的「可完整获取性」，最终确定 **3–5 �
 
 | 批次 | 状态 | 产物 / 关键结论 | 提交 |
 |---|---|---|---|
-| H0 片单核实与判定基线 | 未开始 | — | — |
+| H0 片单核实与判定基线 | **已完成**（双评：无遗留 P1；P1×1/P2×7 已返修） | findings：`2026-12-22-bt-full-playback-h0-findings.md`。**结论**：① fixture `bunny.torrent`（private=true、无 tracker）与 `sintel.torrent`（0 seeds）不可用，改用 **WebTorrent 官方同内容种子**；② 最终片单＝Big Buck Bunny(`dd8255ec…`) → Tears of Steel(`209c8226…`) → Cosmos Laundromat(`c9e15763…`) → Sintel(`08ada5a7…`，1024×436，仅豁免分辨率，定位「长片＋多字幕」）＋本地基线 `gen-baseline.mp4`；四部均实测 **100% 下载 + piece 校验 + ffprobe 直读全片**（合计 1,198,038,451 B ≈1.12 GiB）；③ archive.org PD 长片/条目本机 DNS+HTTPS 不可达 → BLOCKED（需换网络复测）；④ 产品内核对官方 Sintel：首 peer ~5s、prefetch/中部 seek 均 206 正常，终态 live=17；⑤ 待复测：`remove` 回执 `{ok:false}`（记录缺 error/ms，需区分探针时序 vs 清理缺陷）、多文件 fileIndex（产品侧已有动态定位，不登记缺陷） | a031066（初版）+ b52818a（评审返修） |
 | H1 完整播放实测与修复 | 未开始 | — | — |
 | H2 长时与压力 | 未开始 | — | — |
 | H3-C 预热启用 | 未开始 | — | — |
