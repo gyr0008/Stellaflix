@@ -51,7 +51,13 @@ const MPV_COMMAND_ALLOWLIST = new Set(['loadfile']);
 
 // 属性白名单：对齐渲染层 getProperty/setProperty 实际读写的属性——
 // time-pos / duration（进度轮询）、pause / volume（汇联播控条）、http-header-fields（内核直连头）。
-const MPV_PROPERTY_ALLOWLIST = new Set(['time-pos', 'duration', 'pause', 'volume', 'http-header-fields']);
+// H1：补 track-list / aid / sid——十期实测确认引擎侧音轨切换生效（BBB mp3↔ac3），
+// 但渲染层无轨道枚举/切换入口；先放开只读枚举与音/字幕轨选择三个 playback 属性，
+// 供后续播控条 UI 与外部调试面使用（仍不涉 shell/fs/凭据）。
+const MPV_PROPERTY_ALLOWLIST = new Set([
+  'time-pos', 'duration', 'pause', 'volume', 'http-header-fields',
+  'track-list', 'aid', 'sid',
+]);
 
 /** 统一注册：先做发送方校验（注入时），再派发。返回形状一律 {ok:true,data} / {ok:false,error}。 */
 function handle(channel, fn) {

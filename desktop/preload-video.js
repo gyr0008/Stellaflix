@@ -76,6 +76,12 @@ const player = {
   command: (id, cmdArr) => ipcRenderer.invoke(CHANNELS.mpvCommand, { id, cmd: cmdArr }),
   getProperty: (id, name) => ipcRenderer.invoke(CHANNELS.mpvGetProperty, { id, name }),
   setProperty: (id, name, value) => ipcRenderer.invoke(CHANNELS.mpvSetProperty, { id, name, value }),
+  // H1：轨道便捷面（映射主进程已放行的 track-list / aid / sid）。
+  // 引擎侧音轨切换十期实测生效（BBB mp3↔ac3）；渲染层暂无切换 UI，先补齐桥接与契约测，
+  // 供后续播控条接入；其余属性仍走 getProperty/setProperty 白名单校验。
+  getTracks: (id) => ipcRenderer.invoke(CHANNELS.mpvGetProperty, { id, name: 'track-list' }),
+  setAudioTrack: (id, trackId) => ipcRenderer.invoke(CHANNELS.mpvSetProperty, { id, name: 'aid', value: trackId }),
+  setSubtitleTrack: (id, trackId) => ipcRenderer.invoke(CHANNELS.mpvSetProperty, { id, name: 'sid', value: trackId }),
   seek: (id, sec) => ipcRenderer.invoke(CHANNELS.mpvSeek, { id, sec }),
   stopAndClean: (id) => ipcRenderer.invoke(CHANNELS.mpvStopClean, id),
   list: () => ipcRenderer.invoke(CHANNELS.mpvList),
