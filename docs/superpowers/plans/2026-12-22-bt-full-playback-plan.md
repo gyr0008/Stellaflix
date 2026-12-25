@@ -1,7 +1,7 @@
 # 十期 · 真实 BT 完整播放实测与功能补齐计划（已定稿）
 
 - 日期：2026-12-22
-- 状态：**已定稿；H0 已完成**（片单与判定标准见 §7 与 findings，H1–H4 待执行）——样本范围＝B（Blender CC-BY 短片 + archive.org PD 长片，见 §1）；删除语义＝维持自动删；功能＝预热/自动换源/存储上限；手动添加入口暂缓（由调度侧用本地 Torznab stub 注入候选面板测试）。
+- 状态：**已定稿；H0、H1 已完成**（片单与判定标准见 §7 与 findings；H2–H4 待执行）——样本范围＝B（Blender CC-BY 短片 + archive.org PD 长片，见 §1）；删除语义＝维持自动删；功能＝预热/自动换源/存储上限；手动添加入口暂缓（由调度侧用本地 Torznab stub 注入候选面板测试）。
 - 上游：九期 `2026-12-21-bt-leftover-and-live-test.md`（G0–G5 完成，未发布）；合法样本目录 `2026-12-22-bt-seed-catalog.md`
 - 目标：用**真正可完整获取并整段播放**的 BT 种子（高清电影/短片），验证「完整播放」体验，发现缺陷，并按主人选择补齐功能。
 - 合规边界：只用公共领域 / CC / 官方开源分发；不做盗版导航、不内置 PT。
@@ -45,7 +45,7 @@ H0 逐项核实下列候选的「可完整获取性」，最终确定 **3–5 �
   - 确定最终 **3–5 部片单**与每部的证据模板（步骤/耗时/完成度/速率/落点/体积）。
   - 产出物：`docs/superpowers/plans/2026-12-22-bt-full-playback-h0-findings.md`（含判定标准确认、BLOCKED 项、真机复测建议）。
   - 边界：不改任何实现代码；可写文档与 `_scratch/`；完成后调度侧双子评审（文档+证据口径）。
-- **H1 完整播放实测与缺陷修复**：用本地 Torznab stub 注入候选面板，按片单整段播放（全片或分段覆盖全程）；覆盖 seek 任意位置、暂停/恢复、快进、音轨切换（多轨片）、内嵌字幕；记录并修复崩溃/卡顿/泄漏/画质/eof 处理问题，补 vm 用例。依赖 H0。
+- **H1 完整播放实测与缺陷修复**【已完成，结果见 §7】：用本地 Torznab stub 注入候选面板，按片单整段播放（全片或分段覆盖全程）；覆盖 seek 任意位置、暂停/恢复、快进、音轨切换（多轨片）、内嵌字幕；记录并修复崩溃/卡顿/泄漏/画质/eof 处理问题，补 vm 用例。依赖 H0。
 - **H2 长时与压力**：超长片（Sintel 4K / PD 长片）、弱网限速、断点恢复（fromlast）、磁盘水位；非阻塞项登记。依赖 H1。
 - **H3 功能实现（三个独立子批，各自提交＋双评）**
   - **H3-C 启用预热**：`ipc-video.getUrl` 透传 preload，起播前预取头尾；设计「未观看任务」的清理时机（超时/退出/eof），避免常驻垃圾。
@@ -85,7 +85,7 @@ H0 逐项核实下列候选的「可完整获取性」，最终确定 **3–5 �
 | 批次 | 状态 | 产物 / 关键结论 | 提交 |
 |---|---|---|---|
 | H0 片单核实与判定基线 | **已完成**（双评：无遗留 P1；P1×1/P2×7 已返修） | findings：`2026-12-22-bt-full-playback-h0-findings.md`。**结论**：① fixture `bunny.torrent`（private=true、无 tracker）与 `sintel.torrent`（0 seeds）不可用，改用 **WebTorrent 官方同内容种子**；② 最终片单＝Big Buck Bunny(`dd8255ec…`) → Tears of Steel(`209c8226…`) → Cosmos Laundromat(`c9e15763…`) → Sintel(`08ada5a7…`，1024×436，仅豁免分辨率，定位「长片＋多字幕」）＋本地基线 `gen-baseline.mp4`；四部均实测 **100% 下载 + piece 校验 + ffprobe 直读全片**（合计 1,198,038,451 B ≈1.12 GiB）；③ archive.org PD 长片/条目本机 DNS+HTTPS 不可达 → BLOCKED（需换网络复测）；④ 产品内核对官方 Sintel：首 peer ~5s、prefetch/中部 seek 均 206 正常，终态 live=17；⑤ 待复测：`remove` 回执 `{ok:false}`（记录缺 error/ms，需区分探针时序 vs 清理缺陷）、多文件 fileIndex（产品侧已有动态定位，不登记缺陷） | a031066（初版）+ b52818a（评审返修） |
-| H1 完整播放实测与修复 | 未开始 | — | — |
+| H1 完整播放实测与修复 | **已完成**（双评无 P1；P2×6 已返修闭环） | findings：`2026-12-22-bt-full-playback-h1-findings.md`。**结论**：① stub 注入后四片详情页候选面板 GUI 端到端实测全 PASS——click→首帧 BBB 14.3s／ToS 12.3s／Cosmos 20.0s／Sintel 16.5s，seek recover ~1.2s，eof 内核清理 5.06s、overlay 4ms；② 修复音轨切换桥接：mpv 属性白名单新增 `track-list/aid/sid` + preload 便捷面（getTracks/setAudioTrack/setSubtitleTrack）+ 4 例 vm 契约测（引擎侧 ac3 轨切换实测生效；渲染层无 UI 入口，登记为遗留）；③ remove 三态复测 9 轮 `{ok:false}` 未复现，另补 **Sintel 等价复测**（视频 fileIndex=6、remove 前 loadedSize=1,916,928、raw rem httpStatus=200／ok:true／deleted:true、随后磁盘 NO_DIR）→ 「非清理通道缺陷」定性撤销，H0 读侧失败归因未定；④ 全量回归 380/382（2 失败为并发会话 index-loader 钉桩 135≠134，与本批无关）；⑤ 遗留：音轨/字幕 UI 入口、外带字幕、preload 便捷面未经真机端到端复验（仅契约测）、抽样未覆盖整片连续播放/快进/资源峰值（留 H2） | e4207cf（实测收口）+ a93fcbf（评审返修） |
 | H2 长时与压力 | 未开始 | — | — |
 | H3-C 预热启用 | 未开始 | — | — |
 | H3-D 自动换源自愈 | 未开始 | — | — |
