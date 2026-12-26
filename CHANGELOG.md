@@ -16,6 +16,11 @@
 - **Torznab 候选质量分级与推荐**：新增标题解析、Playability 五档与假 4K 体积检测；排序叠加做种对数、swarm 健康、CAM/TS/SCR 与不可播放惩罚，候选面板给出「推荐」徽标与固定枚举理由。
 - **体积收益（源码树 + 同源 baseline 口径）**：删除世界专属 vendor 约 16.29MiB（cesium/deck.gl/maplibre/maptiler/loaders 等）与孤儿 3D 模型约 1.25MiB；九期 G3 再删 geojson 约 2.56MB 与 `_archive` 约 211KB（合计 24 个文件）。安装包收益以**同源 baseline（同配方 `3478e8a` 复算）为准：−6.383 MiB**；对已发布 v0.1.4 的 −0.676 MiB **不可比**——已发布包未现场跑 `npm run bundle`（0 个 `.bundle.js`、node_modules 更瘦），不能作为纯净删除收益。
 - **实测结论（九期 G1/G2，隔离 QA）**：本地 swarm 端到端五类场景 PASS（起播 / ±seek / eof 删+收起 / 多文件选集 / 换源删 / 退出即删）；**公网 swarm 已连通**（Ubuntu 4.08GB、Sintel 5.49GB 首片与远端 Range seek PASS），tracker/TCP(uTP) 路径放行，但 **DHT 待隔离复测**（UDP tracker 手写探针有缺陷，Sintel/bunny 无声明 tracker）；弱网以引擎侧 2Mbps 限速等效模拟 **PASS**（丢包 / 延迟 / 抖动仍需真机）。
+- **BT 完整播放实测（十期 H0–H2）**：官方 WebTorrent 种子（Big Buck Bunny / Tears of Steel / Cosmos Laundromat / Sintel）经本地 Torznab stub 注入候选面板，GUI 端到端起播、seek、eof 收起重跑 PASS；长片分段覆盖全程、主进程 RSS 有界。音轨/字幕切换接入：mpv 属性白名单增 `track-list/aid/sid`，preload 增 `getTracks/setAudioTrack/setSubtitleTrack`（默认无 UI 入口，见遗留）。
+- **BT 预热透传与「未观看任务」回收（默认关）**：`ipc-video.getUrl` 透传 preload 意图至内核 prefetch；未观看任务按超时回收，locked 与在播双闸保护，单次点击预取总量上限 32 MiB；实测预取发生在点击后 8–11s、与播放抢带宽，时间收益为负，故默认关闭、不改变默认体验。
+- **BT 自动换源自愈（默认关）**：停滞/命中失败码时按候选池自动换源重试（次数可配、默认保守），判据为「下载无进展 + 播放 time-pos 静默」双条件＋seek 抑制窗；因正面标定未完成而默认关闭，避免误触发。
+- **默认落盘缓存 + 存储上限**：缺省即向引擎双写 `BitTorr.UseDisk=true` 与 `TorrentsSavePath=<userData>/StellaMedia/cache/stream`；默认配额 8 GiB、条目上限 20、磁盘余量兜底 512 MiB；LRU 淘汰最久未播放、locked/在播硬闸、`put()` 自保护；孤儿清理与磁盘压力深清（statfs 能力守卫）；设置面板新增落盘开关/配额/条目/余量/立即清理。删除语义仍为「边看边删」，未引入「保留」开关。
+- **机制结论（十期 H3-E）**：TorrServer 重启会清空未随 `config.db` 持久化的任务目录——落盘缓存生命周期＝单次内核会话；跨会话缓存与看门狗重启丢缓存已登记遗留。
 - **发布阻断（发版前必须闭环）**：① `public/video/{anilist-calendar,calendar-store,calendar-enrich,anime-index,bangumi-mirror}.js` 未被 git 跟踪却被 `SFV_SCRIPTS` 引用——干净检出不可构建，且已打进 G4 本地产物（处置＝补提交或临时移除引用）；② 发版包不可字节复现（同配方 **+5.706 MiB**），须固定依赖快照并留存包内清单；③ 并发模块计数钉桩（现场 135 vs 钉死 134）待他批收口。
 - **遗留与待真机**：C2 预热暂缓（通道已具备）；qBt 无任务管理入口（`download.*` 通道保留供未来入口）；尾部 `.TS` 判定有误伤风险；accs.db BasicAuth 明文处置待裁决。真机项（导航可达性、设置齿轮、候选面板观感、全局浮层、删除时序、退出清盘、updater 早退清盘、多文件选集 GUI 观感、mpv/overlay 真机时序、真弱网、家庭 / 办公出口、死种慢源体感、DHT 隔离复测）汇总见九期主计划 §4.2，本环境不可得。
 
