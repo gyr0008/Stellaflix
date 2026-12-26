@@ -22,7 +22,7 @@
 | `tests/bundle-modules.test.js` | `paths.length` | 135 | 134 |
 | `tests/platform-login-removal.test.js` | `modulePaths 实数与钉桩一致` | 135 | 134 |
 
-`run-all.js` 逐文件另起进程串行执行（`spawn(process.execPath, [file])`，`PER_FILE_TIMEOUT_MS=90s`），因此不存在跨文件端口/全局态竞争——这也解释了为何聚合口径多出的失败在本口径消失（见 §1.3）。
+`run-all.js` 逐文件另起进程串行执行（`spawn(process.execPath, [file])`，`PER_FILE_TIMEOUT_MS=90s`），因此不存在跨文件端口/全局态竞争——这也解释了为何聚合口径多出的失败在本口径消失（见 §1.3）。本轮复跑留档：`_scratch/h4/run-all.log`（与两种聚合口径日志同目录、命名对称）。
 
 ### 1.2 口径② 聚合：`node --test tests/*.test.js`
 
@@ -33,7 +33,13 @@
 | 默认并发 | 3505 | 3498 | 3 | 4 | 2 个模块计数钉桩 + `platform-playlist-import`（加载期 EADDRINUSE） |
 | `--test-concurrency=1` | 3507 | 3500 | 3 | 4 | 2 个模块计数钉桩 + `b4-stability-recovery-guard`（加载期断言失败） |
 
-两次运行的标称总数不同（3505 vs 3507）**不是用例变化**：Node 测试运行器对「加载期就崩掉的文件」不登记其内部用例。默认并发下 `platform-playlist-import` 的 3 个用例未被计数（−3），串行下 `b4-stability-recovery-guard` 的 1 个用例未被计数（−1）：3505 + 3 = 3507 + 1 = **3508**，即底层用例总量恒为 3508。
+两次运行的标称总数不同（3505 vs 3507）**不是用例数量变化**，而是 Node 测试运行器对「加载期就崩掉的文件」仍登记 1 个文件级失败单元、却不登记其内部子用例；该现象只在文件含子用例时才拉低标称总数：
+
+- 基线取串行的 **3507**。`b4-stability-recovery-guard` 内部没有任何 `node:test` 的 `test()` 注册用例，其加载成败不影响总数，故串行总数就是基线。
+- 默认并发下 `platform-playlist-import` 在加载期因 EADDRINUSE 崩溃，其内部 **3** 个子用例塌缩成 **1** 个文件级失败单元：3507 − 3 + 1 = **3505**，比基线少 2。
+- 串行运行为 **3507**，与记录一致：该轮 `b4-stability-recovery-guard` 虽也在加载期断言失败，但没有子用例可丢，总数不变。
+
+本地对照验证：`b4-stability-recovery-guard.test.js` 全文无 `node:test` 引用、无 `test(...)` 注册（仅顶层顺序调用自定义 `testXxx()` 函数）；`platform-playlist-import.test.js` 恰有 3 条 `test(`。因此「加载期失败的文件按 1 个失败单元计」只适用于**含子用例文件的塌缩**，不能据此推出「底层用例总量恒为某一定值」。
 
 ### 1.3 失败逐一定性（可复核证据）
 
@@ -45,7 +51,7 @@
 2. `git diff -- public/js/index-loader.js` 中唯一新增行是 `'js/modules/03-beat/07-style-probe.js',`。
 3. `git ls-files --error-unmatch -- public/js/modules/03-beat/07-style-probe.js` → 无输出（**未跟踪**）；该文件仅存在于共享工作区。
 4. 两个失败断言的期望值均为 134，且注释已写明「风格探测批（并发未提交）落地后现场重数为 135，由该批再 +1」。
-5. 本计划全部提交（`e6563d4..HEAD`）**未触碰** `public/js/index-loader.js`（见 §5 提交清单）；九期 G5 起同一签名失败已登记为发布阻断③。
+5. 本计划全部提交（十期起点 `a49b1ca..HEAD`）**未触碰** `public/js/index-loader.js`（见 §5 提交清单）；九期 G5 起同一签名失败已登记为发布阻断③。
 
 结论：属并发「风格探测批」的在途件，本批红线禁止带走或代改；维持「仍存在」。
 
@@ -55,7 +61,7 @@
 
 **C. `tests/b4-stability-recovery-guard.test.js` 串行聚合下偶发失败——归属：预存在的时序抖动，非本计划引入。**
 
-证据：串行日志显示其在 `tests/b4-stability-recovery-guard.test.js:184` 抛出 `[FAIL] AssertionError: 最新文件必须保留（实际保留 ...00-06..00-10.log）`——`pruneLogFiles` 在 12 个**同毫秒 mtime**文件上排序不稳定，导致「最新一份」判定偶发漂移。单跑 10/10 PASS；`run-all.js` PASS；默认并发聚合 PASS。该测试只读 `desktop/diag-log-policy.js` 等源码文本，本计划提交对该文件零改动（`git log e6563d4..HEAD -- desktop/diag-log-policy.js` 为空）。
+证据：串行日志显示其在 `tests/b4-stability-recovery-guard.test.js:184` 抛出 `[FAIL] AssertionError: 最新文件必须保留（实际保留 ...00-06..00-10.log）`——`pruneLogFiles` 的「最新文件」判定在 **mtime 粒度内不可靠**：实测 12 个文件落在 3–5 个不同毫秒，同一毫秒内的先后无法稳定区分，即使排序稳定也无法挽救，导致「最新一份」偶发误判。单跑 10/10 PASS；`run-all.js` PASS；默认并发聚合 PASS。该测试只读 `desktop/diag-log-policy.js` 等源码文本，本计划提交对该文件零改动（`git log a49b1ca..HEAD -- desktop/diag-log-policy.js` 为空）。
 
 **D. 本计划是否引入真实失败：否。** 两种口径的稳定失败只有 A（预存在并发钉桩），B/C 为口径相关的环境噪声且均单跑通过。与 H3-E 收口时记录的基线（`run-all` 383/385、2 失败同源）完全一致，无新增产品缺陷，故本批不做回归修复、不新增测试（避免为噪声加桩）。
 
@@ -79,13 +85,15 @@
 
 **落点选择说明**：新建本文档而非并入 `2026-10-31-consolidated-real-machine-smoke.md`。后者是 10-31 的通用冒烟总表（本地曲库/ReplayGain/三轴/迷你播放器等 48 项），把 BT 专项项持续累进去会破坏其「一次重启跑完」的收敛形态；BT 项来源批次分散（G1–G5、十期 H0–H3、长城·余烬），独立成表更利于按批次追溯。两表互不替代，本文表格每项均标来源。
 
-图例：状态取「需真机」（代码/契约已就绪，只待人耳人眼）/「仍存在」（功能缺口或未决，需后续小批或裁决）/「已消除」（本轮闭环）。
+**补漏说明**：本表定位是「各批遗留汇总」。补漏前表内 27 项经逐行复核为需真机 21、仍存在 6（原汇总误写 20/7）。为保持汇总表自包含、可追溯，把早期批次已登记但此前漏收的真机项一并补齐（第 28–37 项，来源＝九期 §4.2 / 长城·余烬 E4），不采用「以旧文档为准、本表不重复收录」的豁免写法；补入 10 项后合计 37 项＝需真机 30、仍存在 7。理由：读者不应再回跳旧 findings 才能拼出完整清单。
+
+图例：状态取「需真机」（代码/契约已就绪，只待人耳人眼）/「仍存在」（功能缺口或未决，需后续小批或裁决）/「已消除」（本轮闭环）。第 22/23 项为「行为或证据口径已接受、仅需真机确认」的双重身份项，统一归入「需真机」，§4.1 同步按「需真机」标注，避免两表口径分叉。
 
 | # | 项 | 来源批次 | 当前状态 | 建议验证方式 |
 |---|---|---|---|---|
 | 1 | mpv overlay 销毁时序与 `--wid` 悬空（eof/换源/退出切换时浮层拆除与窗口绑定） | H0/H1、九期 G1、长城·余烬 E4 | 需真机 | 真机连续操作 起播→eof→换源→退出，观察浮层残留/黑屏；SmartScreen/杀软环境下验 `--wid` |
 | 2 | 渲染层桥 `track-list/aid/sid` 与 preload 便捷面端到端 | H1 | 需真机 | 真机多轨片（Sintel）经渲染层/DevTools 调 `getTracks`/`setAudioTrack`/`setSubtitleTrack` |
-| 3 | 音轨/字幕切换 UI 入口 | H1/H2 | 仍存在 | 需后续小批（播控条菜单＋轨道列表浮层）；先补渲染层调用点进静态契约 |
+| 3 | 音轨/字幕切换 UI 入口 | H1 | 仍存在 | 需后续小批（播控条菜单＋轨道列表浮层）；先补渲染层调用点进静态契约 |
 | 4 | 外带字幕 | H1 | 仍存在 | 独立评估；真机加载 `.srt`/`.ass` |
 | 5 | 预热收益真机 P2P 复测 | H3-C | 需真机 | 出口更好的灰度机重跑同一矩阵（BBB/Sintel × 开关 × n≥3），验证「串行分片等不到首帧」是否带宽结构所致 |
 | 6 | 自动换源正面标定（弱限速长跑＋假死 swarm） | H3-D | 需真机 | ① `DownloadRateLimit` 生效下长跑确认不误触发；② 构造能拿 metadata、随后 0 下行且 time-pos 冻结的假死 swarm，确认窗内触发并换源成功；通过后再改默认 |
@@ -110,8 +118,18 @@
 | 25 | 设置面板 preload 开关/限额 UI | H3-C | 仍存在 | 接线后真机点击验收 |
 | 26 | `huilian-player-bar` `stalled` 事件接管 | H3-D | 仍存在 | bar 事件上线时接管同一 `AUTO_SWITCH_ERROR_CODES` 子集并撤自研计时 |
 | 27 | 同码不同表面（player-bar 自有回落 vs `torrent-playback` 自动链） | H3-D | 仍存在 | 接线设置开关时统一口径或明确分工 |
+| 28 | 导航只剩首页的入口可达性（首页↔详情↔播放↔返回无空白页、无死链） | 九期 §4.2-1 | 需真机 | 真机逐页往返点击，确认无空白页/死链 |
+| 29 | 设置齿轮布局与点击（`#sfv-stream-settings-btn` 避开宿主 44px 拖拽区、窄窗不重叠） | 九期 §4.2-2 | 需真机 | 真机点击设置齿轮并拖窄窗口，验证可点且不重叠 |
+| 30 | 候选面板观感与推荐理由可读性（「推荐」徽标 / 固定枚举理由 / 远端标题 textContent） | 九期 §4.2-3 | 需真机 | 真机候选面板观感验收 |
+| 31 | 全局浮层跨页存活（切页不被 router 清空；`document.hidden` 拆 overlay 不删任务、恢复不自动重挂） | 九期 §4.2-4 | 需真机 | 真机切页与后台恢复场景验证 |
+| 32 | 退出即删清盘（`UseDisk=true` 下 downloads 与 cache/stream 均空、无脏索引） | 九期 §4.2-6 | 需真机 | 安装态真机退出后核对两目录与索引 |
+| 33 | updater 早退清盘时序（`quitAndInstall` 有界清盘先于安装器接管） | 九期 §4.2-9 | 需真机 | NSIS 安装器交互环境验证退出后无残留、更新落地 |
+| 34 | 安装向导 / `/D=` 静默安装 / 安装态 torrserver 解析与许可查看 | 九期 §4.2-18 | 需真机 | 安装包真机走向导与静默两条路径并查看许可 |
+| 35 | accs.db BasicAuth 明文处置（dataDir 收敛 / 退出清理 / ACL / 首启告知） | 九期 §4.2-19 | 仍存在 | 待主人裁决；裁决后按结论执行 |
+| 36 | SR 编译超时降级（慢机 5s 硬超时回退原生播放，UI/持久化/引擎三态一致、无残留 canvas 遮挡） | 长城·余烬 E4-2 | 需真机 | 真机首次切画质增强档，观察回退与三态一致 |
+| 37 | danmaku 开关停请求（关闭弹幕源后既有请求停止、重开恢复） | 长城·余烬 E4-3 | 需真机 | 真机开关弹幕源并观测请求停止/恢复 |
 
-合计 **27 项**：需真机 20、仍存在 7。
+合计 **37 项**：需真机 30、仍存在 7。
 
 ---
 
@@ -132,9 +150,9 @@
 | H1 | BBB/Cosmos 首跑 120s PLAY_TIMEOUT 同签名停顿 | 仍存在（重跑 PASS，频率统计未定论，勿单列 swarm 归因） |
 | H2 | `UseDisk=true` 真实配额与孤儿目录（BLOCKED） | 已消除（H3-E 产品化双写通道并落 LRU/孤儿清理；真机验收见 §3-8/9） |
 | H2 | 弱网限速未证明显式节流 | 仍存在（需高速 swarm/本地限流对照） |
-| H2 | 启动导航 −3 竞态 | 仍存在 |
+| H2 | 启动导航 −3 竞态 | 需真机（行为已接受，仅需真机确认；见 §3-22） |
 | H2 | 渲染层 UI 未覆盖断点/磁盘/限速 | 仍存在 |
-| H2 | 分段内容无字节级哈希 | 仍存在（需真机） |
+| H2 | 分段内容无字节级哈希 | 需真机（Range 拼接口径已接受，字节级哈希待真机补强；见 §3-23） |
 | H2 | diskwater 终态索引/引擎差异 | 仍存在 |
 | H3-C | 默认关闭即最终形态 | 仍存在（交由真机数据再议） |
 | H3-C | 设置面板无 preload 开关/限额 UI | 仍存在 |
@@ -162,7 +180,7 @@
 | # | 阻断 | 状态 | 本批复核证据 / 处置 |
 |---|---|---|---|
 | ① | `SFV_SCRIPTS` 引用的 5 个脚本未被 git 跟踪 → 干净检出不可构建 | **仍存在** | 静态＋可执行双证：`git ls-files` 对 5 者均无记录，而 `git show HEAD:public/index.html` 仍引用 5 行；`git archive HEAD` 解出干净树（`_scratch/h4/clean-checkout`）后运行 `node scripts/bundle-video-scripts.js` → **exit 1**，报 `SFV_SCRIPTS 引用的文件不存在: video/anilist-calendar.js`。处置仍是九期 §4.4 的 A（首选，与 anime-index/日历并发会话确认归属后显式路径补提交）或 B（摘除引用并重建 bundle）；本批红线禁止带走未跟踪文件，故不代改。 |
-| ② | 发版包不可字节复现（同配方 +5.706 MiB） | **仍存在（需人工/未变）** | 本计划无任何 `package.json`/lockfile/electron-builder/依赖改动（`git log e6563d4..HEAD` 无相关文件），故阻断状态不变。复算须固定依赖快照（lockfile + `node_modules` 快照/来源）与 bundle 口径、干净 worktree 重打包并留存包内清单；本环境未执行整包构建，**如实标注需人工**。 |
+| ② | 发版包不可字节复现（同配方 +5.706 MiB） | **仍存在（需人工/未变）** | 本计划无任何 `package.json`/lockfile/electron-builder/依赖改动（`git log a49b1ca..HEAD` 无相关文件），故阻断状态不变。复算须固定依赖快照（lockfile + `node_modules` 快照/来源）与 bundle 口径、干净 worktree 重打包并留存包内清单；本环境未执行整包构建，**如实标注需人工**。 |
 | ③ | 并发模块计数钉桩 135 ≠ 134 | **仍存在** | 见 §1.3-A：根因是未跟踪 `public/js/modules/03-beat/07-style-probe.js` + `index-loader` WIP（风格探测批），非本批文件；维持「待他批收口」。 |
 
 ### 4.3 两个专项判断
@@ -175,6 +193,7 @@
 ## 5. 提交记录与边界
 
 - 本批交付物：`CHANGELOG.md`（v0.1.5 段新增 5 条）、本文档。
-- 回归证据留档：`_scratch/h4/agg-concurrent.log`、`_scratch/h4/agg-serial.log`、`_scratch/h4/clean-checkout/`（`git archive HEAD` 的干净检出副本）。均在 gitignore 范围，不入库。
+- 回归证据留档：`_scratch/h4/run-all.log`、`_scratch/h4/agg-concurrent.log`、`_scratch/h4/agg-serial.log`、`_scratch/h4/clean-checkout/`（`git archive HEAD` 的干净检出副本）。均在 gitignore 范围，不入库。
 - 显式路径提交，接在 `1a5a9d6` 之上；未 amend / 未 push / 未 stash / 未 reset；并发 WIP（`desktop/*`、`public/*`、`tests/*`、`public/js/index-loader.js`）一律未带入，提交前逐 hunk 复核 diff。
+- 评审返修（本提交）：修正 §1.2 总数差算式（基线 3507、并发 3505＝3507−2）、§3 真机项逐行计数与九期/长城补漏、§1.3-C 的 b4 归因措辞、计划外提交区间引用（`e6563d4..HEAD` → `a49b1ca..HEAD`）；新提交接在 `3c1b357` 之上，仍只暂存本文档。
 - 计划文档 §7 的 H4 行与头部状态由调度侧回填。
