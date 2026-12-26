@@ -14,8 +14,12 @@
  *   ② selectUnwatchedEntries：哪些索引条目属于「未观看任务」，可安全回收。
  *
  * 设计红线（H3-C 明确要求）：
- *   - **绝不删在播任务**：`locked === true`（add/url 置的在用锁）或调用方给出的
- *     inPlayBtihs 集合命中即跳过，无例外；
+ *   - **绝不删在播任务**：真实「在播」判定 = 调用方给出的 inPlayBtihs 命中，或
+ *     `lastPlayedAt > 0`（已经起播过）。**`locked` 不再是绝对闸**——add 会对每个
+ *     新任务无条件上锁（此时 `lastPlayedAt` 恒为 0），若把 locked 当「绝不回收」，
+ *     则「正常加入且从未起播」的残留将永远不会被超时链回收（评审 P1-2 实测：
+ *     全仓无 `setLocked(false)`，双闸名不副实）。下载中的任务仍受 LRU 保护
+ *     （stream-store.evict 跳过 locked），本模块只负责「从未起播的超时残留」。
  *   - 「未观看」取严格口径：从未起播（`lastPlayedAt` 为空）且未被取流过地址；
  *     看过的任务交给既有 eof / 关闭 / 换源 / 退出四条既有链回收（见 findings §3）；
  *   - 超时阈值默认 10min（从未有播放动作、闲置超过阈值才回收），可用 opts 覆盖
@@ -41,6 +45,15 @@ const LIMITS_KEY = 'stellaflix-sfv-preload-limits-v1';
 
 /** 单次 prefetch 分片上限：与 torrserver-client.MAX_PREFETCH_BYTES 对齐（1MiB）。 */
 const PREFETCH_CHUNK_BYTES = 1 * MIB;
+
+/**
+ * 单次点击「有界预取」总量硬上限（E）：32MiB。
+ * 依据：clamp 上限 96MiB + tail 2MiB 的理论最大约 98MiB，而默认计划只有
+ * 头 24MiB + 尾 2MiB = 26MiB；32MiB 给自定义限额留约 23% 余量，同时把单次
+ * 点击的下行预算钉死在「一部短片首尾」量级。超限时先削尾段、再削头段——
+ * 头段是起播/seek 的关键路径，优先保它。默认计划数值不受影响。
+ */
+const MAX_PREFETCH_TOTAL_BYTES = 32 * MIB;
 
 /** 「未观看任务」闲置回收阈值：10min。 */
 const DEFAULT_UNWATCHED_IDLE_MS = 10 * 60 * 1000;
@@ -68,13 +81,24 @@ function clampLimits(limits) {
  */
 function planPreloadBytes(fileSize, limits) {
   const lim = clampLimits(limits);
-  const size = Number(fileSize);
-  if (!Number.isFinite(size) || size <= 0) {
+  const raw = Number(fileSize);
+  if (!Number.isFinite(raw) || raw <= 0) {
     return { headStart: 0, headBytes: 0, tailStart: 0, tailBytes: 0, totalBytes: 0 };
   }
+  // F：与渲染层镜像同口径——先 floor 到整字节（否则非整数体积会让 desktop 与
+  // 渲染层的 head/tail/total 出现小数级不一致，分片边界也可能差 1 字节）。
+  const size = Math.floor(raw);
   // head = clamp(len/30, min, max)；文件本身小于 minHead 时最多只取整文件。
-  const headBytes = Math.min(size, Math.max(lim.minHeadBytes, Math.min(lim.maxHeadBytes, Math.floor(size / 30))));
-  const tailBytes = Math.min(lim.tailBytes, Math.max(0, size - headBytes));
+  let headBytes = Math.min(size, Math.max(lim.minHeadBytes, Math.min(lim.maxHeadBytes, Math.floor(size / 30))));
+  let tailBytes = Math.min(lim.tailBytes, Math.max(0, size - headBytes));
+  // E：单次点击总量硬上限——先削尾段，再削头段（头段是起播关键路径）。
+  if (headBytes + tailBytes > MAX_PREFETCH_TOTAL_BYTES) {
+    let over = headBytes + tailBytes - MAX_PREFETCH_TOTAL_BYTES;
+    const cutTail = Math.min(tailBytes, over);
+    tailBytes -= cutTail;
+    over -= cutTail;
+    headBytes = Math.max(0, headBytes - over);
+  }
   const tailStart = tailBytes > 0 ? size - tailBytes : 0;
   return {
     headStart: 0,
@@ -106,8 +130,13 @@ function readLimits(storage) {
 }
 
 /**
- * 选「未观看任务」：严格口径 = 有 taskId、从未起播（lastPlayedAt 空）、未上锁、
- * 不在调用方给出的在播集合内、且 addedAt 起闲置 ≥ maxIdleMs。
+ * 选「未观看任务」：严格口径 = 有 taskId、从未起播（lastPlayedAt 空）、不在调用方
+ * 给出的在播集合内、且 addedAt 起闲置 ≥ maxIdleMs。
+ *
+ * 关于 `locked`：不作为绝对闸（评审 P1-2）。add/url 都会上锁，但「从未起播」的
+ * 任务 `lastPlayedAt` 恒为 0；把 locked 当绝不过滤会让「正常加入、下载完却从未
+ * 起播」的残留永远无法被超时链回收。真正必须保护的在播任务由两道真实闸门覆盖：
+ * `inPlayBtihs`（主进程在 url 成功时登记）与 `lastPlayedAt > 0`（已起播过）。
  *
  * @param {Array<object>|object} entries stream-store 条目（或单条）
  * @param {number} now 当前时间戳（注入以便测试）
@@ -130,8 +159,8 @@ function selectUnwatchedEntries(entries, now, opts) {
     const btih = String(e.btih || '');
     const taskId = e.taskId === undefined || e.taskId === null ? '' : String(e.taskId);
     if (!btih || !taskId) continue;
-    if (e.locked === true) continue;                    // 在用锁：绝不回收
-    if (inPlay.has(btih.toLowerCase())) continue;       // 显式在播：绝不回收
+    // 在播集合：显式在播（主进程 url 成功登记）→ 绝不回收。
+    if (inPlay.has(btih.toLowerCase())) continue;
     // 「未观看」严格口径：从未起播（lastPlayedAt 为空）且未被取流过（touch 会写 lastPlayedAt）。
     const lastPlayed = Number(e.lastPlayedAt);
     if (Number.isFinite(lastPlayed) && lastPlayed > 0) continue;
@@ -149,6 +178,7 @@ module.exports = {
   TOGGLE_KEY,
   LIMITS_KEY,
   PREFETCH_CHUNK_BYTES,
+  MAX_PREFETCH_TOTAL_BYTES,
   DEFAULT_UNWATCHED_IDLE_MS,
   clampLimits,
   planPreloadBytes,

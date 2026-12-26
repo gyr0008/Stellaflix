@@ -142,8 +142,9 @@ const stream = {
   ),
   list: () => ipcRenderer.invoke(CHANNELS.streamList),
   remove: (btih, deleteFiles) => ipcRenderer.invoke(CHANNELS.streamDelete, { btih, deleteFiles }),
-  // H3-C：显式 preload 意图透传（缺省不带键，保持既有契约形状；内核该标志为引擎级整文件
-  // preload、下行不可限——产品路径默认不启用，见 preload-plan.js）。
+  // H3-C：显式 preload 意图透传（payload 恒带布尔 preload——缺省为 false；是否向内核
+  // 透传由主进程按 ===true 决定，只有 true 才在 streamUrl 参数里出现 preload 键，
+  // 内核该标志为引擎级整文件 preload、下行不可限——产品路径默认不启用，见 preload-plan.js）。
   getUrl: (btih, fileIndex, opts) => ipcRenderer.invoke(
     CHANNELS.streamUrl,
     {

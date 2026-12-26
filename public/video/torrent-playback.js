@@ -110,6 +110,8 @@
   var PRELOAD_LIMITS_KEY = 'stellaflix-sfv-preload-limits-v1';
   var PRELOAD_MIB = 1024 * 1024;
   var PREFETCH_CHUNK_BYTES = 1 * PRELOAD_MIB; // 内核 MAX_PREFETCH_BYTES 同值
+  // E：单次点击总量硬上限（与 preload-plan.MAX_PREFETCH_TOTAL_BYTES 同值）。
+  var PRELOAD_MAX_TOTAL_BYTES = 32 * PRELOAD_MIB;
   var PRELOAD_DEFAULT_LIMITS = Object.freeze({
     minHeadBytes: 24 * PRELOAD_MIB,
     maxHeadBytes: 96 * PRELOAD_MIB,
@@ -149,6 +151,14 @@
     size = Math.floor(size);
     var head = Math.min(size, Math.max(l.minHeadBytes, Math.min(l.maxHeadBytes, Math.floor(size / 30))));
     var tail = Math.min(l.tailBytes, Math.max(0, size - head));
+    // E：单次点击总量硬上限——先削尾段，再削头段（与 preload-plan 同口径）。
+    if (head + tail > PRELOAD_MAX_TOTAL_BYTES) {
+      var over = head + tail - PRELOAD_MAX_TOTAL_BYTES;
+      var cutTail = Math.min(tail, over);
+      tail -= cutTail;
+      over -= cutTail;
+      head = Math.max(0, head - over);
+    }
     var tailStart = tail > 0 ? size - tail : 0;
     return {
       headStart: 0,
@@ -170,6 +180,21 @@
       var v = String(s.getItem(PRELOAD_TOGGLE_KEY) || '').trim().toLowerCase();
       return v === '1' || v === 'true';
     } catch (_) { return false; }
+  }
+
+  /** 限额读 localStorage（与 preload-plan.readLimits 同口径：JSON 非法/缺省回默认，不抛错）。 */
+  function readPreloadLimits(storage) {
+    var s = storage || null;
+    try {
+      if (!s && global && global.localStorage) s = global.localStorage;
+    } catch (_) { s = null; }
+    if (!s || typeof s.getItem !== 'function') return PRELOAD_DEFAULT_LIMITS;
+    try {
+      var raw = s.getItem(PRELOAD_LIMITS_KEY);
+      if (raw == null || String(raw).trim() === '') return PRELOAD_DEFAULT_LIMITS;
+      var parsed = JSON.parse(String(raw));
+      return clampPreloadLimits(parsed && typeof parsed === 'object' ? parsed : {});
+    } catch (_) { return PRELOAD_DEFAULT_LIMITS; }
   }
 
   /** 把首尾预算切成 ≤1MiB 的有序请求片（start/maxBytes）。 */
@@ -793,7 +818,10 @@
     var b = bridge();
     if (!b || !b.stream || typeof b.stream.prefetch !== 'function') return;
     var chunks;
-    try { chunks = buildPrefetchChunks(fileSize); } catch (_) { return; }
+    // A：限额来自 localStorage（stellaflix-sfv-preload-limits-v1），缺省/非法回默认。
+    // 评审 P1-1：此前此处未传 limits，导致 QA 写入的压缩限额完全不生效、生产默认
+    // 24MiB 头段被整段请求；接线后由 readPreloadLimits 决定实际分片预算。
+    try { chunks = buildPrefetchChunks(fileSize, readPreloadLimits()); } catch (_) { return; }
     if (!chunks.length) return;
     var i = 0;
     function next() {
@@ -960,10 +988,12 @@
       PRELOAD_TOGGLE_KEY: PRELOAD_TOGGLE_KEY,
       PRELOAD_LIMITS_KEY: PRELOAD_LIMITS_KEY,
       PREFETCH_CHUNK_BYTES: PREFETCH_CHUNK_BYTES,
+      PRELOAD_MAX_TOTAL_BYTES: PRELOAD_MAX_TOTAL_BYTES,
       PRELOAD_DEFAULT_LIMITS: PRELOAD_DEFAULT_LIMITS,
       clampPreloadLimits: clampPreloadLimits,
       planPreloadBytes: planPreloadBytes,
       readPreloadToggle: readPreloadToggle,
+      readPreloadLimits: readPreloadLimits,
       buildPrefetchChunks: buildPrefetchChunks,
       // C5.5：封闭清单与判定（供一致性用例与状态机断言）
       QBT_ROUTE_REASONS: QBT_ROUTE_REASONS,

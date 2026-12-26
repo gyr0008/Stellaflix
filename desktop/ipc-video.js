@@ -336,10 +336,30 @@ async function forgetStreamTask(client, taskId) {
 //   - eof / 关闭 / 换源：渲染层 C3 记账（addedBtihs/reclaimBtihs/forgetBtih）逐条
 //     remove(deleteFiles=true)；播控条 eof/关闭同语义。**已有能力，不重复实现**；
 //   - 退出应用：shutdownStreamRuntime 全量 remove(deleteFiles=true)（G3）；
-//   - 超时（本批新增）：add 时机会性清扫「从未起播、闲置 ≥ 阈值、未上锁、非在播」
-//     的条目。严格口径见 preloadPlan.selectUnwatchedEntries——**看过的任务不在此列**
-//     （由上面三条链负责），绝不误删在播（locked / inPlayBtihs 双闸）。
+//   - 超时（本批新增）：仅由 add 路径触发（add 成功后机会性调用，≥60s 节流），
+//     清扫「从未起播、闲置 ≥ 阈值、非在播」的条目。严格口径见
+//     preloadPlan.selectUnwatchedEntries——**看过的任务不在此列**（由上面三条链负责）。
+//     绝不误删在播：真实闸 = 主进程在 url 成功时登记的 `_inPlayBtihs` + 已起播标记
+//     `lastPlayedAt > 0`；`locked` 不作绝对闸（add 对未起播任务也上锁，否则
+//     「正常加入且从未起播」的残留永不回收——评审 P1-2）。
 const UNWATCHED_SWEEP_MIN_INTERVAL_MS = 60 * 1000;
+
+/**
+ * H3-C：主进程侧「在播」登记。url（起播）成功后加入；delete（关闭/eof/换源）移除。
+ * 这是给 selectUnwatchedEntries 的真实在播依据，取代已失效的 locked 闸。
+ */
+function markStreamInPlay(rt, btih) {
+  const k = String(btih || '').toLowerCase();
+  if (!k || !rt) return;
+  if (!(rt._inPlayBtihs instanceof Set)) rt._inPlayBtihs = new Set();
+  rt._inPlayBtihs.add(k);
+}
+
+/** 清除在播登记（delete 成功或内核删除失败但索引将清时都会调用，漏清只会更保守）。 */
+function clearStreamInPlay(rt, btih) {
+  if (!rt || !(rt._inPlayBtihs instanceof Set)) return;
+  rt._inPlayBtihs.delete(String(btih || '').toLowerCase());
+}
 
 /**
  * 清扫未观看任务。内核不可用时只清索引（幂等，不谎报已删引擎任务）。
@@ -382,7 +402,10 @@ function maybeSweepUnwatched(rt) {
   const now = Date.now();
   if (rt._lastUnwatchedSweepAt && now - rt._lastUnwatchedSweepAt < UNWATCHED_SWEEP_MIN_INTERVAL_MS) return;
   rt._lastUnwatchedSweepAt = now;
-  Promise.resolve(sweepUnwatchedTasks(rt, {})).catch(function (e) {
+  // B：把主进程维护的真实在播集合交给选择器（避免「从未起播但在播」被误判为可回收）。
+  Promise.resolve(sweepUnwatchedTasks(rt, {
+    inPlayBtihs: (rt._inPlayBtihs instanceof Set) ? Array.from(rt._inPlayBtihs) : [],
+  })).catch(function (e) {
     _log('stream unwatched sweep failed ' + normalizeStreamError(e));
   });
 }
@@ -1160,6 +1183,7 @@ function initIpc(options) {
         }
         _log('stream cache stale btih=' + btih + ' taskId=' + existing.taskId);
         rt.store.remove(btih, { deleteFiles: false });
+        clearStreamInPlay(rt, btih); // 陈旧任务已不存在，旧登记随之作废（下方按新任务重建）
       }
       await rt.kernel.start();
       const client = rt.kernel.client;
@@ -1345,6 +1369,8 @@ function initIpc(options) {
         recovered = true; // 内核不可用：清索引幂等成功（任务未在运行，避免 UI 删不掉）
       }
       rt.store.remove(normalized, { deleteFiles: !!deleteFiles });
+      // H3-C B：关闭/eof/换源即离开在播态，清除登记（漏清只会更保守，不影响安全）。
+      clearStreamInPlay(rt, normalized);
       return { ok: true, data: { btih: normalized, deleted: true, kernelRemoved, recovered } };
     } catch (err) {
       return { ok: false, error: normalizeStreamError(err) };
@@ -1378,6 +1404,7 @@ function initIpc(options) {
       // 陈旧 taskId 快速失败：别让已消失的任务走完 90s stall 等待
       if (!(await streamTaskExists(client, entry.taskId))) {
         rt.store.remove(normalized, { deleteFiles: false });
+        clearStreamInPlay(rt, normalized); // 旧任务已不存在，旧登记随之作废（下方可能按新任务重建）
         return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
       }
       const pos = await resolveStreamFileIndex(client, entry, fileIndex);
@@ -1386,6 +1413,8 @@ function initIpc(options) {
       if (!ready.ok) return { ok: false, error: ready.error };
       rt.store.touch(normalized);
       rt.store.setLocked(normalized, true); // 在用锁：播放期间不被 LRU 淘汰
+      // H3-C B：url 成功＝起播开始，登记真实在播集合（超时回收的硬闸；delete 时清除）。
+      markStreamInPlay(rt, normalized);
       // B3：流 URL 的 index 为内核语义——TorrServer=file_stats[].id（1 起）
       const kernelIdx = kernelFileIndexOf(entry, pos);
       // H3-C：preload 意图透传。仅显式 true 才带键（缺省保持 {fromlast} 形状，既有契约测钉桩）；
@@ -1441,6 +1470,7 @@ function initIpc(options) {
       }
       if (!(await streamTaskExists(client, entry.taskId))) {
         rt.store.remove(normalized, { deleteFiles: false });
+        clearStreamInPlay(rt, normalized); // 同上：陈旧登记随条目作废
         return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
       }
       const sel = Array.isArray(entry.selected) && Number.isInteger(entry.selected[0]) ? entry.selected[0] : 0;
