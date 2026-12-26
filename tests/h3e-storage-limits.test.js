@@ -530,6 +530,64 @@ test('H3-E ipc：add 进入即做限额/孤儿维护（内核未运行时清孤�
 });
 
 // ===========================================================================
+//  C2. 评审返修契约：min(落盘配额, 本仓上限) 不变式与回显一致性
+// ===========================================================================
+
+const GIB = 1024 * 1024 * 1024;
+
+test('H3-E ipc：评审返修——quota>本仓上限时初始装配上限取 min（不被配额抬高）', async () => {
+  const box = fakeStore();
+  const { mod, handlers, env } = loadIpc(
+    baseCfg({ diskCacheEnabled: true, diskCacheQuotaBytes: 12 * GIB }), box);
+  await handlers['stellaflix-video:stream-route'](env.trusted(), { magnet: MAGNET });
+  assert.strictEqual(box.opts.maxCacheBytes, 10 * GIB,
+    'store 实际上限应为 min(12GiB, 10GiB)=10GiB，实际=' + box.opts.maxCacheBytes);
+  const rt = mod._getStreamRtForTest();
+  assert.strictEqual(rt.maxCacheBytes, 10 * GIB, 'rt 回显须与 store 一致');
+  assert.strictEqual(rt.cacheCapBytes, 10 * GIB, '原始本仓上限旋钮须单独留存');
+});
+
+test('H3-E ipc：评审返修——关闭态上限沿用本仓上限，开关切换全程 rt/store/回显一致', async () => {
+  const box = fakeStore();
+  const { mod, handlers, env } = loadIpc(
+    baseCfg({ diskCacheEnabled: true, diskCacheQuotaBytes: 12 * GIB }), box);
+  await handlers['stellaflix-video:stream-route'](env.trusted(), { magnet: MAGNET });
+  const rt = mod._getStreamRtForTest();
+  assert.strictEqual(rt.maxCacheBytes, 10 * GIB, '开启态＝min(12,10)');
+
+  // 切到「落盘关」：不得把上限抬到 12GiB 配额，应回到本仓上限 10GiB
+  const off = await handlers['stellaflix-video:stream-config-set'](env.trusted(), {
+    diskCacheEnabled: false,
+  });
+  assert.strictEqual(off.ok, true, JSON.stringify(off));
+  assert.strictEqual(box.limits.maxCacheBytes, 10 * GIB, '关闭态上限＝本仓上限');
+  assert.strictEqual(rt.maxCacheBytes, 10 * GIB, 'rt 与 store 不分叉');
+  let g = await handlers['stellaflix-video:stream-config-get'](env.trusted(), {});
+  assert.strictEqual(g.data.maxCacheBytes, 10 * GIB, 'config-get 回显一致');
+
+  // 再开启：恢复 min(12GiB, 10GiB)=10GiB
+  const on = await handlers['stellaflix-video:stream-config-set'](env.trusted(), {
+    diskCacheEnabled: true,
+  });
+  assert.strictEqual(on.ok, true, JSON.stringify(on));
+  assert.strictEqual(box.limits.maxCacheBytes, 10 * GIB);
+  assert.strictEqual(rt.store.stats().maxCacheBytes, 10 * GIB, 'stats 同源');
+  g = await handlers['stellaflix-video:stream-config-get'](env.trusted(), {});
+  assert.strictEqual(g.data.maxCacheBytes, 10 * GIB);
+
+  // 抬高本仓上限到 20GiB（quota 仍 12GiB）→ 上限 12GiB；再抬配额到 25GiB 仍被 cap 收口为 20GiB
+  await handlers['stellaflix-video:stream-config-set'](env.trusted(), { maxCacheBytes: 20 * GIB });
+  assert.strictEqual(rt.maxCacheBytes, 12 * GIB, '上限随本仓旋钮抬高到配额值');
+  await handlers['stellaflix-video:stream-config-set'](env.trusted(), {
+    diskCacheQuotaBytes: 25 * GIB,
+  });
+  assert.strictEqual(rt.maxCacheBytes, 20 * GIB, '配额超过 cap 时仍被 cap 收口');
+  assert.strictEqual(rt.store.stats().maxCacheBytes, 20 * GIB, 'store 与 rt 一致');
+  g = await handlers['stellaflix-video:stream-config-get'](env.trusted(), {});
+  assert.strictEqual(g.data.maxCacheBytes, 20 * GIB, '最终回显一致');
+});
+
+// ===========================================================================
 //  D. 静态对齐（preload 通道/方法 + 面板 UI）
 // ===========================================================================
 
@@ -543,4 +601,157 @@ test('H3-E 静态：preload 暴露 cleanup 通道/方法，主进程同名通道
   assert.ok(PANEL_SRC.indexOf("data-role', 'stream-max-entries'") >= 0, '面板应有条目上限输入');
   assert.ok(PANEL_SRC.indexOf("data-role', 'stream-disk-free-min'") >= 0, '面板应有磁盘余量输入');
   assert.ok(PANEL_SRC.indexOf("data-role', 'stream-clean-now'") >= 0, '面板应有立即清理按钮');
+});
+
+// ===========================================================================
+//  E. 评审返修：面板行为契约（保存往返 / 立即清理 / 类名与下限回归钉桩）
+// ===========================================================================
+
+const { loadPlayer, fire } = require('./helpers/huilian-harness');
+const PANEL_UI_SRC = fs.readFileSync(path.join(ROOT, 'public', 'video', 'stream-kernel-settings.js'), 'utf8');
+const U_MIB = 1024 * 1024;
+const flushUi = () => new Promise((r) => setImmediate(r));
+
+function memStorage() {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  };
+}
+
+function panelEnv(data) {
+  const calls = { getConfig: 0, setConfig: [], cleanup: 0, status: 0 };
+  const t = loadPlayer({ bridge: {}, modules: 'none' });
+  t.sandbox.localStorage = memStorage();
+  // 面板 toast 的 2.6s 定时器无需真实等待
+  t.sandbox.setTimeout = () => 0;
+  t.sandbox.clearTimeout = () => {};
+  t.sandbox.stellaflixVideo.stream = {
+    getConfig: () => {
+      calls.getConfig += 1;
+      return Promise.resolve({ ok: true, data: Object.assign({}, data) });
+    },
+    setConfig: (p) => {
+      calls.setConfig.push(p);
+      return Promise.resolve({ ok: true, data: { overrides: p, mode: p.mode } });
+    },
+    cleanup: () => {
+      calls.cleanup += 1;
+      return Promise.resolve({
+        ok: true,
+        data: { removed: ['a', 'b'], orphans: { removed: ['c'] }, stats: { count: 0 } },
+      });
+    },
+    status: () => {
+      calls.status += 1;
+      return Promise.resolve({
+        ok: true,
+        data: {
+          available: true, running: false,
+          store: { count: 1, totalBytes: U_MIB, maxCacheBytes: 8 * GIB },
+          diskCache: {
+            enabled: data.diskCacheEnabled !== false, quotaBytes: 8 * GIB,
+            maxEntries: 20, freeMinBytes: 512 * U_MIB, freeBytes: 15 * GIB,
+          },
+        },
+      });
+    },
+  };
+  vm.runInContext(PANEL_UI_SRC, t.sandbox, { filename: 'stream-kernel-settings.js' });
+  return { t, calls, update: (patch) => Object.assign(data, patch || {}) };
+}
+
+test('H3-E ui：新增存储控件独立类名——旧 .sfv-tmdb-settings-input=8 钉桩不被并回', () => {
+  const env = panelEnv({
+    diskCacheEnabled: true, diskCacheQuotaBytes: 8 * GIB,
+    maxEntries: 20, diskFreeMinBytes: 512 * U_MIB, maxCacheBytes: 10 * GIB,
+  });
+  env.t.sandbox.StellaflixVideo.streamKernelSettings.open();
+  const modal = env.t.doc.getElementById('sfv-stream-settings-modal');
+  assert.ok(modal, '面板应挂载');
+  assert.strictEqual(modal.querySelectorAll('.sfv-tmdb-settings-input').length, 8,
+    '旧契约：内核/模式/可执行文件/端口/两级缓存/上传/监听共 8 项');
+  assert.strictEqual(modal.querySelectorAll('.sfv-tmdb-settings-input-h3e').length, 4,
+    '新增落盘开关/配额/条目/余量应为独立类名 4 项');
+  const quotaInput = modal.querySelector('[data-role="stream-disk-quota"]');
+  assert.strictEqual(quotaInput.min || quotaInput.getAttribute('min'), '1',
+    '配额 UI 下限须为 ≥1，与白名单 >0 对齐');
+});
+
+test('H3-E ui：存储控件保存往返——输入→保存→重读回显一致', async () => {
+  const env = panelEnv({
+    mode: 'on', defaultKernel: 'torrserver', executable: '', dataDir: 'D:/x',
+    maxCacheBytes: 10 * GIB, port: 0, cacheSizeBytes: 64 * U_MIB,
+    disableUpload: true, listenIp: '127.0.0.1',
+    diskCacheEnabled: true, diskCacheQuotaBytes: 6 * GIB,
+    maxEntries: 7, diskFreeMinBytes: 300 * U_MIB,
+  });
+  env.t.sandbox.StellaflixVideo.streamKernelSettings.open();
+  await flushUi();
+  let modal = env.t.doc.getElementById('sfv-stream-settings-modal');
+  assert.strictEqual(modal.querySelector('[data-role="stream-disk-quota"]').value, '6', 'getConfig 回填配额');
+  assert.strictEqual(modal.querySelector('[data-role="stream-max-entries"]').value, '7');
+  assert.strictEqual(modal.querySelector('[data-role="stream-disk-free-min"]').value, '300');
+
+  modal.querySelector('[data-role="stream-diskcache"]').checked = false;
+  modal.querySelector('[data-role="stream-disk-quota"]').value = '9';
+  modal.querySelector('[data-role="stream-max-entries"]').value = '8';
+  modal.querySelector('[data-role="stream-disk-free-min"]').value = '350';
+  fire(modal.querySelectorAll('.sfv-tmdb-settings-btn')[0], 'click');
+  await flushUi();
+  await flushUi();
+  assert.strictEqual(env.calls.setConfig.length, 1, '保存应提交一次');
+  const saved = env.calls.setConfig[0];
+  assert.strictEqual(saved.diskCacheEnabled, false);
+  assert.strictEqual(saved.diskCacheQuotaBytes, 9 * GIB);
+  assert.strictEqual(saved.maxEntries, 8);
+  assert.strictEqual(saved.diskFreeMinBytes, 350 * U_MIB);
+
+  // 重开面板并以主进程真值回填（模拟「保存→重新拉取」）
+  fire(modal.querySelectorAll('.sfv-tmdb-settings-btn')[3], 'click');
+  env.update(saved);
+  env.t.sandbox.StellaflixVideo.streamKernelSettings.open();
+  await flushUi();
+  modal = env.t.doc.getElementById('sfv-stream-settings-modal');
+  assert.strictEqual(modal.querySelector('[data-role="stream-diskcache"]').checked, false, '回显落盘关');
+  assert.strictEqual(modal.querySelector('[data-role="stream-disk-quota"]').value, '9', '回显配额');
+  assert.strictEqual(modal.querySelector('[data-role="stream-max-entries"]').value, '8', '回显条目');
+  assert.strictEqual(modal.querySelector('[data-role="stream-disk-free-min"]').value, '350', '回显余量');
+});
+
+test('H3-E ui：「立即清理」按钮触发 cleanup 并回报统计', async () => {
+  const env = panelEnv({
+    diskCacheEnabled: true, diskCacheQuotaBytes: 8 * GIB,
+    maxEntries: 20, diskFreeMinBytes: 512 * U_MIB, maxCacheBytes: 10 * GIB,
+  });
+  env.t.sandbox.StellaflixVideo.streamKernelSettings.open();
+  await flushUi();
+  const modal = env.t.doc.getElementById('sfv-stream-settings-modal');
+  fire(modal.querySelectorAll('.sfv-tmdb-settings-btn')[2], 'click');
+  await flushUi();
+  await flushUi();
+  assert.strictEqual(env.calls.cleanup, 1, '按钮应调用一次 stream.cleanup');
+  const toasts = env.t.doc.querySelectorAll('.sfv-toast');
+  assert.ok(toasts.length >= 1, '应有 toast 回报');
+  assert.ok(String(toasts[toasts.length - 1].textContent).indexOf('2') >= 0
+    && String(toasts[toasts.length - 1].textContent).indexOf('1') >= 0,
+    '回报应含任务/孤儿数量，实际=' + toasts[toasts.length - 1].textContent);
+});
+
+test('H3-E ui：配额填 0 被可见拦截（不再静默丢弃）', async () => {
+  const env = panelEnv({
+    diskCacheEnabled: true, diskCacheQuotaBytes: 8 * GIB,
+    maxEntries: 20, diskFreeMinBytes: 512 * U_MIB, maxCacheBytes: 10 * GIB,
+  });
+  env.t.sandbox.StellaflixVideo.streamKernelSettings.open();
+  await flushUi();
+  const modal = env.t.doc.getElementById('sfv-stream-settings-modal');
+  modal.querySelector('[data-role="stream-disk-quota"]').value = '0';
+  fire(modal.querySelectorAll('.sfv-tmdb-settings-btn')[0], 'click');
+  await flushUi();
+  assert.strictEqual(env.calls.setConfig.length, 0, '非法配额不得提交保存');
+  const err = modal.querySelector('.sfv-tmdb-settings-err');
+  assert.ok(err && String(err.textContent).indexOf('≥1') >= 0, '应给出可见错误提示');
 });

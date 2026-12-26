@@ -33,7 +33,7 @@
   var DEFAULT_TS_CACHE_BYTES = 64 * MIB;
   // H3-E：落盘缓存默认值（A 彻底版＝默认开启；与 settings-store.DISK_CACHE_DEFAULTS 对齐）
   var DEFAULT_DISK_CACHE_ENABLED = true;
-  var DEFAULT_DISK_CACHE_QUOTA_GIB = 8;      // ≥2× 实测最大单任务（Sintel 4K 5.49GB）
+  var DEFAULT_DISK_CACHE_QUOTA_GIB = 8;      // 明显大于实测最大单任务（Sintel 4K 5.49GB），留 4K＋数部 1080p 余量
   var DEFAULT_MAX_ENTRIES = 20;              // 关闭落盘时的主要闸门
   var DEFAULT_DISK_FREE_MIN_MIB = 512;       // 磁盘余量兜底绝对阈值
   var MODE_OPTIONS = [
@@ -232,7 +232,8 @@
     card.appendChild(el('div', 'sfv-tmdb-settings-note', '落盘配额（GiB，超过按最久未播放淘汰；在播/下载中任务不删）'));
     var diskQuotaInput = el('input', 'sfv-tmdb-settings-input-h3e');
     diskQuotaInput.type = 'number';
-    diskQuotaInput.min = '0';
+    // H3-E 评审返修：白名单要求配额 >0，UI 下限同步改 ≥1（填 0 不再被静默丢弃）。
+    diskQuotaInput.min = '1';
     diskQuotaInput.step = '1';
     diskQuotaInput.setAttribute('data-role', 'stream-disk-quota');
     diskQuotaInput.value = String(Math.round((Number(local.diskCacheQuotaBytes) || DEFAULT_DISK_CACHE_QUOTA_GIB * GIB) / GIB));
@@ -356,8 +357,8 @@
         return null;
       }
       var diskQuotaGiB = Number(diskQuotaInput.value);
-      if (!Number.isFinite(diskQuotaGiB) || diskQuotaGiB < 0) {
-        showErr('落盘配额须为 ≥0 的数字（GiB）。');
+      if (!Number.isFinite(diskQuotaGiB) || diskQuotaGiB < 1) {
+        showErr('落盘配额须为 ≥1 的整数（GiB）。');
         return null;
       }
       var maxEntries = Number(maxEntriesInput.value);

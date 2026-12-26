@@ -598,6 +598,21 @@ function createRuntimeKernel(kernelMod, c) {
   return kernelMod.createTorrserverKernel(args);
 }
 
+/**
+ * H3-E 评审返修：字节上限唯一计算口径——所有写入路径（初始装配、设置应用、
+ * 落盘开关切换）共用本函数，避免各路径算法漂移导致 min 不变式被绕过。
+ * - 落盘开启：min(diskCacheQuotaBytes, cacheCapBytes)——两个旋钮同时生效、互不矛盾；
+ * - 落盘关闭：沿用 cacheCapBytes（退化模式的主要对象是条目数）。
+ */
+function resolveEffectiveMaxCacheBytes(enabled, quotaBytes, cacheCapBytes) {
+  let cap = Number(cacheCapBytes);
+  if (!Number.isFinite(cap) || cap < 0) cap = 0;
+  if (enabled !== true) return Math.round(cap);
+  let quota = Number(quotaBytes);
+  if (!Number.isFinite(quota) || quota < 0) quota = 0;
+  return Math.round(Math.min(quota, cap));
+}
+
 function getStreamRuntime(cfg) {
   if (_streamRt) return _streamRt;
   const c = cfg || {};
@@ -606,7 +621,7 @@ function getStreamRuntime(cfg) {
   const rootDir = ml.rootDir || path.join(process.cwd(), 'StellaMedia');
   const cacheDir = ml.cacheDir || path.join(rootDir, 'cache');
   // B3：缓存上限取 streamKernel.maxCacheBytes（设置页可改），回退 mediaLibrary.maxCacheSize
-  const maxCacheBytes = streamNum(sk.maxCacheBytes, streamNum(ml.maxCacheSize, 10737418240));
+  const cacheCapBytes = streamNum(sk.maxCacheBytes, streamNum(ml.maxCacheSize, 10737418240));
   // H3-E：落盘通道与退化模式闸门（未显式配置走默认：关 / 8GiB / 20 条 / 512MiB）
   // H3-E：A 彻底版＝默认落盘。仅显式 false 才关闭（旧设置文件无该键时按默认开）。
   const diskCacheEnabled = sk.diskCacheEnabled !== false;
@@ -616,10 +631,9 @@ function getStreamRuntime(cfg) {
   const diskFreeMinBytes = typeof sk.diskFreeMinBytes === 'number'
     && Number.isFinite(sk.diskFreeMinBytes) && sk.diskFreeMinBytes >= 0
     ? Math.round(sk.diskFreeMinBytes) : DISK_CACHE_DEFAULTS.freeMinBytes;
-  // H3-E：落盘开启时字节上限取「落盘配额 ∧ 本仓缓存上限」的较小者——两个旋钮同时生效、
-  // 互不矛盾；落盘关闭时沿用本仓上限（退化模式的主要对象是条目数）。
-  const effectiveMaxCacheBytes = diskCacheEnabled
-    ? Math.min(diskCacheQuotaBytes, maxCacheBytes) : maxCacheBytes;
+  // H3-E：字节上限统一收口（评审返修）——开启取 min(配额, 本仓上限)，关闭沿用本仓上限。
+  const effectiveMaxCacheBytes = resolveEffectiveMaxCacheBytes(
+    diskCacheEnabled, diskCacheQuotaBytes, cacheCapBytes);
   // 延迟 require：本模块也会被裁剪过依赖的 vm 测试加载，未触达 stream 通道时不装配
   const { createStreamStore } = require('./stream-kernel/stream-store');
   const kernelMod = require('./stream-kernel');
@@ -644,6 +658,8 @@ function getStreamRuntime(cfg) {
     // B2：路由目标内核（torrserver/qbt），缺省/非法由 route 归一到 torrserver
     defaultKernel: streamRoute.normalizeKernel(sk.defaultKernel),
     maxCacheBytes: effectiveMaxCacheBytes,
+    // H3-E 评审返修：原始「本仓缓存上限」旋钮单独留存，供运行期重算 min 口径。
+    cacheCapBytes,
     // H3-E：落盘通道状态 + 维护链节流时间戳（0=从未执行）
     diskCacheEnabled,
     diskCacheQuotaBytes,
@@ -1057,14 +1073,8 @@ function applyStreamUserSettings(patch) {
       }
       rt.defaultKernel = nextKernel;
     }
-    // B3 review P2-2：回写 rt.maxCacheBytes，保证 config-get 回显与设置页一致，
-    // 否则保存后重新拉取会用旧上限覆盖输入框与 localStorage 镜像。
-    if (normalized.maxCacheBytes !== undefined) {
-      rt.maxCacheBytes = normalized.maxCacheBytes;
-      if (rt.store && typeof rt.store.setMaxCacheBytes === 'function') {
-        rt.store.setMaxCacheBytes(normalized.maxCacheBytes);
-      }
-    }
+    // B3/H3-E：字节上限不在此处单写——统一由 applyDiskSettingsToRuntime 按
+    // min(落盘配额, 本仓上限) 重算并同步 rt/store，保证 config-get 回显一致。
     // H3-E：落盘通道与退化模式闸门即时生效（字节/条目上限一次设置，立即淘汰）。
     applyDiskSettingsToRuntime(rt, normalized);
   }
@@ -1074,6 +1084,8 @@ function applyStreamUserSettings(patch) {
 /**
  * H3-E：把归一后的落盘设置落到运行时与 store（幂等）。
  * config-set 路径下运行时可能刚由 getStreamRuntime 装配，故独立成函数两处复用。
+ * 评审返修：字节上限统一经 resolveEffectiveMaxCacheBytes 重算，且 rt.maxCacheBytes
+ * 与 store 实际生效值始终一致（回显不分叉）。
  */
 function applyDiskSettingsToRuntime(rt, normalized) {
   if (!rt || !normalized) return;
@@ -1081,13 +1093,28 @@ function applyDiskSettingsToRuntime(rt, normalized) {
   if (normalized.diskCacheQuotaBytes !== undefined) rt.diskCacheQuotaBytes = normalized.diskCacheQuotaBytes;
   if (normalized.maxEntries !== undefined) rt.maxEntries = normalized.maxEntries;
   if (normalized.diskFreeMinBytes !== undefined) rt.diskFreeMinBytes = normalized.diskFreeMinBytes;
+  // 原始「本仓缓存上限」旋钮：新增时记录；旧运行时（测试注入）无该字段则回退
+  // 当时的 rt.maxCacheBytes，保持既有行为。
+  const rawCapGiven = typeof normalized.maxCacheBytes === 'number'
+    && Number.isFinite(normalized.maxCacheBytes) && normalized.maxCacheBytes >= 0;
+  if (rawCapGiven) rt.cacheCapBytes = Math.round(normalized.maxCacheBytes);
+  const cacheCapBytes = Number.isFinite(Number(rt.cacheCapBytes)) && Number(rt.cacheCapBytes) >= 0
+    ? Number(rt.cacheCapBytes) : Number(rt.maxCacheBytes);
+  const quotaBytes = Number.isFinite(Number(rt.diskCacheQuotaBytes))
+    ? Number(rt.diskCacheQuotaBytes) : DISK_CACHE_DEFAULTS.quotaBytes;
+  const effective = resolveEffectiveMaxCacheBytes(
+    rt.diskCacheEnabled === true, quotaBytes, cacheCapBytes);
   if (normalized.diskCacheEnabled !== undefined || normalized.diskCacheQuotaBytes !== undefined
-      || normalized.maxEntries !== undefined) {
+      || normalized.maxEntries !== undefined || rawCapGiven) {
+    rt.maxCacheBytes = effective;
     if (rt.store && typeof rt.store.setLimits === 'function') {
       rt.store.setLimits({
-        maxCacheBytes: normalized.diskCacheQuotaBytes,
-        maxEntries: normalized.maxEntries,
+        maxCacheBytes: effective,
+        maxEntries: rt.maxEntries,
       });
+    } else if (rt.store && typeof rt.store.setMaxCacheBytes === 'function') {
+      // 兼容只实现单键的旧 store 桩（如 B3 测试假 store）。
+      rt.store.setMaxCacheBytes(effective);
     }
   }
 }
