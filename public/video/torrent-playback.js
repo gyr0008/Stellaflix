@@ -32,12 +32,17 @@
  * H3-D（十期计划 §3-H3-D / §4-D）：卡住/停滞/命中失败码时**按候选池自动换源重试**。
  * 触发口径复用 C5.5 的 FALLBACK_ERROR_CODES，但只取「按种子而异、换一条可能就好了」
  * 的子集（见 AUTO_SWITCH_ERROR_CODES）——全局性/内核性码仍走自动转 qBt，换源徒耗时间。
- * 另有渲染层停滞观测：stream.list 轮询中「曾活动 → 连续 stallWindowMs 无任何进展」
- * 即判停滞（默认 30s；阈值依据见 findings：H2 全程 0 次 >3s 停顿、最长单次非前进
- * 2.83s、冷启 ≤20s（31.7s 离群样本下载仍在推进），且严格早于内核 90s 看门狗，
- * 避免误伤元数据窗与正常慢速）。重试上限/退避/开关走 localStorage 常量，默认保守
- * （最多自动换 2 条）；用户任何手动动作（换源重试/转完整下载/关闭/新起播）立即
- * 作废在途自动链（autoGen 代次 + startSeq）。刻意**不做自动连播**：eof 行为不变。
+ * 另有渲染层停滞观测，判据为**双条件**：下载无进展（progress/dlRate）**且**播放位置
+ * （time-pos）未推进，两者各自连续 stallWindowMs（默认 30s）静默才触发。单看下载会
+ * 误伤正常播放——H2 保留采样实证：phaseFf 约 62s dlRate=0（缓存淘汰，loadedSize
+ * 74.25MB→67.04MB）而播放推进到片尾、phase1 约 31s progress 恒定亦播放正常；阈值
+ * 依据（H2 全程 0 次 >3s 停顿、冷启 ≤20s）与标定缺口见 findings §2.2/§6。
+ * seek/倍速经位置跳跃识别后设 8s 抑制窗（H2 seek 恢复实测 1.2–2.83s）。
+ * 评审 P1 收口：开关默认**关**（localStorage 缺省 false）——「弱限速 + 假死 swarm」
+ * 正面标定完成前不默认开启（重新开启计划见 findings §6）。重试上限/退避走 localStorage
+ * 常量，默认保守（最多自动换 2 条）；用户任何手动动作（换源重试/转完整下载/关闭/
+ * 新起播）立即作废在途自动链（autoGen 代次 + startSeq）。刻意**不做自动连播**：
+ * eof 行为不变。
  */
 (function (global) {
   'use strict';
@@ -422,8 +427,9 @@
    * 只收「按种子而异」的健康类码：元数据拉不到（死种/无 swarm）、起播后长时间无进展。
    * 刻意排除全局性/内核性码：route reason 四值（MODE_OFF/KERNEL_QBT/V2_UNSUPPORTED/
    * GRAY_MULTI_FILE）与 STREAM_NOT_AVAILABLE / STREAM_DISABLED /
-   * STREAM_UNSUPPORTED_V2 / TORRSERVER_* ——换任何种子结论相同，自动换源只会徒耗
-   * 用户时间，仍按原路径自动转完整下载（见 findings §2 判定矩阵）。
+   * STREAM_UNSUPPORTED_V2 / STREAM_NOT_FRIENDLY / TORRSERVER_* ——换任何种子结论
+   * 相同（多文件灰度模式对整个候选池一致），自动换源只会徒耗用户时间，仍按原路径
+   * 自动转完整下载（见 findings §2 判定矩阵）。
    */
   var AUTO_SWITCH_ERROR_CODES = Object.freeze([
     'STREAM_METADATA_TIMEOUT',
@@ -471,15 +477,20 @@
     };
   }
 
-  /** 开关读 localStorage：缺省开（计划选定特性）；显式 '0'/'false' 才关。 */
+  /**
+   * 开关读 localStorage：缺省**关**（评审 P1）。双条件判据虽已修掉「下载单侧误触发」，
+   * 但「弱限速 + 假死 swarm」的正面标定尚未做，默认开启的误伤代价（中途切源并经 C3
+   * 删除当前任务、丢播放位置）大于收益；仅 '1'/'true' 视为开，其余一律关。
+   * 重新开启前的标定计划见 findings §6。
+   */
   function readAutoSwitchToggle(storage) {
     var s = storage || null;
     try { if (!s && global && global.localStorage) s = global.localStorage; } catch (_) { s = null; }
-    if (!s || typeof s.getItem !== 'function') return true;
+    if (!s || typeof s.getItem !== 'function') return false;
     try {
       var v = String(s.getItem(AUTO_SWITCH_TOGGLE_KEY) || '').trim().toLowerCase();
-      return !(v === '0' || v === 'false');
-    } catch (_) { return true; }
+      return v === '1' || v === 'true';
+    } catch (_) { return false; }
   }
 
   /** 限额读 localStorage：JSON 非法/缺省回默认，不抛错。 */
@@ -505,11 +516,24 @@
   }
 
   // ---- 停滞判定（纯函数，vm 可逐边界断言）----
-  // 口径：stream.list 行 progress/dlRate。下载完成态不再判停滞；计时只在
-  // 「已见过活动（进度或下行字节）」后武装——元数据/首片到达前的静默属正常冷启预算，
-  // 一律不误伤（H1 冷启 ≤20s、H3-C 最慢样本 31.7s 但期间下载在推进）。
+  // 口径（评审 P1 收口）：**双条件**——下载无进展（progress/dlRate）**且**播放未推进
+  // （time-pos），两者各自连续 windowMs 静默才触发；任一侧在窗内有进展即不换源。
+  // 只凭下载信号会误伤正常播放：H2 保留采样 phaseFf 约 62s dlRate=0（缓存淘汰，
+  // loadedSize 74.25MB→67.04MB）却播到片尾、phase1 约 31s progress 恒定亦播放正常，
+  // 均为「下载停滞但播放前进」，必须叠加播放侧证据。
+  // 播放位置来源：startPolling 每轮从播控条 `#huilian-seek`（bar 持续刷新 time-pos/
+  // duration）采集；无有效样本时 playArmed=false，此时永不触发——宁可不换，也不凭
+  // 下载单侧信号误伤。计时只在「已见过活动」后武装：元数据/首片到达前的静默属正常
+  // 冷启预算（H1 冷启 ≤20s、H3-C 最慢样本 31.7s 但期间下载在推进）。
 
   var STALL_TERMINAL_STATES = ['finished', 'cached', 'completed'];
+  // 相邻采样位置跳跃超过该秒数视为 seek/拖拽（或高速倍速切换）。2s 轮询下正常 1x
+  // 播放步长约 2s，5s 阈足以区分真实跳转而不把倍速误当进展。
+  var STALL_SEEK_JUMP_SEC = 5;
+  // 跳转后抑制窗：H2 seek 恢复实测 1.2–2.83s（±60s/回片头 ~1.21–1.22s、跨远端大跳
+  // tail_minus30 2.83s），取 8s（H2 的 8s 量级）留足余量，且远小于 30s 停滞窗。
+  var STALL_SEEK_SUPPRESS_MS = 8000;
+  var STALL_POS_EPS = 0.05;
 
   function stallRowState(row) { return String((row && row.state) || '').toLowerCase(); }
 
@@ -525,15 +549,30 @@
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
 
+  /** 播放位置样本归一：{pos,dur} 或 null（无效/缺失一律 null，不臆造）。 */
+  function stallPlaySample(play) {
+    if (!play || typeof play !== 'object') return null;
+    var p = Number(play.pos);
+    if (!Number.isFinite(p) || p < 0) return null;
+    var d = Number(play.dur);
+    return { pos: p, dur: Number.isFinite(d) && d > 0 ? d : 0 };
+  }
+
   /**
-   * 单步停滞判定：传入上一快照与当前任务行，返回新快照与是否触发。
-   * snap: {armed,lastProgress,lastActivityAt,done,fired}
+   * 单步停滞判定（双条件）：传入上一快照、当前任务行与播放位置样本。
+   * snap: {armed,lastProgress,lastActivityAt,playArmed,lastPlayPos,lastPlayActivityAt,
+   *        suppressUntil,done,fired}
+   * play: {pos,dur} | null
    */
-  function evaluateStallTick(snap, row, nowMs, windowMs) {
+  function evaluateStallTick(snap, row, nowMs, windowMs, play) {
     var s = {
       armed: !!(snap && snap.armed),
       lastProgress: Number(snap && snap.lastProgress) || 0,
       lastActivityAt: Number(snap && snap.lastActivityAt) || 0,
+      playArmed: !!(snap && snap.playArmed),
+      lastPlayPos: Number(snap && snap.lastPlayPos) || 0,
+      lastPlayActivityAt: Number(snap && snap.lastPlayActivityAt) || 0,
+      suppressUntil: Number(snap && snap.suppressUntil) || 0,
       done: !!(snap && snap.done),
       fired: !!(snap && snap.fired)
     };
@@ -548,11 +587,35 @@
     var dl = stallRowDlRate(row);
     if (!s.armed) {
       if (prog > 0 || dl > 0) { s.armed = true; s.lastActivityAt = nowMs; s.lastProgress = prog; }
-      return { snap: s, triggered: false };
+    } else if (prog > s.lastProgress + 1e-9) {
+      s.lastProgress = prog; s.lastActivityAt = nowMs;
+    } else if (dl > 0) {
+      s.lastActivityAt = nowMs;
     }
-    if (prog > s.lastProgress + 1e-9) { s.lastProgress = prog; s.lastActivityAt = nowMs; return { snap: s, triggered: false }; }
-    if (dl > 0) { s.lastActivityAt = nowMs; return { snap: s, triggered: false }; }
-    if (nowMs - s.lastActivityAt >= win) { s.fired = true; return { snap: s, triggered: true }; }
+    var ps = stallPlaySample(play);
+    if (ps) {
+      if (!s.playArmed) {
+        s.playArmed = true; s.lastPlayPos = ps.pos; s.lastPlayActivityAt = nowMs;
+      } else {
+        var delta = ps.pos - s.lastPlayPos;
+        if (delta < -STALL_SEEK_JUMP_SEC || delta > STALL_SEEK_JUMP_SEC) {
+          // seek/拖拽/高速倍速：只换播放基线并设抑制窗——跳转本身不算「播放推进」，
+          // 静默计时延续，抑制窗内即使双窗已满也不触发（避免 seek 落点尚未出画即换源）。
+          s.suppressUntil = nowMs + STALL_SEEK_SUPPRESS_MS;
+          s.lastPlayPos = ps.pos;
+        } else if (delta > STALL_POS_EPS) {
+          s.lastPlayPos = ps.pos; s.lastPlayActivityAt = nowMs;
+        }
+      }
+    }
+    // 双条件：下载与播放**都**静默满窗，且不在 seek 抑制窗内，才触发。
+    if (s.armed && s.playArmed &&
+        nowMs - s.lastActivityAt >= win &&
+        nowMs - s.lastPlayActivityAt >= win &&
+        nowMs >= s.suppressUntil) {
+      s.fired = true;
+      return { snap: s, triggered: true };
+    }
     return { snap: s, triggered: false };
   }
 
@@ -719,6 +782,21 @@
     }
   }
 
+  /**
+   * 采集播放位置样本：读播控条 `#huilian-seek`（bar 持续刷新 time-pos/duration）。
+   * bar 挂在 layer.root 下（container.parentNode），故从 root 查；无层时回退文档。
+   */
+  function readPlaybackSample() {
+    var host = (layer && (layer.root || layer.stage)) || doc();
+    if (!host || typeof host.querySelector !== 'function') return null;
+    var seek = host.querySelector('#huilian-seek');
+    if (!seek) return null;
+    var pos = Number(seek.value);
+    var dur = Number(seek.max);
+    if (!Number.isFinite(pos) || pos < 0) return null;
+    return { pos: pos, dur: Number.isFinite(dur) && dur > 0 ? dur : 0 };
+  }
+
   function startPolling(btih, seq) {
     stopPolling();
     // H3-D：停滞观测只在自动换源可用（开关开且仍有次数）时武装；轮询本身照常。
@@ -731,12 +809,22 @@
     } catch (_) { autoOn = false; }
     var stallSnap = null;
     var stallFired = false;
+    // B（P2）：本快照归属的自动链代次。startAutoSwitch/abortAutoSwitch 会自增 autoGen，
+    // 此后旧 tick（含其异步回执）整体失效——既不把状态行改回旧候选文案（长退避窗内
+    // 文案回跳），也不再用旧候选的行做停滞判定（避免重复触发）。
+    var tickAutoGen = autoGen;
 
-    /** H3-D：任务行推进停滞判定；命中则按当前在跑候选发起自动换源。 */
-    function observeStall(row) {
+    /** H3-D：任务行 + 播放位置推进停滞判定；命中则按当前在跑候选发起自动换源。 */
+    function observeStall(row, play) {
       if (!autoOn || stallFired) return;
-      if (!stallSnap) stallSnap = { armed: false, lastProgress: 0, lastActivityAt: 0, done: false, fired: false };
-      var out = evaluateStallTick(stallSnap, row, Date.now(), autoWindowMs);
+      if (!stallSnap) {
+        stallSnap = {
+          armed: false, lastProgress: 0, lastActivityAt: 0,
+          playArmed: false, lastPlayPos: 0, lastPlayActivityAt: 0,
+          suppressUntil: 0, done: false, fired: false
+        };
+      }
+      var out = evaluateStallTick(stallSnap, row, Date.now(), autoWindowMs, play);
       stallSnap = out.snap;
       if (!out.triggered) return;
       stallFired = true;
@@ -751,16 +839,18 @@
 
     var tick = function () {
       if (seq !== startSeq) return;             // 已被新起播/关闭取代
+      if (autoGen !== tickAutoGen) return;      // 已被自动换源决策取代（B）
       var b = bridge();
       if (!b || !b.stream || typeof b.stream.list !== 'function') return;
       Promise.resolve(b.stream.list()).then(function (res) {
         if (seq !== startSeq) return;
+        if (autoGen !== tickAutoGen) return;    // 异步回执落入新代次即丢弃（B）
         if (!res || !res.ok || !Array.isArray(res.data)) return;
         for (var i = 0; i < res.data.length; i++) {
           var r = res.data[i];
           if (r && r.btih === btih) {
             setStatus(statusText(r));
-            observeStall(r);
+            observeStall(r, readPlaybackSample());
             return;
           }
         }
@@ -1288,6 +1378,8 @@
       readAutoSwitchLimits: readAutoSwitchLimits,
       autoSwitchBackoffMs: autoSwitchBackoffMs,
       evaluateStallTick: evaluateStallTick,
+      STALL_SEEK_JUMP_SEC: STALL_SEEK_JUMP_SEC,
+      STALL_SEEK_SUPPRESS_MS: STALL_SEEK_SUPPRESS_MS,
       _getAutoAttempt: function () { return autoAttempt; },
       _getAutoGen: function () { return autoGen; },
       _getLiveCandidate: function () { return liveCandidate ? liveCandidate.infoHash : null; },
