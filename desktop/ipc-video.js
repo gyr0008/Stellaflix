@@ -127,7 +127,21 @@ const STREAM_CHANNELS = Object.freeze({
   configGet: 'stellaflix-video:stream-config-get',
   configSet: 'stellaflix-video:stream-config-set',
   status: 'stellaflix-video:stream-status',
+  // H3-E：手动「立即清理」通道（只清未在播/未锁定对象 + 无索引孤儿）
+  cleanup: 'stellaflix-video:stream-cleanup',
 });
+
+// H3-E 默认值（与 desktop/stream-kernel/settings-store.js DISK_CACHE_DEFAULTS 对齐；
+// vm 裁剪依赖测试里设置模块可能不可用，故本地兜底同值常量，避免行为分叉）。
+const DISK_CACHE_DEFAULTS = Object.freeze({
+  enabled: true,
+  quotaBytes: 8 * 1024 * 1024 * 1024,
+  maxEntries: 20,
+  freeMinBytes: 512 * 1024 * 1024,
+});
+// 维护链节流口径：限额/孤儿 ≥60s（与 H3-C 超时清扫同量级），磁盘水位 ≥5min。
+const STORAGE_MAINTENANCE_MIN_INTERVAL_MS = 60 * 1000;
+const DISK_PRESSURE_MIN_INTERVAL_MS = 5 * 60 * 1000;
 
 // -----------------------------------------------------------------------
 //  六期 B4：Torznab 发现层（索引器配置读写 + 搜索聚合）
@@ -571,6 +585,16 @@ function createRuntimeKernel(kernelMod, c) {
     // 内核会话/落盘同样收敛到 appData（B1 的 tmpdir 仅为无配置兜底）
     dataDir: sk.dataDir || path.join(rootDir, 'stream-kernel'),
   });
+  // H3-E：可选落盘通道（A 彻底版＝默认开启）——开启时把引擎保存目录指向 store 的
+  // stream 根（同构布局，字节计量与 LRU 有真实对象）；仅显式关闭时不落盘。
+  if (sk.diskCacheEnabled !== false) {
+    const cacheDir = ml.cacheDir || path.join(rootDir, 'cache');
+    args.useDisk = true;
+    args.torrentsSavePath = streamPathJoin(cacheDir, 'stream');
+  } else {
+    args.useDisk = false;
+    args.torrentsSavePath = '';
+  }
   return kernelMod.createTorrserverKernel(args);
 }
 
@@ -583,13 +607,30 @@ function getStreamRuntime(cfg) {
   const cacheDir = ml.cacheDir || path.join(rootDir, 'cache');
   // B3：缓存上限取 streamKernel.maxCacheBytes（设置页可改），回退 mediaLibrary.maxCacheSize
   const maxCacheBytes = streamNum(sk.maxCacheBytes, streamNum(ml.maxCacheSize, 10737418240));
+  // H3-E：落盘通道与退化模式闸门（未显式配置走默认：关 / 8GiB / 20 条 / 512MiB）
+  // H3-E：A 彻底版＝默认落盘。仅显式 false 才关闭（旧设置文件无该键时按默认开）。
+  const diskCacheEnabled = sk.diskCacheEnabled !== false;
+  const diskCacheQuotaBytes = streamNum(sk.diskCacheQuotaBytes, DISK_CACHE_DEFAULTS.quotaBytes);
+  const maxEntries = Number.isInteger(sk.maxEntries) && sk.maxEntries >= 1
+    ? sk.maxEntries : DISK_CACHE_DEFAULTS.maxEntries;
+  const diskFreeMinBytes = typeof sk.diskFreeMinBytes === 'number'
+    && Number.isFinite(sk.diskFreeMinBytes) && sk.diskFreeMinBytes >= 0
+    ? Math.round(sk.diskFreeMinBytes) : DISK_CACHE_DEFAULTS.freeMinBytes;
+  // H3-E：落盘开启时字节上限取「落盘配额 ∧ 本仓缓存上限」的较小者——两个旋钮同时生效、
+  // 互不矛盾；落盘关闭时沿用本仓上限（退化模式的主要对象是条目数）。
+  const effectiveMaxCacheBytes = diskCacheEnabled
+    ? Math.min(diskCacheQuotaBytes, maxCacheBytes) : maxCacheBytes;
   // 延迟 require：本模块也会被裁剪过依赖的 vm 测试加载，未触达 stream 通道时不装配
   const { createStreamStore } = require('./stream-kernel/stream-store');
   const kernelMod = require('./stream-kernel');
   const store = createStreamStore({
     indexPath: path.join(rootDir, 'stream-index.json'),
     cacheDir,
-    maxCacheBytes,
+    maxCacheBytes: effectiveMaxCacheBytes,
+    maxEntries,
+    // 在播判定读运行时真实集合（url 成功写入、delete 清除）；测试注入假运行时时为空集。
+    inPlayChecker: (btih) => (_streamRt && _streamRt._inPlayBtihs instanceof Set)
+      ? _streamRt._inPlayBtihs.has(String(btih || '').toLowerCase()) : false,
     logger: (...a) => _log('stream-store', ...a),
   });
   store.load();
@@ -602,7 +643,15 @@ function getStreamRuntime(cfg) {
     mode: streamRoute.normalizeMode(sk.mode),
     // B2：路由目标内核（torrserver/qbt），缺省/非法由 route 归一到 torrserver
     defaultKernel: streamRoute.normalizeKernel(sk.defaultKernel),
-    maxCacheBytes,
+    maxCacheBytes: effectiveMaxCacheBytes,
+    // H3-E：落盘通道状态 + 维护链节流时间戳（0=从未执行）
+    diskCacheEnabled,
+    diskCacheQuotaBytes,
+    maxEntries,
+    diskFreeMinBytes,
+    _lastStorageMaintenanceAt: 0,
+    _lastOrphanCleanupAt: 0,
+    _lastDiskPressureAt: 0,
     metadataTimeoutMs,
     // C1：addMagnet 自身请求超时不低于「元数据等待预算」，且不低于 30s 下限，
     // 避免客户端默认超时先于桥接层预算触发（见 STREAM_ADD_METADATA_TIMEOUT_MS）。
@@ -644,6 +693,130 @@ function streamPathResolve(base, p) {
 function streamPathIsAbsolute(p) {
   if (typeof path.isAbsolute === 'function') return path.isAbsolute(p);
   return /^([a-zA-Z]:[\\/]|\/)/.test(String(p));
+}
+
+// -----------------------------------------------------------------------
+//  H3-E：存储上限维护链（限额淘汰 / 孤儿清理 / 磁盘余量兜底）
+// -----------------------------------------------------------------------
+// 触发点：add/url/delete 进入时（内核启动前）、设置变更后、status 轮询（仅水位）。
+// 全部节流 + 能力守卫：任一环节失败只记日志，绝不拖垮加任务/取流/退出主链路。
+
+/** store 的 stream 根（落盘目录与引擎 TorrentsSavePath 同构）；取不到回退缓存目录口径。 */
+function rtStreamRoot(rt) {
+  try {
+    if (rt && rt.store && typeof rt.store.streamRoot === 'function') return rt.store.streamRoot();
+  } catch (_) { /* 假 store 无此方法 */ }
+  const cfg = (rt && rt.cfg) || {};
+  const ml = cfg.mediaLibrary || {};
+  const rootDir = ml.rootDir || '';
+  const cacheDir = ml.cacheDir || (rootDir ? streamPathJoin(rootDir, 'cache') : '');
+  return cacheDir ? streamPathJoin(cacheDir, 'stream') : '';
+}
+
+/**
+ * H3-E 常规维护：①配额/条目上限淘汰；②内核未运行时的无索引孤儿清理。
+ * @returns {{ok:boolean, skipped?:boolean, evicted?:string[], orphans?:object}}
+ */
+function maintainStorage(rt, opts) {
+  const o = opts || {};
+  const force = o.force === true;
+  if (!rt || !rt.store) return { ok: true, skipped: true };
+  const now = Date.now();
+  let evicted = [];
+  if (force || !rt._lastStorageMaintenanceAt
+      || now - rt._lastStorageMaintenanceAt >= STORAGE_MAINTENANCE_MIN_INTERVAL_MS) {
+    rt._lastStorageMaintenanceAt = now;
+    try {
+      if (typeof rt.store.evict === 'function') evicted = rt.store.evict() || [];
+      if (evicted.length) _log('storage limit evicted count=' + evicted.length);
+    } catch (e) { _log('storage limit maintenance failed ' + normalizeStreamError(e)); }
+  }
+  // 孤儿清理只在引擎未运行时进行（运行中删目录会与引擎写分片竞争）。
+  const kernelRunning = !!(rt.kernel && rt.kernel.state && rt.kernel.state.running);
+  let orphans = null;
+  if (!kernelRunning && (force || !rt._lastOrphanCleanupAt
+      || now - rt._lastOrphanCleanupAt >= STORAGE_MAINTENANCE_MIN_INTERVAL_MS)) {
+    rt._lastOrphanCleanupAt = now;
+    try {
+      if (typeof rt.store.cleanupOrphans === 'function') {
+        orphans = rt.store.cleanupOrphans({});
+        if (orphans.removed.length) _log('orphan dirs cleaned count=' + orphans.removed.length);
+      }
+    } catch (e) { _log('orphan cleanup failed ' + normalizeStreamError(e)); }
+  }
+  return { ok: true, evicted, orphans };
+}
+
+/**
+ * H3-E 磁盘余量兜底：可用空间低于阈值时做「深度清理」（清全部可回收对象 + 孤儿），
+ * locked/在播由 store 内部硬闸保护。statfs 不可用时返回 skipped，保守不动作。
+ * @returns {object|null} null=本次节流跳过；否则 {freeBefore,freeAfter,threshold,removed,orphans}
+ */
+function maybeDiskPressureCleanup(rt, opts) {
+  const o = opts || {};
+  const force = o.force === true;
+  if (!rt || !rt.store) return null;
+  const now = Date.now();
+  if (!force && rt._lastDiskPressureAt && now - rt._lastDiskPressureAt < DISK_PRESSURE_MIN_INTERVAL_MS) {
+    return null;
+  }
+  rt._lastDiskPressureAt = now;
+  if (typeof rt.store.statFreeBytes !== 'function') return { skipped: 'NO_STATFS' };
+  const root = rtStreamRoot(rt);
+  let free = null;
+  try { free = rt.store.statFreeBytes(root); } catch (_) { free = null; }
+  if (free == null) return { skipped: 'NO_STATFS' };
+  const threshold = Number.isFinite(Number(rt.diskFreeMinBytes)) && Number(rt.diskFreeMinBytes) >= 0
+    ? Number(rt.diskFreeMinBytes) : DISK_CACHE_DEFAULTS.freeMinBytes;
+  if (free >= threshold) return { freeBefore: free, freeAfter: free, threshold, removed: [], pressure: false };
+  let removed = [];
+  try { if (typeof rt.store.deepCleanup === 'function') removed = rt.store.deepCleanup({}) || []; } catch (_) {}
+  // 孤儿清理与常规维护同口径：仅在内核未运行时执行，避免与引擎写分片竞争。
+  let orphans = null;
+  const kernelRunning = !!(rt.kernel && rt.kernel.state && rt.kernel.state.running);
+  if (!kernelRunning) {
+    try { if (typeof rt.store.cleanupOrphans === 'function') orphans = rt.store.cleanupOrphans({}); } catch (_) {}
+  }
+  let freeAfter = free;
+  try { freeAfter = rt.store.statFreeBytes(root); } catch (_) {}
+  _log('disk pressure cleanup threshold=' + threshold + ' freeBefore=' + free
+    + ' removed=' + removed.length + ' orphanRemoved=' + (orphans ? orphans.removed.length : 0)
+    + ' freeAfter=' + freeAfter);
+  return {
+    freeBefore: free, freeAfter, threshold, removed,
+    orphans, pressure: true,
+  };
+}
+
+/**
+ * H3-E：把当前落盘设置推给运行中的引擎（UseDisk/TorrentsSavePath 双写）。
+ * 失败只告警：不影响播放，下次内核启动会再下发一次。
+ */
+async function pushStreamDiskSettings(rt) {
+  const k = rt && rt.kernel;
+  if (!k || !k.state || !k.state.running || !k.client) return { ok: false, skipped: true };
+  const client = k.client;
+  if (typeof client.settingsGet !== 'function' || typeof client.settingsSet !== 'function') {
+    return { ok: false, skipped: true };
+  }
+  try {
+    const got = await client.settingsGet();
+    if (!got || !got.ok) return { ok: false, error: 'SETTINGS_READ_FAILED' };
+    const sets = Object.assign({}, got.data || {});
+    if (rt.diskCacheEnabled === true) {
+      const root = rtStreamRoot(rt);
+      if (!root) return { ok: false, error: 'SAVE_PATH_UNAVAILABLE' };
+      sets.UseDisk = true;
+      sets.TorrentsSavePath = root;
+    } else {
+      sets.UseDisk = false;
+      sets.TorrentsSavePath = '';
+    }
+    const r = await client.settingsSet(sets);
+    return r && r.ok ? { ok: true } : { ok: false, error: (r && r.error) || 'SETTINGS_WRITE_FAILED' };
+  } catch (e) {
+    return { ok: false, error: normalizeStreamError(e) };
+  }
 }
 
 /**
@@ -892,8 +1065,31 @@ function applyStreamUserSettings(patch) {
         rt.store.setMaxCacheBytes(normalized.maxCacheBytes);
       }
     }
+    // H3-E：落盘通道与退化模式闸门即时生效（字节/条目上限一次设置，立即淘汰）。
+    applyDiskSettingsToRuntime(rt, normalized);
   }
   return normalized;
+}
+
+/**
+ * H3-E：把归一后的落盘设置落到运行时与 store（幂等）。
+ * config-set 路径下运行时可能刚由 getStreamRuntime 装配，故独立成函数两处复用。
+ */
+function applyDiskSettingsToRuntime(rt, normalized) {
+  if (!rt || !normalized) return;
+  if (normalized.diskCacheEnabled !== undefined) rt.diskCacheEnabled = normalized.diskCacheEnabled === true;
+  if (normalized.diskCacheQuotaBytes !== undefined) rt.diskCacheQuotaBytes = normalized.diskCacheQuotaBytes;
+  if (normalized.maxEntries !== undefined) rt.maxEntries = normalized.maxEntries;
+  if (normalized.diskFreeMinBytes !== undefined) rt.diskFreeMinBytes = normalized.diskFreeMinBytes;
+  if (normalized.diskCacheEnabled !== undefined || normalized.diskCacheQuotaBytes !== undefined
+      || normalized.maxEntries !== undefined) {
+    if (rt.store && typeof rt.store.setLimits === 'function') {
+      rt.store.setLimits({
+        maxCacheBytes: normalized.diskCacheQuotaBytes,
+        maxEntries: normalized.maxEntries,
+      });
+    }
+  }
 }
 
 function readStreamUserSettings() {
@@ -1143,6 +1339,8 @@ function initIpc(options) {
   handle(STREAM_CHANNELS.add, async ({ magnet, name, fileIndex } = {}) => {
     try {
       const rt = getStreamRuntime(cfg);
+      // H3-E：进入即做限额/孤儿维护（内部 ≥60s 节流）；孤儿清理只在内核未运行时执行。
+      maintainStorage(rt);
       // B3 灰度路由：mode=off 一律 qBt（行为与旧链路等价）；v2/hybrid 亦直接 qBt。
       // gray 的多文件判定需 metadata，放到下方拿到 files 后复判。
       const preRoute = streamRoute.resolveStreamRoute({
@@ -1338,6 +1536,7 @@ function initIpc(options) {
   handle(STREAM_CHANNELS.delete, async ({ btih, deleteFiles } = {}) => {
     try {
       const rt = getStreamRuntime(cfg);
+      maintainStorage(rt);
       const normalized = streamBtih.normalizeBtih(btih);
       if (!normalized) return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
       const entry = rt.store.get(normalized);
@@ -1380,6 +1579,7 @@ function initIpc(options) {
   handle(STREAM_CHANNELS.url, async ({ btih, fileIndex, fromlast, preload } = {}) => {
     try {
       const rt = getStreamRuntime(cfg);
+      maintainStorage(rt);
       const normalized = streamBtih.normalizeBtih(btih);
       if (!normalized) return { ok: false, error: STREAM_ERR.TASK_NOT_FOUND };
       let entry = rt.store.get(normalized);
@@ -1445,6 +1645,7 @@ function initIpc(options) {
   handle(STREAM_CHANNELS.prefetch, async ({ btih, fileIndex, start, maxBytes, timeoutMs } = {}) => {
     try {
       const rt = getStreamRuntime(cfg);
+      maintainStorage(rt);
       const normalized = streamBtih.normalizeBtih(btih);
       if (!normalized) return { ok: false, error: STREAM_ERR.INVALID_MAGNET };
       let entry = rt.store.get(normalized);
@@ -1554,6 +1755,11 @@ function initIpc(options) {
           cacheSizeBytes: Number.isFinite(Number(sk.cacheSizeBytes)) ? Number(sk.cacheSizeBytes) : 64 * 1024 * 1024,
           disableUpload: sk.disableUpload !== false,
           listenIp: sk.listenIp || '127.0.0.1',
+          // H3-E：落盘通道与退化模式闸门回显（面板输入框 + 占用展示）
+          diskCacheEnabled: !!rt.diskCacheEnabled,
+          diskCacheQuotaBytes: rt.diskCacheQuotaBytes,
+          maxEntries: rt.maxEntries,
+          diskFreeMinBytes: rt.diskFreeMinBytes,
           overrides: readStreamUserSettings(),
         },
       };
@@ -1577,6 +1783,16 @@ function initIpc(options) {
         const c = videoConfig.get();
         if (c && c.streamKernel && c.streamKernel.mode) mode = c.streamKernel.mode;
       } catch (_) {}
+      // H3-E：落盘相关设置变更 → 运行中引擎即时双写下发（失败只告警，不阻断保存）；
+      // 并强制一次限额/孤儿维护，让新配额/新上限立即生效。
+      if (normalized.diskCacheEnabled !== undefined || normalized.diskCacheQuotaBytes !== undefined
+          || normalized.maxEntries !== undefined || normalized.diskFreeMinBytes !== undefined) {
+        const rt = getStreamRuntime(cfg);
+        // 运行时可能刚装配（此前无流操作）：补齐落盘设置与上限，再下发引擎、强制维护。
+        applyDiskSettingsToRuntime(rt, normalized);
+        await pushStreamDiskSettings(rt);
+        maintainStorage(rt, { force: true });
+      }
       return { ok: true, data: { overrides: normalized, mode: streamRoute.normalizeMode(mode) } };
     } catch (err) {
       return { ok: false, error: normalizeStreamError(err) };
@@ -1588,6 +1804,13 @@ function initIpc(options) {
     try {
       const rt = getStreamRuntime(cfg);
       const k = (rt.kernel && rt.kernel.state) || {};
+      // H3-E：磁盘水位兜底（内部 ≥5min 节流；statfs 不可用返回 skipped，不误删）。
+      let diskPressure = null;
+      try { diskPressure = maybeDiskPressureCleanup(rt); } catch (_) { diskPressure = null; }
+      let freeBytes = null;
+      try {
+        if (rt.store && typeof rt.store.statFreeBytes === 'function') freeBytes = rt.store.statFreeBytes(rtStreamRoot(rt));
+      } catch (_) { freeBytes = null; }
       return {
         ok: true,
         data: {
@@ -1597,6 +1820,43 @@ function initIpc(options) {
           available: k.available !== false,
           lastError: k.lastError || null,
           store: (rt.store && typeof rt.store.stats === 'function') ? rt.store.stats() : null,
+          // H3-E：落盘通道状态 + 当前占用 + 磁盘余量（设置面板展示）
+          diskCache: {
+            enabled: !!rt.diskCacheEnabled,
+            quotaBytes: rt.diskCacheQuotaBytes,
+            maxEntries: rt.maxEntries,
+            freeMinBytes: rt.diskFreeMinBytes,
+            freeBytes,
+          },
+          diskPressure,
+        },
+      };
+    } catch (err) {
+      return { ok: false, error: normalizeStreamError(err) };
+    }
+  });
+
+  // H3-E：手动「立即清理」——只清未在播/未锁定对象 + 无索引孤儿；返回清理结果。
+  handle(STREAM_CHANNELS.cleanup, async () => {
+    try {
+      const rt = getStreamRuntime(cfg);
+      maintainStorage(rt);
+      let removed = [];
+      let orphans = null;
+      try {
+        if (rt.store && typeof rt.store.deepCleanup === 'function') removed = rt.store.deepCleanup({}) || [];
+      } catch (e) { return { ok: false, error: normalizeStreamError(e) }; }
+      try {
+        if (rt.store && typeof rt.store.cleanupOrphans === 'function') orphans = rt.store.cleanupOrphans({});
+      } catch (_) { orphans = null; }
+      _log('manual cleanup removed=' + removed.length
+        + ' orphanRemoved=' + (orphans ? orphans.removed.length : 0));
+      return {
+        ok: true,
+        data: {
+          removed,
+          orphans,
+          stats: (rt.store && typeof rt.store.stats === 'function') ? rt.store.stats() : null,
         },
       };
     } catch (err) {
@@ -1689,6 +1949,13 @@ module.exports = {
   // H3-C：未观看任务回收（渲染层/设置面板可显式触发；add 内已有节流自动调用）
   sweepUnwatchedTasks,
   _sweepUnwatchedForTest: sweepUnwatchedTasks,
+  // H3-E：存储上限维护链（配额淘汰 / 孤儿清理 / 磁盘水位兜底 / 手动清理）
+  maintainStorage,
+  maybeDiskPressureCleanup,
+  pushStreamDiskSettings,
+  rtStreamRoot,
+  _maintainStorageForTest: maintainStorage,
+  _maybeDiskPressureForTest: maybeDiskPressureCleanup,
   _setStreamRuntimeForTest,
   _clearStreamRuntimeForTest,
   _setTimeSourceForTest(fn) {

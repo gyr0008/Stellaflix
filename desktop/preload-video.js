@@ -65,6 +65,8 @@ const CHANNELS = {
   streamConfigGet: 'stellaflix-video:stream-config-get',
   streamConfigSet: 'stellaflix-video:stream-config-set',
   streamStatus: 'stellaflix-video:stream-status',
+  // H3-E：手动「立即清理」（只清未在播/未锁定 + 无索引孤儿）
+  streamCleanup: 'stellaflix-video:stream-cleanup',
   // 六期 B4：Torznab 发现层（索引器配置读写 + 搜索聚合）。
   // 只解析种子元数据；不做内容站导航。错误为固定码，不含 URL/apikey。
   torznabConfigGet: 'stellaflix-video:torznab-config-get',
@@ -173,6 +175,8 @@ const stream = {
   setConfig: (patch) => ipcRenderer.invoke(CHANNELS.streamConfigSet, patch || {}),
   // B3：内核状态 + 缓存统计（诊断区数据源；不含凭据）
   status: () => ipcRenderer.invoke(CHANNELS.streamStatus),
+  // H3-E：手动「立即清理」（只清未在播/未锁定 + 无索引孤儿）
+  cleanup: () => ipcRenderer.invoke(CHANNELS.streamCleanup),
 };
 
 // 六期 B4：Torznab 发现层白名单。主进程统一搜索与聚合（单一网络边界），

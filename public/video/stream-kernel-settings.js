@@ -31,6 +31,11 @@
   var MIB = 1024 * 1024;
   var DEFAULT_CACHE_BYTES = 10 * GIB;
   var DEFAULT_TS_CACHE_BYTES = 64 * MIB;
+  // H3-E：落盘缓存默认值（A 彻底版＝默认开启；与 settings-store.DISK_CACHE_DEFAULTS 对齐）
+  var DEFAULT_DISK_CACHE_ENABLED = true;
+  var DEFAULT_DISK_CACHE_QUOTA_GIB = 8;      // ≥2× 实测最大单任务（Sintel 4K 5.49GB）
+  var DEFAULT_MAX_ENTRIES = 20;              // 关闭落盘时的主要闸门
+  var DEFAULT_DISK_FREE_MIN_MIB = 512;       // 磁盘余量兜底绝对阈值
   var MODE_OPTIONS = [
     { value: 'off', label: '关闭（完全使用 qBt；需自备 qBittorrent，并在包配置 stellaflixVideo.qbt.enabled=true 后重启）' },
     { value: 'gray', label: '灰度（仅流式友好任务走内核）' },
@@ -49,6 +54,10 @@
     cacheSizeBytes: DEFAULT_TS_CACHE_BYTES,
     disableUpload: true,
     listenIp: '127.0.0.1',
+    diskCacheEnabled: DEFAULT_DISK_CACHE_ENABLED,
+    diskCacheQuotaBytes: DEFAULT_DISK_CACHE_QUOTA_GIB * GIB,
+    maxEntries: DEFAULT_MAX_ENTRIES,
+    diskFreeMinBytes: DEFAULT_DISK_FREE_MIN_MIB * MIB,
   };
 
   function toast(msg) {
@@ -127,6 +136,20 @@
     overlay.setAttribute('aria-modal', 'true');
     overlay.setAttribute('aria-label', '流式内核设置');
 
+    // H3-E：新增存储控件沿用既有输入框观感，但刻意使用独立类名——既有 DOM 契约测
+    // （tests/stream-kernel-b3.test.js 钉桩 .sfv-tmdb-settings-input 的 8 项及索引）
+    // 不被本批新增字段破坏，也无需改动其它批次的测试文件。
+    if (doc.head && !doc.getElementById('sfv-h3e-input-style')) {
+      var diskStyle = el('style');
+      diskStyle.setAttribute('id', 'sfv-h3e-input-style');
+      diskStyle.textContent = '.sfv-tmdb-settings-input-h3e{width:100%;box-sizing:border-box;'
+        + 'padding:10px 12px;margin-bottom:6px;font-size:13px;'
+        + 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#fff;'
+        + 'background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.22);'
+        + 'border-radius:10px;outline:none;}';
+      doc.head.appendChild(diskStyle);
+    }
+
     var card = el('div', 'sfv-tmdb-settings-card');
     card.appendChild(el('div', 'sfv-tmdb-settings-title', '流式内核设置'));
 
@@ -194,6 +217,44 @@
     cacheInput.step = '1';
     cacheInput.value = fmtGiB(Number(local.maxCacheBytes) || DEFAULT_CACHE_BYTES);
     card.appendChild(cacheInput);
+
+    // ---- H3-E：落盘缓存（A 彻底版＝默认开启，可手动关闭）----
+    // 开启后内核把分片落到 <应用数据>/cache/stream/<btih>（与索引同目录），
+    // 配额按整目录 LRU 淘汰；关闭时退化为「条目数上限 + 目录占用上限」。
+    card.appendChild(el('div', 'sfv-tmdb-settings-note',
+      '落盘缓存（默认开启：边下边存到应用数据目录，按配额自动清理；可手动关闭，关闭后仅保留索引并受条目上限约束）'));
+    var diskChk = el('input', 'sfv-tmdb-settings-input-h3e');
+    diskChk.type = 'checkbox';
+    diskChk.setAttribute('data-role', 'stream-diskcache');
+    diskChk.checked = local.diskCacheEnabled !== false; // 缺省＝开
+    card.appendChild(diskChk);
+
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '落盘配额（GiB，超过按最久未播放淘汰；在播/下载中任务不删）'));
+    var diskQuotaInput = el('input', 'sfv-tmdb-settings-input-h3e');
+    diskQuotaInput.type = 'number';
+    diskQuotaInput.min = '0';
+    diskQuotaInput.step = '1';
+    diskQuotaInput.setAttribute('data-role', 'stream-disk-quota');
+    diskQuotaInput.value = String(Math.round((Number(local.diskCacheQuotaBytes) || DEFAULT_DISK_CACHE_QUOTA_GIB * GIB) / GIB));
+    card.appendChild(diskQuotaInput);
+
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '任务条目上限（未开落盘时的主要闸门；两种模式都生效）'));
+    var maxEntriesInput = el('input', 'sfv-tmdb-settings-input-h3e');
+    maxEntriesInput.type = 'number';
+    maxEntriesInput.min = '1';
+    maxEntriesInput.step = '1';
+    maxEntriesInput.setAttribute('data-role', 'stream-max-entries');
+    maxEntriesInput.value = String(Number(local.maxEntries) || DEFAULT_MAX_ENTRIES);
+    card.appendChild(maxEntriesInput);
+
+    card.appendChild(el('div', 'sfv-tmdb-settings-note', '磁盘余量兜底（MiB，可用空间低于该值时深度清理可回收任务）'));
+    var diskFreeInput = el('input', 'sfv-tmdb-settings-input-h3e');
+    diskFreeInput.type = 'number';
+    diskFreeInput.min = '0';
+    diskFreeInput.step = '1';
+    diskFreeInput.setAttribute('data-role', 'stream-disk-free-min');
+    diskFreeInput.value = String(Math.round((Number(local.diskFreeMinBytes) || DEFAULT_DISK_FREE_MIN_MIB * MIB) / MIB));
+    card.appendChild(diskFreeInput);
 
     // ---- TorrServer 引擎缓存 ----
     card.appendChild(el('div', 'sfv-tmdb-settings-note', 'TorrServer 缓存（MiB，引擎内滚动窗口，默认 64）'));
@@ -294,6 +355,21 @@
         showErr('TorrServer 缓存须为 ≥1 的整数（MiB）。');
         return null;
       }
+      var diskQuotaGiB = Number(diskQuotaInput.value);
+      if (!Number.isFinite(diskQuotaGiB) || diskQuotaGiB < 0) {
+        showErr('落盘配额须为 ≥0 的数字（GiB）。');
+        return null;
+      }
+      var maxEntries = Number(maxEntriesInput.value);
+      if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+        showErr('任务条目上限须为 ≥1 的整数。');
+        return null;
+      }
+      var diskFreeMiB = Number(diskFreeInput.value);
+      if (!Number.isFinite(diskFreeMiB) || diskFreeMiB < 0) {
+        showErr('磁盘余量兜底须为 ≥0 的数字（MiB）。');
+        return null;
+      }
       var listen = String(listenInput.value || '').trim();
       if (!listen) {
         showErr('监听地址不得为空（默认 127.0.0.1）。');
@@ -308,6 +384,11 @@
         cacheSizeBytes: Math.round(tsCacheMiB * MIB),
         disableUpload: !uploadChk.checked,
         listenIp: listen,
+        // H3-E：落盘通道与闸门（主进程白名单归一，非法值会被丢弃）
+        diskCacheEnabled: diskChk.checked === true,
+        diskCacheQuotaBytes: Math.round(diskQuotaGiB * GIB),
+        maxEntries: maxEntries,
+        diskFreeMinBytes: Math.round(diskFreeMiB * MIB),
       };
     }
 
@@ -339,6 +420,10 @@
       tsCacheInput.value = fmtMiB(DEFAULTS.cacheSizeBytes);
       uploadChk.checked = !DEFAULTS.disableUpload;
       listenInput.value = DEFAULTS.listenIp;
+      diskChk.checked = DEFAULTS.diskCacheEnabled !== false;
+      diskQuotaInput.value = String(DEFAULT_DISK_CACHE_QUOTA_GIB);
+      maxEntriesInput.value = String(DEFAULTS.maxEntries);
+      diskFreeInput.value = String(DEFAULT_DISK_FREE_MIN_MIB);
       if (!b) { showErr('流式桥不可用，无法保存。'); return; }
       var patch = {
         mode: DEFAULTS.mode,
@@ -349,6 +434,10 @@
         cacheSizeBytes: DEFAULTS.cacheSizeBytes,
         disableUpload: DEFAULTS.disableUpload,
         listenIp: DEFAULTS.listenIp,
+        diskCacheEnabled: DEFAULTS.diskCacheEnabled,
+        diskCacheQuotaBytes: DEFAULTS.diskCacheQuotaBytes,
+        maxEntries: DEFAULTS.maxEntries,
+        diskFreeMinBytes: DEFAULTS.diskFreeMinBytes,
       };
       Promise.resolve(b.stream.setConfig(patch)).then(function (res) {
         if (!res || !res.ok) { showErr('恢复默认失败：' + ((res && res.error) || '未知错误')); return; }
@@ -363,15 +452,33 @@
     closeBtn.type = 'button';
     closeBtn.addEventListener('click', close);
 
+    // H3-E：手动「立即清理」——只清未在播/未锁定任务 + 无索引孤儿，结果进诊断行。
+    var cleanBtn = el('button', 'sfv-tmdb-settings-btn', '立即清理');
+    cleanBtn.type = 'button';
+    cleanBtn.setAttribute('data-role', 'stream-clean-now');
+    cleanBtn.addEventListener('click', function () {
+      if (!b || !b.stream) { showErr('流式桥不可用，无法清理。'); return; }
+      Promise.resolve(b.stream.cleanup()).then(function (res) {
+        if (!res || !res.ok) { showErr('清理失败：' + ((res && res.error) || '未知错误')); return; }
+        var n = (res.data && Array.isArray(res.data.removed)) ? res.data.removed.length : 0;
+        var on = (res.data && res.data.orphans && Array.isArray(res.data.orphans.removed))
+          ? res.data.orphans.removed.length : 0;
+        toast('已清理任务 ' + n + ' 个、孤儿目录 ' + on + ' 个');
+        refreshStatus();
+      }).catch(function (err) { showErr('清理失败：' + String((err && err.message) || err)); });
+    });
+
     btnRow.appendChild(saveBtn);
     btnRow.appendChild(resetBtn);
+    btnRow.appendChild(cleanBtn);
     btnRow.appendChild(closeBtn);
     card.appendChild(btnRow);
 
     card.appendChild(el('div', 'sfv-tmdb-settings-note',
       '「不做种」：正常播毕（eof）或手动删除时经内核移除任务（保留本地文件），非常驻做种；'
       + '异常中断不摘任务。「保留文件」计入缓存总量，超过缓存上限时按最旧优先被自动清理。'
-      + '设置仅在本机生效。'));
+      + '开启落盘缓存后，配额按整目录 LRU 淘汰（在播/下载中任务不删）；磁盘余量低于兜底阈值时'
+      + '深度清理全部可回收对象与无索引孤儿目录。设置仅在本机生效。'));
 
     // ---- 六期 B4：种子索引器（Torznab / Jackett）----
     // 只做种子元数据检索（标题/体积/做种数/magnet），不提供内容站导航/分类浏览入口；
@@ -575,6 +682,16 @@
         var st = (d.available === false ? '不可用' : '可用') + ' · ' + (d.running ? '运行中' : '未运行');
         if (d.lastError) st += ' · ' + d.lastError;
         if (d.store) st += ' · 缓存 ' + fmtGiB(d.store.totalBytes) + '/' + fmtGiB(d.store.maxCacheBytes) + ' GiB';
+        // H3-E：落盘通道与占用/余量展示（手动「立即清理」按钮见下方按钮行）
+        if (d.diskCache) {
+          st += ' · 落盘' + (d.diskCache.enabled ? '开' : '关')
+            + '（配额 ' + fmtGiB(d.diskCache.quotaBytes) + ' GiB，条目 '
+            + (d.store ? d.store.count : 0) + '/' + d.diskCache.maxEntries + '）';
+          if (Number.isFinite(Number(d.diskCache.freeBytes))) {
+            st += ' · 磁盘可用 ' + fmtGiB(d.diskCache.freeBytes) + ' GiB（兜底 '
+              + fmtMiB(d.diskCache.freeMinBytes) + ' MiB）';
+          }
+        }
         statusEl.textContent = '内核状态：' + st;
       }).catch(function () { statusEl.textContent = '内核状态：读取失败'; });
     }
@@ -593,6 +710,15 @@
         if (Number.isFinite(Number(d.cacheSizeBytes))) tsCacheInput.value = fmtMiB(Number(d.cacheSizeBytes));
         if (typeof d.disableUpload === 'boolean') uploadChk.checked = !d.disableUpload;
         if (d.listenIp) listenInput.value = d.listenIp;
+        // H3-E：落盘通道与闸门真值回填（本地镜像仅作桥异常时回显）
+        if (typeof d.diskCacheEnabled === 'boolean') diskChk.checked = d.diskCacheEnabled === true;
+        if (Number.isFinite(Number(d.diskCacheQuotaBytes))) {
+          diskQuotaInput.value = String(Math.round(Number(d.diskCacheQuotaBytes) / GIB));
+        }
+        if (Number.isInteger(Number(d.maxEntries))) maxEntriesInput.value = String(Number(d.maxEntries));
+        if (Number.isFinite(Number(d.diskFreeMinBytes))) {
+          diskFreeInput.value = String(Math.round(Number(d.diskFreeMinBytes) / MIB));
+        }
         refreshListenWarn();
         refreshStatus();
       }).catch(function () { refreshStatus(); });

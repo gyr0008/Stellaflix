@@ -24,6 +24,9 @@ const path = require('path');
 const INDEX_VERSION = 1;
 const HEX40_RE = /^[0-9a-f]{40}$/;
 const DEFAULT_MAX_CACHE_BYTES = 10 * 1024 * 1024 * 1024; // 10GiB，对齐 mediaLibrary.maxCacheSize
+// H3-E：条目上限默认 20。落盘关闭时字节计量恒 0（store 目录无数据），
+// 条目上限是退化模式的主闸门；开启后作为辅助闸门继续生效。
+const DEFAULT_MAX_ENTRIES = 20;
 
 function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 
@@ -47,6 +50,16 @@ function sizeOfDir(dir) {
 
 function dirMtimeMs(dir) {
   try { return fs.statSync(dir).mtimeMs || 0; } catch (_) { return 0; }
+}
+
+/** 保护集合归一：接受 Set / 数组 / 单值；统一小写 btih（vm 跨 realm 亦可用）。 */
+function normalizeProtect(v) {
+  const out = new Set();
+  if (!v) return out;
+  const add = (x) => { const s = String(x === undefined || x === null ? '' : x).toLowerCase(); if (s) out.add(s); };
+  if (typeof v[Symbol.iterator] === 'function') { for (const x of v) add(x); }
+  else add(v);
+  return out;
 }
 
 /** 索引条目归一：字段固定、类型收敛；非法条目直接丢弃（不抛）。 */
@@ -96,6 +109,8 @@ function normalizeResidual(btih, raw) {
  * @param {object} opts
  *   - cacheDir: 缓存基目录，实际每任务目录为 <cacheDir>/stream/<btih>/
  *   - maxCacheBytes: LRU 上限（默认 10GiB，对齐 mediaLibrary.maxCacheSize）
+ *   - maxEntries: 条目数上限（默认 20；落盘关闭时的主闸门）
+ *   - inPlayChecker: (btih)=>boolean，主进程注入的真实「在播」判定（_h3_E）
  *   - now: 可注入时钟（测试用）
  *   - logger: 可选日志函数（不得回传 magnet/凭据）
  */
@@ -105,6 +120,16 @@ function createStreamStore(opts) {
   const indexPath = path.resolve(String(o.indexPath || path.join(path.dirname(cacheDir), 'stream-index.json')));
   const maxCacheBytes = Number.isFinite(Number(o.maxCacheBytes)) && Number(o.maxCacheBytes) >= 0
     ? Number(o.maxCacheBytes) : DEFAULT_MAX_CACHE_BYTES;
+  // H3-E：条目上限只收 ≥1 的整数，非法回默认（与 setMaxEntries 同口径）。
+  const maxEntries = Number.isInteger(o.maxEntries) && o.maxEntries >= 1
+    ? o.maxEntries : DEFAULT_MAX_ENTRIES;
+  // H3-E：真实「在播」判定由主进程注入（url 成功时写入 _inPlayBtihs），
+  // 与 locked 一起构成淘汰硬闸；未注入时退化为仅 locked。
+  let inPlayChecker = typeof o.inPlayChecker === 'function' ? o.inPlayChecker : null;
+  const isInPlay = (btih) => {
+    if (typeof inPlayChecker !== 'function') return false;
+    try { return !!inPlayChecker(btih); } catch (_) { return false; }
+  };
   const logger = typeof o.logger === 'function' ? o.logger : () => {};
   const clock = typeof o.now === 'function' ? o.now : () => Date.now();
   // 测试可注入部分 fs 方法（如让 rmSync 抛错验证「删失败自愈」），默认全量真实 fs
@@ -266,10 +291,14 @@ function createStreamStore(opts) {
     cacheDir,
     indexPath,
     maxCacheBytes,
+    maxEntries,
 
     streamRoot,
     storePath: storePathOf,
     load,
+
+    /** H3-E：主进程注入/替换「在播」判定（淘汰与深清的硬闸）。 */
+    setInPlayChecker(fn) { inPlayChecker = typeof fn === 'function' ? fn : null; },
 
     get(btih) {
       assertBtih(btih);
@@ -299,7 +328,10 @@ function createStreamStore(opts) {
       // C1：同 btih 重新入索引后，旧残留记录作废，避免「残留 + 条目」重复计数
       delete residuals[entry.btih];
       persist();
-      api.evict();
+      // H3-E：put() 自带的即时 evict 必须保护「本次刚写入」的条目。add 路径在 put 之后
+      // 才上 locked，若配额已被占满或单任务超配额，新条目会在「未上锁、未被使用」的
+      // 瞬间被自己触发的淘汰删除（H2 §3 登记的边界）。保护仅限该次 put 引发的 evict。
+      api.evict([entry.btih]);
       return merged;
     },
 
@@ -367,44 +399,65 @@ function createStreamStore(opts) {
     },
 
     /**
-     * LRU 淘汰：按 (lastPlayedAt || addedAt) 升序删到总量 ≤ maxCacheBytes。
-     * C1：先回收「残留占用」（forget 保留文件，按 releasedAt 最旧优先），再淘汰普通条目；
-     * locked 条目（在用）跳过；淘汰即删数据目录，**删目录失败保留条目与计数**。
-     * @returns {string[]} 被淘汰的 btih 列表
+     * 按 (lastPlayedAt || addedAt) 升序的普通条目候选（locked / 在播 / 受保护一律跳过）。
+     * H3-E：在播判定由主进程注入（`_inPlayBtihs`），与 locked 同为硬闸。
      */
-    evict() {
-      load();
-      const total = api.stats().totalBytes;
-      if (total <= api.maxCacheBytes) return [];
-      const evicted = [];
-      let current = total;
-      // 判定与 setMaxCacheBytes/stats 同源：一律读 api.maxCacheBytes（B3 review P2-1）
-
-      // C1：残留优先——无索引孤儿曾长期绕过 maxCacheBytes；仅在因新内容触发淘汰时回收，
-      // forget 当场不删，避免「刚保留就被删」。
-      const residualKeys = Object.keys(residuals)
-        .sort((a, b) => ((residuals[a].releasedAt || 0) - (residuals[b].releasedAt || 0))
-          || a.localeCompare(b));
-      for (const btih of residualKeys) {
-        if (current <= api.maxCacheBytes) break;
-        const size = sizeOfDir(storePathOf(btih));
-        if (!api._rmTaskDir(btih)) continue; // 删不掉就保留，不能虚减计数
-        delete residuals[btih];
-        evicted.push(btih);
-        current -= size;
-      }
-
-      const victims = api.list()
-        .filter((e) => !e.locked)
+    _lruVictims(protectSet) {
+      return api.list()
+        .filter((e) => !e.locked
+          && !protectSet.has(e.btih.toLowerCase())
+          && !isInPlay(e.btih))
         .sort((a, b) => ((a.lastPlayedAt || a.addedAt || 0) - (b.lastPlayedAt || b.addedAt || 0))
           || a.btih.localeCompare(b.btih));
-      for (const e of victims) {
-        if (current <= api.maxCacheBytes) break;
-        const size = sizeOfDir(storePathOf(e.btih));
-        if (!api._rmTaskDir(e.btih)) continue; // 删不掉就保留，不能虚减计数
-        delete entries[e.btih];
-        evicted.push(e.btih);
-        current -= size;
+    },
+
+    /**
+     * LRU 淘汰 + 条目数上限（H3-E）：按 (lastPlayedAt || addedAt) 升序删到总量 ≤ maxCacheBytes，
+     * 并把普通条目数压到 maxEntries 以内。
+     * C1：先回收「残留占用」（forget 保留文件，按 releasedAt 最旧优先），再淘汰普通条目；
+     * locked / 在播条目跳过；淘汰即删数据目录，**删目录失败保留条目与计数**。
+     * @param {Set|string[]} [protect] 本次淘汰需额外跳过的 btih（put() 用于保护新写入条目）
+     * @returns {string[]} 被淘汰的 btih 列表
+     */
+    evict(protect) {
+      load();
+      const protectedSet = normalizeProtect(protect);
+      const evicted = [];
+      let current = api.stats().totalBytes;
+
+      if (current > api.maxCacheBytes) {
+        // C1：残留优先——无索引孤儿曾长期绕过 maxCacheBytes；仅在因新内容触发淘汰时回收，
+        // forget 当场不删，避免「刚保留就被删」。
+        const residualKeys = Object.keys(residuals)
+          .filter((k) => !protectedSet.has(k.toLowerCase()) && !isInPlay(k))
+          .sort((a, b) => ((residuals[a].releasedAt || 0) - (residuals[b].releasedAt || 0))
+            || a.localeCompare(b));
+        for (const btih of residualKeys) {
+          if (current <= api.maxCacheBytes) break;
+          const size = sizeOfDir(storePathOf(btih));
+          if (!api._rmTaskDir(btih)) continue; // 删不掉就保留，不能虚减计数
+          delete residuals[btih];
+          evicted.push(btih);
+          current -= size;
+        }
+
+        for (const e of api._lruVictims(protectedSet)) {
+          if (current <= api.maxCacheBytes) break;
+          const size = sizeOfDir(storePathOf(e.btih));
+          if (!api._rmTaskDir(e.btih)) continue; // 删不掉就保留，不能虚减计数
+          delete entries[e.btih];
+          evicted.push(e.btih);
+          current -= size;
+        }
+      }
+
+      // H3-E：条目上限独立于字节配额生效（落盘关闭时字节恒 0，这是主闸门）。
+      while (Object.keys(entries).length > api.maxEntries) {
+        const victim = api._lruVictims(protectedSet)[0];
+        if (!victim) break; // 其余全被 locked/在播 保护——上限不可硬保证，如实保留
+        if (!api._rmTaskDir(victim.btih)) break; // 删不掉就保留，不虚减
+        delete entries[victim.btih];
+        evicted.push(victim.btih);
       }
       if (evicted.length) persist();
       return evicted;
@@ -431,6 +484,8 @@ function createStreamStore(opts) {
         residualCount,
         totalBytes,
         maxCacheBytes: api.maxCacheBytes,
+        // H3-E：条目上限与其实量（设置面板展示 + 测试断言）
+        maxEntries: api.maxEntries,
       };
     },
 
@@ -446,6 +501,128 @@ function createStreamStore(opts) {
       return api.maxCacheBytes;
     },
 
+    /** H3-E：仅调整条目上限（≥1 整数才生效），并立即执行一次淘汰。 */
+    setMaxEntries(n) {
+      if (!Number.isInteger(n) || n < 1) return api.maxEntries;
+      api.maxEntries = n;
+      try { api.evict(); } catch (_) { /* 淘汰失败不影响上限生效 */ }
+      return api.maxEntries;
+    },
+
+    /**
+     * H3-E：一次设置上限（字节 + 条目），立即生效并执行淘汰。
+     * 非法字段忽略、保持原值；返回生效后的 {maxCacheBytes, maxEntries}。
+     */
+    setLimits(limits) {
+      const o = limits && typeof limits === 'object' ? limits : {};
+      if (typeof o.maxCacheBytes === 'number' && Number.isFinite(o.maxCacheBytes) && o.maxCacheBytes >= 0) {
+        api.maxCacheBytes = Math.round(o.maxCacheBytes);
+      }
+      if (Number.isInteger(o.maxEntries) && o.maxEntries >= 1) api.maxEntries = o.maxEntries;
+      try { api.evict(); } catch (_) { /* 淘汰失败不影响上限生效 */ }
+      return { maxCacheBytes: api.maxCacheBytes, maxEntries: api.maxEntries };
+    },
+
+    /**
+     * H3-E：孤儿目录清理——扫 streamRoot（可含额外引擎 savePath 根），删除「无索引条目、
+     * 无残留账、非在播」的 40hex 目录。用于崩溃后 stale 分支留下的无索引目录，以及
+     * 用户手动清理过索引的场景。删目录失败计入 failed，不抛错。
+     * @returns {{scanned:number, removed:string[], failed:string[]}}
+     */
+    cleanupOrphans(options) {
+      load();
+      const o = options || {};
+      let roots = [];
+      if (Array.isArray(o.roots) && o.roots.length) roots = o.roots;
+      else roots = [streamRoot()];
+      const removed = [];
+      const failed = [];
+      const seen = new Set();
+      for (let r = 0; r < roots.length; r++) {
+        const root = String(roots[r] || '');
+        if (!root) continue;
+        let names = [];
+        try { names = fsx.readdirSync(root); } catch (_) { continue; }
+        for (const name of names) {
+          if (!HEX40_RE.test(name)) continue;
+          const key = name.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (entries[key] || residuals[key]) continue;
+          if (isInPlay(key)) continue;
+          try {
+            fsx.rmSync(path.join(root, name), { recursive: true, force: true });
+            removed.push(key);
+          } catch (e) {
+            logger('orphan rm failed btih=' + key + ' ' + e.message);
+            failed.push(key);
+          }
+        }
+      }
+      if (removed.length) logger('orphan dirs cleaned count=' + removed.length);
+      return { scanned: seen.size, removed, failed };
+    },
+
+    /**
+     * H3-E：磁盘余量兜底「深度清理」——删除全部可回收对象（普通条目 → 残留），
+     * locked / 在播 / 受保护条目保留；随后调用方再补孤儿清理。
+     * @param {{protect?:Set|string[]}} [options]
+     * @returns {string[]} 实际删除的 btih 列表
+     */
+    deepCleanup(options) {
+      load();
+      const o = options || {};
+      const protectedSet = normalizeProtect(o.protect);
+      const removed = [];
+      // 先普通条目（按 LRU 最旧优先），再残留账（用户 forget 保留的文件，极端水位下回收）
+      const victims = api.list()
+        .filter((e) => !e.locked
+          && !protectedSet.has(e.btih.toLowerCase())
+          && !isInPlay(e.btih))
+        .sort((a, b) => ((a.lastPlayedAt || a.addedAt || 0) - (b.lastPlayedAt || b.addedAt || 0))
+          || a.btih.localeCompare(b.btih));
+      for (const e of victims) {
+        if (!api._rmTaskDir(e.btih)) continue;
+        delete entries[e.btih];
+        removed.push(e.btih);
+      }
+      for (const k of Object.keys(residuals)) {
+        if (protectedSet.has(k.toLowerCase()) || isInPlay(k)) continue;
+        if (!api._rmTaskDir(k)) continue;
+        delete residuals[k];
+        removed.push(k);
+      }
+      if (removed.length) {
+        try { persist(); } catch (e) { logger('deepCleanup persist failed: ' + e.message); }
+      }
+      return removed;
+    },
+
+    /**
+     * H3-E：探测目录所在文件系统剩余可用字节（statfs/statvfs，能力守卫）。
+     * 不支持或不可读时返回 null（调用方据此跳过磁盘水位兜底，保守不误删）。
+     */
+    statFreeBytes(dir) {
+      try {
+        const target = String(dir || cacheDir);
+        if (typeof fsx.statfsSync === 'function') {
+          const st = fsx.statfsSync(target, { bigint: false });
+          if (st && typeof st.bsize === 'number') {
+            const avail = typeof st.bavail === 'number' ? st.bavail : st.bfree;
+            if (typeof avail === 'number') return Math.max(0, avail * st.bsize);
+          }
+        }
+        if (typeof fsx.statvfsSync === 'function') {
+          const st = fsx.statvfsSync(target);
+          if (st && typeof st.bsize === 'number') {
+            const avail = typeof st.bavail === 'number' ? st.bavail : st.bfree;
+            if (typeof avail === 'number') return Math.max(0, avail * st.bsize);
+          }
+        }
+      } catch (_) { /* 无权限/平台不支持：按未知处理 */ }
+      return null;
+    },
+
     /** 测试/运维缝：丢弃内存态重新读盘。 */
     reload() { loaded = false; entries = Object.create(null); return api.load(); },
   };
@@ -459,4 +636,5 @@ module.exports = {
   normalizeEntry,
   INDEX_VERSION,
   DEFAULT_MAX_CACHE_BYTES,
+  DEFAULT_MAX_ENTRIES,
 };

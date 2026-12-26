@@ -44,6 +44,28 @@ const DEFAULT_STREAM_KERNEL = Object.freeze({
   cacheSizeBytes: 64 * 1024 * 1024,
   disableUpload: true,
   listenIp: '127.0.0.1',
+  // H3-E：可选「落盘缓存」通道（A 彻底版＝默认开启）。主进程向引擎双写
+  // BitTorr.UseDisk=true + BitTorr.TorrentsSavePath=<cacheDir>/stream（引擎仅双写才接受，
+  // 见 H2 §2.5 对照实验），使 store 的整目录 LRU 有真实计量对象；用户可在设置面板关闭。
+  diskCacheEnabled: true,
+  // 落盘配额默认 8 GiB：≥2× 实测最大单任务（Sintel 4K 官方包 5.49 GB，计划 §1），
+  // 可容纳一部 4K 长片＋数部 1080p；过小会与「单任务 > 配额」冲突（locked 不可硬删，
+  // 配额失效且新任务写入即触发淘汰，H2 §3 边界）。
+  diskCacheQuotaBytes: 8 * 1024 * 1024 * 1024,
+  // 条目上限默认 20：落盘关闭时字节配额无计量对象（store 目录恒空），条目上限是
+  // 退化模式的主要闸门，同时防止索引/残留元数据无限累积。
+  maxEntries: 20,
+  // 磁盘余量兜底阈值默认 512 MiB（绝对值）：百分比口径在大盘过大、小分区过小；
+  // 绝对阈值直接对应「引擎+mpv+overlay+下一分片窗口」的运行余量。
+  diskFreeMinBytes: 512 * 1024 * 1024,
+});
+
+// H3-E 导出默认值常量，供主进程/测试对齐（避免各处字面量分叉）。
+const DISK_CACHE_DEFAULTS = Object.freeze({
+  enabled: true,
+  quotaBytes: 8 * 1024 * 1024 * 1024,
+  maxEntries: 20,
+  freeMinBytes: 512 * 1024 * 1024,
 });
 
 const MODES = new Set(['off', 'gray', 'on']);
@@ -92,6 +114,18 @@ function normalizeOverrides(raw) {
   }
   if (typeof src.maxCacheBytes === 'number' && Number.isFinite(src.maxCacheBytes) && src.maxCacheBytes >= 0) {
     out.maxCacheBytes = Math.round(src.maxCacheBytes);
+  }
+  // H3-E：落盘缓存通道与退化模式闸门。布尔只认真布尔；字节/条目只收有限数值，
+  // 非法值一律丢弃（保持既有键，不半初始化）。
+  if (typeof src.diskCacheEnabled === 'boolean') out.diskCacheEnabled = src.diskCacheEnabled;
+  if (typeof src.diskCacheQuotaBytes === 'number' && Number.isFinite(src.diskCacheQuotaBytes)
+      && src.diskCacheQuotaBytes > 0) {
+    out.diskCacheQuotaBytes = Math.round(src.diskCacheQuotaBytes);
+  }
+  if (Number.isInteger(src.maxEntries) && src.maxEntries >= 1) out.maxEntries = src.maxEntries;
+  if (typeof src.diskFreeMinBytes === 'number' && Number.isFinite(src.diskFreeMinBytes)
+      && src.diskFreeMinBytes >= 0) {
+    out.diskFreeMinBytes = Math.round(src.diskFreeMinBytes);
   }
   return out;
 }
@@ -150,6 +184,7 @@ module.exports = {
   SETTINGS_FILE_NAME,
   SETTINGS_VERSION,
   DEFAULT_STREAM_KERNEL,
+  DISK_CACHE_DEFAULTS,
   MODES,
   KERNELS,
   normalizeOverrides,

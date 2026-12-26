@@ -183,6 +183,10 @@ const TORRSERVER_DEFAULTS = Object.freeze({
   httpAuth: true,
   disableUpload: true,
   cacheSizeBytes: 64 * 1024 * 1024,
+  // H3-E：可选落盘缓存通道（默认关）。开启后必须 UseDisk + TorrentsSavePath 双写，
+  // 引擎才接受落盘（单写 UseDisk 会被静默丢弃，见 H2 §2.5 对照实验）。
+  useDisk: false,
+  torrentsSavePath: '',
 });
 
 /** TorrServer 专属配置归一（嵌套 cfg.torrserver 优先，另收少量顶层便捷键）。 */
@@ -202,6 +206,10 @@ function normalizeTorrserverCfg(cfg) {
     disableUpload: pick('disableUpload') !== false,
     cacheSizeBytes: Number.isFinite(Number(pick('cacheSizeBytes'))) && Number(pick('cacheSizeBytes')) > 0
       ? Number(pick('cacheSizeBytes')) : TORRSERVER_DEFAULTS.cacheSizeBytes,
+    // H3-E：落盘开关接受 useDisk / diskCacheEnabled 两种键名（后者与设置白名单同名），
+    // 未显式配置时保持默认关。保存路径只收字符串，空串表示不落盘。
+    useDisk: pick('useDisk') === true || (pick('useDisk') === undefined && pick('diskCacheEnabled') === true),
+    torrentsSavePath: typeof pick('torrentsSavePath') === 'string' ? pick('torrentsSavePath').trim() : '',
     timeoutMs: Number.isFinite(Number(pick('timeoutMs'))) && Number(pick('timeoutMs')) > 0
       ? Number(pick('timeoutMs')) : TORRSERVER_DEFAULTS.timeoutMs,
     readyTimeoutMs: Number.isFinite(Number(pick('readyTimeoutMs'))) && Number(pick('readyTimeoutMs')) > 0
@@ -381,7 +389,16 @@ async function applyTorrserverDefaults(client, ts) {
   sets.EnableBonjour = false;
   sets.DisableUPNP = true;
   sets.CacheSize = ts.cacheSizeBytes;
-  if (sets.UseDisk === undefined) sets.UseDisk = false;
+  // H3-E：落盘通道由产品显式接管——开启时 UseDisk 与 TorrentsSavePath 必须双写；
+  // 关闭时清空保存路径，避免引擎沿用旧绝对路径形成隐式落盘面。
+  // 守卫：开了开关却没拿到保存路径时拒绝下发（单写会被引擎静默丢弃，形同虚设）。
+  if (ts.useDisk && ts.torrentsSavePath) {
+    sets.UseDisk = true;
+    sets.TorrentsSavePath = ts.torrentsSavePath;
+  } else {
+    sets.UseDisk = false;
+    sets.TorrentsSavePath = '';
+  }
   const r = await client.settingsSet(sets);
   return r && r.ok ? { ok: true } : { ok: false, error: (r && r.error) || 'SETTINGS_WRITE_FAILED' };
 }
