@@ -1,7 +1,7 @@
 # 十期 · 真实 BT 完整播放实测与功能补齐计划（已定稿）
 
 - 日期：2026-12-22
-- 状态：**已定稿；H0/H1/H2/H3-C/H3-D 已完成**（片单与判定标准见 §7 与 findings；H3-E 与 H4 待执行）——样本范围＝B（Blender CC-BY 短片 + archive.org PD 长片，见 §1）；删除语义＝维持自动删；功能＝预热/自动换源/存储上限；手动添加入口暂缓（由调度侧用本地 Torznab stub 注入候选面板测试）。
+- 状态：**已定稿；H0/H1/H2/H3-C/H3-D/H3-E 已完成**（片单与判定标准见 §7 与 findings；仅 H4 待执行）——样本范围＝B（Blender CC-BY 短片 + archive.org PD 长片，见 §1）；删除语义＝维持自动删；功能＝预热/自动换源/存储上限；手动添加入口暂缓（由调度侧用本地 Torznab stub 注入候选面板测试）。
 - 上游：九期 `2026-12-21-bt-leftover-and-live-test.md`（G0–G5 完成，未发布）；合法样本目录 `2026-12-22-bt-seed-catalog.md`
 - 目标：用**真正可完整获取并整段播放**的 BT 种子（高清电影/短片），验证「完整播放」体验，发现缺陷，并按主人选择补齐功能。
 - 合规边界：只用公共领域 / CC / 官方开源分发；不做盗版导航、不内置 PT。
@@ -50,7 +50,7 @@ H0 逐项核实下列候选的「可完整获取性」，最终确定 **3–5 �
 - **H3 功能实现（三个独立子批，各自提交＋双评）**
   - **H3-C 启用预热**【已完成，结果见 §7】：`ipc-video.getUrl` 透传 preload，起播前预取头尾；设计「未观看任务」的清理时机（超时/退出/eof），避免常驻垃圾。
   - **H3-D 自动换源自愈**【已完成，结果见 §7】：停滞/错误码命中时按候选池自动换源重试，次数可配（默认保守），失败给明确文案；与既有手动「换源重试」共用 `pickNextCandidate`。
-  - **H3-E 存储上限与清理**：磁盘配额 + 最旧清理（仅清「未在播/已完成」任务），配额可配并默认保守；**不引入「保留」开关**（§2-1）。
+  - **H3-E 存储上限与清理**【已完成，结果见 §7】：磁盘配额 + 最旧清理（仅清「未在播/已完成」任务），配额可配并默认保守；**不引入「保留」开关**（§2-1）。方向经主人拍板取 **A 彻底版＝默认落盘 + 配额**。
   - 依赖 H1/H2 的实测结论（阈值取自数据，不拍脑袋）。
 - **H4 回归收口**：全量回归两种口径、CHANGELOG v0.1.5 补充、真机清单更新、遗留汇总与发布阻断对齐。
 
@@ -89,5 +89,5 @@ H0 逐项核实下列候选的「可完整获取性」，最终确定 **3–5 �
 | H2 长时与压力 | **已完成**（无产品 P1/P2；工具修复 3 处 + 沿自 H1 的机制边界复现 1 条，均在 `_scratch`，未入库） | findings：`2026-12-22-bt-full-playback-h2-findings.md`。**结论**：① Sintel 官方种子 GUI 起播合并覆盖 **98.88%（0.13→878.08 s）、全程 0 次 >3s 停顿**，分段探针 **124/124 段连续覆盖、Σ==fileSize**（PASS，口径限 Range 契约＋拼接自洽，无字节级哈希）；② 主进程 RSS 159.99–162.78 MB（slope +0.307 MB/min，非单调），内核 RSS 78.8–258 MB 随下载升/eof 落，**落盘峰值恒 34,605 B**（dataDir 整树基线、含引擎配置文件，非媒体数据）；③ seek ±60s/回片头 ~1.21–1.22 s（同 H1 基线），跨远端大跳 tail_minus30 2.83 s，四跳全 ok；④ 断点恢复语义闭环：关闭后重进 fromlast=false 从 0 播、`addedBtihs`/tasks/store/diskBtihs 销账全空；崩溃重启 stream-index 残留 → stale 分支 `remove(btih,{deleteFiles:false})` 重加 cached=false（§4-G 未选，不判缺陷；**UseDisk=true 下该分支留孤儿目录 → H3-E 前置约束**）；⑤ **默认配置无落盘通道**：注入 `BitTorr.UseDisk=true` 后引擎读回仍 false；对照实验证明引擎要求 **`UseDisk`+`TorrentsSavePath` 双写**才生效（产品 `applyTorrserverDefaults` 仅 undefined 兜底、不覆盖已定义值，设置白名单亦不含），store `totalBytes` 恒 0 → LRU/配额无计量对象；机制探针证实整目录淘汰、locked 保护（12 MiB 上限下 2×10 MiB locked 仍占 20 MiB）、`put()` 内置即时 evict 可删刚写入的 unlocked 新条目；⑥ 弱网限速参数链通（DownloadRateLimit=262144 生效、prefetch/播放正常）但 control/limited 吞吐同为 0.156 Mbps，**未证明显式节流**；⑦ 预算：累计新增下行 **343,675,133 B ≈343.7 MB** 下限（129.2＋83.4＋48.5＋76.2＋4.2＋2.1 MB，未超 500 MB 目标）、单次最大 129 MB、单次实验最长 464 s；⑧ 遗留/BLOCKED：UseDisk=true 真实配额与孤儿行为、限速高速 swarm 对照、启动导航 −3 竞态、渲染层 UI 未覆盖、分段无字节级哈希 | 初版提交 `15a817a` 仅含 findings + 本行回填（无仓库代码改动）；评审返修另起新提交（仅两份文档，见 findings §8） |
 | H3-C 预热启用 | **已完成**（双评无遗留 P1；P1×2/P2×5 已返修闭环） | findings：`2026-12-22-bt-full-playback-h3c-findings.md`。**结论**：① preload 透传链打通（渲染层镜像分片计划 → preload-video 白名单 → ipc-video handler → 内核 prefetch），默认关闭、不改默认体验；② 隔离对照实测（BBB/Sintel 各 3 次中位数）：开启后 click→首帧 **+1.9s／+5.9s**（min 口径 +0.4/+0.5s，n=3 样本有限）——预取发生在点击后 +8~11s（addMagnet 占大头）、可用窗口仅 3.4~23.7s 且与播放抢带宽，时间收益为负；与 H2「维持现状」一致；③ 「未观看任务」超时回收经返修收口：locked 不再一票否决，在播双闸（`_inPlayBtihs` + lastPlayedAt>0）保护在播，60s 节流、内核不可用只清索引幂等；④ 限额键此前未接线（P1）已修复并复测证实（压缩 26→5 片；有界下行请求 6MiB/接收 3MiB）；新增单次点击总量帽 32MiB；⑤ 遗留：设置面板无 preload UI（仅 localStorage 键）、引擎级 preload 不启用、真机 P2P 复测建议 | 4b44dcf（实现+findings）+ f0f3182（评审返修） |
 | H3-D 自动换源自愈 | **已完成**（双评无遗留 P1；P1×1/P2×5 已返修闭环） | findings：`2026-12-22-bt-full-playback-h3d-findings.md`。**结论**：① 触发码取 `FALLBACK_ERROR_CODES` 真子集 `STREAM_METADATA_TIMEOUT`/`STREAM_STALLED`（其余走 C5.5 转 qBt）；停滞＝曾活动后连续 30s 无进展；默认 maxAttempts=2、退避≤10s、localStorage 开关与限额有界归一；② QA 四场景全 PASS（recover 死种→自动换源 57.8s 恢复；exhaust 次数耗尽明确文案；interrupt 手动中断无迟到加种；clean 无误触发）；③ 评审发现**判据类别错位**（以「下载无进展」推断「播放停滞」，H2 保留采样可复算误触发），已改双条件（下载＋播放 time-pos 双侧静默）、seek 抑制窗 8s，**默认开关改为关**（正面标定未完成前不默认开启）；④ 遗留：设置面板未接线、bar 的 `stalled` 事件未接管、弱限速＋假死 swarm 正面标定待做 | ea2ea8f + a234999（评审返修） |
-| H3-E 存储上限与清理 | 未开始 | — | — |
+| H3-E 存储上限与清理 | **已完成**（双评无 P1；P2×2 已返修闭环） | findings：`2026-12-22-bt-full-playback-h3e-findings.md`。**方向**：主人拍板 **A 彻底版＝默认落盘 + 配额**。**结论**：① 缺省即接管 `UseDisk=true` + `TorrentsSavePath=<userData>/StellaMedia/cache/stream` 双写（面板可手动关闭，非隐藏开关）；删除语义仍为「边看边删」，未引入「保留」开关；② 默认值：配额 8 GiB（＞实测最大单任务 5.49 GB＋留 4K 与数部 1080p 余量）、条目上限 20、磁盘余量 512 MiB；LRU 淘汰＝最久未播放＋locked∪在播双硬闸＋`put()` 自保护，另有 cleanupOrphans 与 deepCleanup（statfs 能力守卫）；③ QA 四场景全 PASS（cap-disabled / quota / default-on / pressure），返修补 off-probe 11/11（关闭态引擎回读确认、`save_to_db` 双口径重启清空实证）；④ **重大机制发现**：TorrServer 重启会清空未入库任务目录 → 落盘缓存生命周期＝单次内核会话（跨会话缓存与看门狗重启丢缓存已登记遗留）；⑤ `min(配额, 缓存上限)` 不变式已统一收口、回显不再分叉；测试 25 例全过、全量 383/385（2 失败为并发 WIP）；⑥ 遗留：真机 RSS 前后对照、设置页端到端点击验收留 H4 | 2daf065＋69508bf（实现）→ 475b0ee＋5c7fcba（评审返修） |
 | H4 回归收口 | 未开始 | — | — |
