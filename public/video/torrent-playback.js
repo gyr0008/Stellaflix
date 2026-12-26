@@ -28,6 +28,16 @@
  * huilian-player-bar.js 内联表（一致性用例钉桩，见 tests/b5-torrent-playback.test.js）。
  * 职责保持单一（候选 → 任务 → 起播编排）；vm 沙盒可加载（无 document 时仅跑
  * 状态机，UI 方法安全空转）。
+ *
+ * H3-D（十期计划 §3-H3-D / §4-D）：卡住/停滞/命中失败码时**按候选池自动换源重试**。
+ * 触发口径复用 C5.5 的 FALLBACK_ERROR_CODES，但只取「按种子而异、换一条可能就好了」
+ * 的子集（见 AUTO_SWITCH_ERROR_CODES）——全局性/内核性码仍走自动转 qBt，换源徒耗时间。
+ * 另有渲染层停滞观测：stream.list 轮询中「曾活动 → 连续 stallWindowMs 无任何进展」
+ * 即判停滞（默认 30s；阈值依据见 findings：H2 全程 0 次 >3s 停顿、最长单次非前进
+ * 2.83s、冷启 ≤20s（31.7s 离群样本下载仍在推进），且严格早于内核 90s 看门狗，
+ * 避免误伤元数据窗与正常慢速）。重试上限/退避/开关走 localStorage 常量，默认保守
+ * （最多自动换 2 条）；用户任何手动动作（换源重试/转完整下载/关闭/新起播）立即
+ * 作废在途自动链（autoGen 代次 + startSeq）。刻意**不做自动连播**：eof 行为不变。
  */
 (function (global) {
   'use strict';
@@ -61,6 +71,13 @@
   // 保留任务与记账；恢复显示不自动重挂，由用户重新选源/起播。
   var hiddenDetached = false;
   var visibilityBound = false;
+  // H3-D：自动换源运行时状态。autoAttempt=本轮已执行的自动换源次数；
+  // autoGen=在途自动链代次令牌（手动动作/新起播即自增，令旧定时器回调整段丢弃）；
+  // autoTimer=退避等待中的换源调度；liveCandidate=当前正在跑/在播的候选。
+  var autoAttempt = 0;
+  var autoGen = 0;
+  var autoTimer = null;
+  var liveCandidate = null;
 
   function doc() { return global.document || null; }
   function bridge() { return global.stellaflixVideo || null; }
@@ -397,6 +414,222 @@
   }
 
   /* ==================================================================
+   * H3-D：自动换源自愈（触发码子集 / 停滞观测 / 次数与退避 / 代次守卫）
+   * ================================================================== */
+
+  /**
+   * 参与自动换源的固定错误码——FALLBACK_ERROR_CODES 的**子集**（判定口径同源）。
+   * 只收「按种子而异」的健康类码：元数据拉不到（死种/无 swarm）、起播后长时间无进展。
+   * 刻意排除全局性/内核性码：route reason 四值（MODE_OFF/KERNEL_QBT/V2_UNSUPPORTED/
+   * GRAY_MULTI_FILE）与 STREAM_NOT_AVAILABLE / STREAM_DISABLED /
+   * STREAM_UNSUPPORTED_V2 / TORRSERVER_* ——换任何种子结论相同，自动换源只会徒耗
+   * 用户时间，仍按原路径自动转完整下载（见 findings §2 判定矩阵）。
+   */
+  var AUTO_SWITCH_ERROR_CODES = Object.freeze([
+    'STREAM_METADATA_TIMEOUT',
+    'STREAM_STALLED'
+  ]);
+
+  // 开关/限额键（渲染层 localStorage；设置面板未接线，属本批遗留）。
+  var AUTO_SWITCH_TOGGLE_KEY = 'stellaflix-sfv-auto-switch-v1';
+  var AUTO_SWITCH_LIMITS_KEY = 'stellaflix-sfv-auto-switch-limits-v1';
+  var AUTO_SWITCH_DEFAULT_LIMITS = Object.freeze({
+    maxAttempts: 2,       // 保守默认：首轮失败后最多再自动换 2 条（共 ≤3 条源）
+    backoffBaseMs: 2000,  // 首次自动换源前的退避
+    backoffMaxMs: 10000,  // 退避上限（之后每轮 ×2 夹到该值）
+    stallWindowMs: 30000  // 停滞观测窗：曾活动后连续 30s 无进展即判停滞
+  });
+
+  function isAutoSwitchErrorCode(code) {
+    return AUTO_SWITCH_ERROR_CODES.indexOf(String(code || '')) >= 0;
+  }
+
+  /** 整数归一（夹取 [min,max]）；非法回默认。 */
+  function autoSwitchInt(v, fallback, min, max) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    n = Math.floor(n);
+    if (n < min) n = min;
+    if (n > max) n = max;
+    return n;
+  }
+
+  /**
+   * 限额归一：maxAttempts ∈ [0,5]（0 视同关闭）、backoffBase ∈ [0,60s]、
+   * backoffMax ≥ base 且 ∈ [0,300s]、stallWindow ∈ [10s,600s]。
+   */
+  function clampAutoSwitchLimits(raw) {
+    var src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+    var d = AUTO_SWITCH_DEFAULT_LIMITS;
+    var base = autoSwitchInt(src.backoffBaseMs, d.backoffBaseMs, 0, 60000);
+    var cap = autoSwitchInt(src.backoffMaxMs, d.backoffMaxMs, 0, 300000);
+    return {
+      maxAttempts: autoSwitchInt(src.maxAttempts, d.maxAttempts, 0, 5),
+      backoffBaseMs: base,
+      backoffMaxMs: Math.max(base, cap),
+      stallWindowMs: autoSwitchInt(src.stallWindowMs, d.stallWindowMs, 10000, 600000)
+    };
+  }
+
+  /** 开关读 localStorage：缺省开（计划选定特性）；显式 '0'/'false' 才关。 */
+  function readAutoSwitchToggle(storage) {
+    var s = storage || null;
+    try { if (!s && global && global.localStorage) s = global.localStorage; } catch (_) { s = null; }
+    if (!s || typeof s.getItem !== 'function') return true;
+    try {
+      var v = String(s.getItem(AUTO_SWITCH_TOGGLE_KEY) || '').trim().toLowerCase();
+      return !(v === '0' || v === 'false');
+    } catch (_) { return true; }
+  }
+
+  /** 限额读 localStorage：JSON 非法/缺省回默认，不抛错。 */
+  function readAutoSwitchLimits(storage) {
+    var s = storage || null;
+    try { if (!s && global && global.localStorage) s = global.localStorage; } catch (_) { s = null; }
+    if (!s || typeof s.getItem !== 'function') return AUTO_SWITCH_DEFAULT_LIMITS;
+    try {
+      var raw = s.getItem(AUTO_SWITCH_LIMITS_KEY);
+      if (raw == null || String(raw).trim() === '') return AUTO_SWITCH_DEFAULT_LIMITS;
+      var parsed = JSON.parse(String(raw));
+      return clampAutoSwitchLimits(parsed && typeof parsed === 'object' ? parsed : {});
+    } catch (_) { return AUTO_SWITCH_DEFAULT_LIMITS; }
+  }
+
+  /** 第 n 次（0 起）自动换源前退避：base×2^n，夹到 cap；base=0 时无退避。 */
+  function autoSwitchBackoffMs(index, limits) {
+    var l = clampAutoSwitchLimits(limits);
+    var n = Math.max(0, Math.floor(Number(index) || 0));
+    var d = l.backoffBaseMs * Math.pow(2, n);
+    if (!(d > 0)) return 0;
+    return Math.min(d, l.backoffMaxMs);
+  }
+
+  // ---- 停滞判定（纯函数，vm 可逐边界断言）----
+  // 口径：stream.list 行 progress/dlRate。下载完成态不再判停滞；计时只在
+  // 「已见过活动（进度或下行字节）」后武装——元数据/首片到达前的静默属正常冷启预算，
+  // 一律不误伤（H1 冷启 ≤20s、H3-C 最慢样本 31.7s 但期间下载在推进）。
+
+  var STALL_TERMINAL_STATES = ['finished', 'cached', 'completed'];
+
+  function stallRowState(row) { return String((row && row.state) || '').toLowerCase(); }
+
+  function stallRowProgress(row) {
+    var n = Number(row && row.progress);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  /** 兼容主进程 list 行字段（dlRate）与既有测试夹具（dlRateMbps）。 */
+  function stallRowDlRate(row) {
+    var r = row || {};
+    var n = Number(r.dlRate != null ? r.dlRate : r.dlRateMbps);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  /**
+   * 单步停滞判定：传入上一快照与当前任务行，返回新快照与是否触发。
+   * snap: {armed,lastProgress,lastActivityAt,done,fired}
+   */
+  function evaluateStallTick(snap, row, nowMs, windowMs) {
+    var s = {
+      armed: !!(snap && snap.armed),
+      lastProgress: Number(snap && snap.lastProgress) || 0,
+      lastActivityAt: Number(snap && snap.lastActivityAt) || 0,
+      done: !!(snap && snap.done),
+      fired: !!(snap && snap.fired)
+    };
+    var win = Number(windowMs);
+    if (!Number.isFinite(win) || win < 0) win = AUTO_SWITCH_DEFAULT_LIMITS.stallWindowMs;
+    if (s.done || s.fired) return { snap: s, triggered: false };
+    if (STALL_TERMINAL_STATES.indexOf(stallRowState(row)) >= 0) {
+      s.done = true;
+      return { snap: s, triggered: false };
+    }
+    var prog = stallRowProgress(row);
+    var dl = stallRowDlRate(row);
+    if (!s.armed) {
+      if (prog > 0 || dl > 0) { s.armed = true; s.lastActivityAt = nowMs; s.lastProgress = prog; }
+      return { snap: s, triggered: false };
+    }
+    if (prog > s.lastProgress + 1e-9) { s.lastProgress = prog; s.lastActivityAt = nowMs; return { snap: s, triggered: false }; }
+    if (dl > 0) { s.lastActivityAt = nowMs; return { snap: s, triggered: false }; }
+    if (nowMs - s.lastActivityAt >= win) { s.fired = true; return { snap: s, triggered: true }; }
+    return { snap: s, triggered: false };
+  }
+
+  // ---- 运行时：规划 / 调度 / 统一回落入口 ----
+
+  function cancelAutoSwitchTimer() {
+    if (autoTimer !== null) {
+      try { global.clearTimeout(autoTimer); } catch (e) {}
+      autoTimer = null;
+    }
+  }
+
+  /** 手动操作/新起播即作废旧自动链（用户动作优先于自动重试）。 */
+  function abortAutoSwitch() {
+    autoGen += 1;
+    cancelAutoSwitchTimer();
+  }
+
+  /** 规划一次自动换源：返回 {ok,next,delay,attempt,limit} 或不可换原因。 */
+  function planAutoSwitch(c, o, seq) {
+    if (seq !== startSeq) return { ok: false, reason: 'stale' };
+    var lim = clampAutoSwitchLimits(readAutoSwitchLimits());
+    if (!readAutoSwitchToggle() || lim.maxAttempts <= 0) {
+      return { ok: false, reason: 'disabled', attempt: autoAttempt, limit: lim.maxAttempts };
+    }
+    if (autoAttempt >= lim.maxAttempts) {
+      return { ok: false, reason: 'exhausted', attempt: autoAttempt, limit: lim.maxAttempts };
+    }
+    var next = pickNextCandidate((o && o.candidates) || [], tried, c);
+    if (!next) return { ok: false, reason: 'no-next', attempt: autoAttempt, limit: lim.maxAttempts };
+    return {
+      ok: true, next: next,
+      delay: autoSwitchBackoffMs(autoAttempt, lim),
+      attempt: autoAttempt + 1,
+      limit: lim.maxAttempts
+    };
+  }
+
+  /** 最终失败文案：明确「已自动换源 n 次」+ 中文映射原因（不外带原文）。 */
+  function autoSwitchFailText(attempt, limit, code, text) {
+    return '自动换源 ' + attempt + ' 次后仍失败：' + (text || describeError(code));
+  }
+
+  /** 执行一次自动换源：置状态行 → 退避 → runCandidate（复用换源删除链与代次守卫）。 */
+  function startAutoSwitch(plan, code, text, c, o, seq) {
+    if (seq !== startSeq) return;
+    cancelAutoSwitchTimer();
+    var gen = ++autoGen;               // 新决策取代旧在途调度
+    autoAttempt = plan.attempt;
+    setStatus('正在自动换源 (' + plan.attempt + '/' + plan.limit + ')…');
+    var delay = Math.max(0, Number(plan.delay) || 0);
+    if (typeof global.setTimeout !== 'function') { runCandidate(plan.next, o, seq); return; }
+    autoTimer = global.setTimeout(function () {
+      autoTimer = null;
+      if (gen !== autoGen || seq !== startSeq) return; // 手动中断/换轮次即丢弃
+      runCandidate(plan.next, o, seq);
+    }, delay);
+  }
+
+  /**
+   * FALLBACK 码统一分流：换源码且可换 → 自动换源；换源码但次数耗尽 → 明确失败面板；
+   * 其余（含全部非换源码）→ 沿用既有自动转 qBt，保持 C5.5 行为不变。
+   */
+  function handleFallbackCode(code, text, c, o, seq) {
+    if (seq !== startSeq) return;
+    if (!isAutoSwitchErrorCode(code)) { autoFallbackToQbt(c, o, seq, code); return; }
+    var plan = planAutoSwitch(c, o, seq);
+    if (plan.ok) { startAutoSwitch(plan, code, text, c, o, seq); return; }
+    if (plan.reason === 'exhausted') {
+      fail(code, autoSwitchFailText(plan.attempt, plan.limit, code, text), c, o, seq, true);
+      return;
+    }
+    // 关闭 / 无剩余候选：自动换源无可执行对象，保持既有回落（自动转完整下载）。
+    autoFallbackToQbt(c, o, seq, code);
+  }
+
+  /* ==================================================================
    * 播放层 UI（无 document 时全部安全空转——vm 状态机用例不依赖 DOM）
    * ================================================================== */
 
@@ -488,6 +721,34 @@
 
   function startPolling(btih, seq) {
     stopPolling();
+    // H3-D：停滞观测只在自动换源可用（开关开且仍有次数）时武装；轮询本身照常。
+    var autoOn = false;
+    var autoWindowMs = AUTO_SWITCH_DEFAULT_LIMITS.stallWindowMs;
+    try {
+      var alim = readAutoSwitchLimits();
+      autoWindowMs = alim.stallWindowMs;
+      autoOn = readAutoSwitchToggle() && alim.maxAttempts > 0;
+    } catch (_) { autoOn = false; }
+    var stallSnap = null;
+    var stallFired = false;
+
+    /** H3-D：任务行推进停滞判定；命中则按当前在跑候选发起自动换源。 */
+    function observeStall(row) {
+      if (!autoOn || stallFired) return;
+      if (!stallSnap) stallSnap = { armed: false, lastProgress: 0, lastActivityAt: 0, done: false, fired: false };
+      var out = evaluateStallTick(stallSnap, row, Date.now(), autoWindowMs);
+      stallSnap = out.snap;
+      if (!out.triggered) return;
+      stallFired = true;
+      handleFallbackCode(
+        'STREAM_STALLED',
+        describeError('STREAM_STALLED'),
+        liveCandidate,
+        currentOpts || {},
+        seq
+      );
+    }
+
     var tick = function () {
       if (seq !== startSeq) return;             // 已被新起播/关闭取代
       var b = bridge();
@@ -497,7 +758,11 @@
         if (!res || !res.ok || !Array.isArray(res.data)) return;
         for (var i = 0; i < res.data.length; i++) {
           var r = res.data[i];
-          if (r && r.btih === btih) { setStatus(statusText(r)); return; }
+          if (r && r.btih === btih) {
+            setStatus(statusText(r));
+            observeStall(r);
+            return;
+          }
         }
       }).catch(function () { /* 轮询失败静默，下一轮自愈 */ });
     };
@@ -646,6 +911,7 @@
   /** 手动/面板「转完整下载」：共享核心 + 手动文案（失败仅提示，不重复弹面板）。 */
   function fallbackToQbt(c, o, seq) {
     if (seq !== startSeq) return;
+    abortAutoSwitch(); // 用户动作优先：作废旧自动链，避免自动换源与手动决策交叉
     convertToQbt(c, o, seq, {
       success: function () { toast('已改用完整下载（qBt）'); api.close(); },
       fail: function (code) { toast('转完整下载失败：' + describeError(code)); },
@@ -665,6 +931,7 @@
    */
   function autoFallbackToQbt(c, o, seq, hit) {
     if (seq !== startSeq) return;
+    abortAutoSwitch(); // 进入手动/自动转下载分支即终止在途自动换源（自动分支调用时无在途链）
     var id = candidateId(c);
     if (id && autoQbtTried[id]) return; // 同一候选不重复自动转
     if (id) autoQbtTried[id] = true;
@@ -718,6 +985,7 @@
   /** 面板「换源重试」：取本轮下一条未尝试候选，仍用当前代次（旧在途回调继续有效）。 */
   function retryFromBar(seq) {
     if (seq !== startSeq) return;
+    abortAutoSwitch(); // 手动换源与自动链互斥：用户已决策，作废退避中的自动调度
     var o = currentOpts || {};
     var next = pickNextCandidate((o.candidates) || [], tried, o.candidate);
     if (!next) { toast('没有可重试的其它片源'); api.close(); return; }
@@ -728,6 +996,7 @@
   function runCandidate(c, o, seq) {
     if (!c || !c.magnet) { fail('BT_ADD_FAILED', '该候选缺少可播种链接', c, o, seq); return; }
     var id = candidateId(c);
+    liveCandidate = c; // H3-D：停滞触发时按此「当前在跑候选」规划换源
     // 本轮已有失败候选 → 这是换源重试：旧任务已被取代，先删（换源即删）。
     var isRetry = Object.keys(tried).length > 0;
     if (id) tried[id] = true;
@@ -760,9 +1029,10 @@
           return;
         }
         if (!ar || !ar.ok) {
-          // C5.5：addMagnet 返回码命中 FALLBACK_ERRORS（内核不可用/停滞/超时等）→ 自动转 qBt。
+          // C5.5/H3-D：addMagnet 返回码命中 FALLBACK_ERRORS → 先试自动换源（子集码），
+          // 不可换源时仍按原路径自动转 qBt。
           var addCode = (ar && ar.error) || 'BT_ADD_FAILED';
-          if (shouldAutoFallbackToQbt(addCode)) { autoFallbackToQbt(c, o, seq, addCode); return; }
+          if (shouldAutoFallbackToQbt(addCode)) { handleFallbackCode(addCode, describeError(addCode), c, o, seq); return; }
           fail(addCode, describeError(addCode), c, o, seq);
           return;
         }
@@ -786,9 +1056,10 @@
         Promise.resolve(b.stream.getUrl(btih, idx, { fromlast: fromlast })).then(function (ur) {
           if (seq !== startSeq) return;
           if (!ur || !ur.ok) {
-            // C5.5：getUrl 返回码命中 FALLBACK_ERRORS（内核停滞/超时等）→ 自动转 qBt。
+            // C5.5/H3-D：getUrl 返回码命中 FALLBACK_ERRORS → 先试自动换源（子集码），
+            // 不可换源时仍按原路径自动转 qBt。
             var urlCode = (ur && ur.error) || 'BT_URL_FAILED';
-            if (shouldAutoFallbackToQbt(urlCode)) { autoFallbackToQbt(c, o, seq, urlCode); return; }
+            if (shouldAutoFallbackToQbt(urlCode)) { handleFallbackCode(urlCode, describeError(urlCode), c, o, seq); return; }
             fail(urlCode, describeError(urlCode), c, o, seq);
             return;
           }
@@ -931,6 +1202,11 @@
     removeLayer();
     tried = {};
     autoQbtTried = Object.create(null); // C5.5：新一轮起播重新允许自动转（每轮独立）
+    // H3-D：新一轮起播重置自动换源计数并作废在途调度。
+    autoAttempt = 0;
+    cancelAutoSwitchTimer();
+    autoGen += 1;
+    liveCandidate = null;
     activeBtih = '';
     activeFinger = '';
     hiddenDetached = false; // 新一轮起播重新具备隐藏拆画面能力
@@ -1001,6 +1277,20 @@
       isQbtRouteReason: isQbtRouteReason,
       isFallbackErrorCode: isFallbackErrorCode,
       shouldAutoFallbackToQbt: shouldAutoFallbackToQbt,
+      // H3-D：自动换源自愈（触发子集 / 限额归一 / 退避 / 停滞纯函数 / 运行时快照）
+      AUTO_SWITCH_TOGGLE_KEY: AUTO_SWITCH_TOGGLE_KEY,
+      AUTO_SWITCH_LIMITS_KEY: AUTO_SWITCH_LIMITS_KEY,
+      AUTO_SWITCH_DEFAULT_LIMITS: AUTO_SWITCH_DEFAULT_LIMITS,
+      AUTO_SWITCH_ERROR_CODES: AUTO_SWITCH_ERROR_CODES,
+      isAutoSwitchErrorCode: isAutoSwitchErrorCode,
+      clampAutoSwitchLimits: clampAutoSwitchLimits,
+      readAutoSwitchToggle: readAutoSwitchToggle,
+      readAutoSwitchLimits: readAutoSwitchLimits,
+      autoSwitchBackoffMs: autoSwitchBackoffMs,
+      evaluateStallTick: evaluateStallTick,
+      _getAutoAttempt: function () { return autoAttempt; },
+      _getAutoGen: function () { return autoGen; },
+      _getLiveCandidate: function () { return liveCandidate ? liveCandidate.infoHash : null; },
       _getLayer: function () { return layer; },
       _getTried: function () { return tried; },
       _getAutoQbtTried: function () { return Object.keys(autoQbtTried); },
