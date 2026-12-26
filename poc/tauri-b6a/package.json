@@ -1,9 +1,0 @@
-{
-  "name": "stellaflix-tauri-b6a-poc",
-  "private": true,
-  "version": "0.0.0",
-  "description": "Batch 6A Tauri 基础 PoC 的本地工具依赖（仅 @tauri-apps/cli，用于产出 NSIS 安装包并量体积）。不参与生产构建。",
-  "devDependencies": {
-    "@tauri-apps/cli": "2.12.4"
-  }
-}
