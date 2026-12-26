@@ -142,6 +142,6 @@ H3-C/H3-D 回归（真机矩阵，默认落盘态下复跑）：
 ## 8. 提交记录
 
 - 实现 + findings：`2daf065`（接在 `f2f00af` 之上；显式路径提交，hunk 隔离剔除并发 WIP）
-- 评审返修（实现/测试/工具/findings）：`<待回填>`（接在 `69508bf` 之上；同样仅暂存本批 hunk，剔除 `mpv-asset-info` 等并发 WIP）
+- 评审返修（实现/测试/工具/findings）：`475b0ee`（接在 `69508bf` 之上；同样仅暂存本批 hunk，剔除 `mpv-asset-info` 等并发 WIP）
 - 全任务期间显式路径提交；未 amend / 未 push / 未 stash / 未 reset；并发 WIP（`desktop/{ipc-video,main,mpv-controller,preload-video,preload}.js`、`public/*`、`tests/*` 中他人在改部分）一律未带入——`git diff --cached` 已核验无 `mpv-asset-info`/`assetInfo` 等他人改动。
 - 计划文档 §7 H3-E 行回填：按调度约束（本批允许文件不含计划文档）未在本批提交，留待 H4 收口或调度侧统一回填。
